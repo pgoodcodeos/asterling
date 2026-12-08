@@ -1,0 +1,30 @@
+.TH ASTERLING-FINANCE 1 2026-12-06 "ASterling Finance @VERSION@" "User Commands"
+.SH NAME
+asterling-finance \- local finance and small-business bookkeeping
+.SH SYNOPSIS
+.B asterling-finance
+.RI [ FILE ...]
+.br
+.B asterling-finance --help
+.SH DESCRIPTION
+ASterling Finance is a desktop ledger for tracking accounts, importing
+statements, reconciling balances, and exporting reports.
+Books and receipts stay in a local SQLite database.
+.PP
+Run without arguments to open the default database.
+Pass a database path to open it, or an OFX, QFX, QBO, or CSV statement
+to start an import.
+.SH OPTIONS
+.TP
+.BR -h ", " --help
+Show command-line usage and exit.
+.SH FILES
+.TP
+.I ~/.asterling/finance.db
+Default database.
+.TP
+.I backups/
+Up to 14 daily backups beside each database, refreshed when the database
+opens or closes.
+.SH SEE ALSO
+Open Usage Manual from the Help menu for instructions.

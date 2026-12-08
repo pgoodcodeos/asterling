@@ -1,0 +1,351 @@
+import csv
+import html
+import re
+from datetime import date
+
+from ..models import ReportRequest, ReportResult, cents_to_dollars
+from ..transaction_import import csv_text
+from .ledger import account_id
+from .views import (STATUSES, choice, date_fields, dates, day, destination_path, field, form, notice, optional_amount,
+    private_output, table)
+
+REPORT_FIELDS = {"account": "Account", "date": "Date", "month": "Month", "payee": "Payee", "amount": "Amount",
+    "debit": "Debit", "credit": "Credit", "category": "Category", "labels": "Labels", "memo": "Memo",
+    "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
+MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending", "Net", "Balance"}
+CHART_TYPES = ("line", "bar", "pie")
+
+
+def action_run(session, values, context):
+    service = session.service
+    mode = context["mode"]
+    current = context.get("account")
+    scoped = mode in {"balance", "breakdown"} and not context.get("all", False)
+    business = service.business.name()
+    if mode in {"profit", "month_end"} and not business:
+        raise ValueError("Configure a business in Manage → Business Setup first.")
+
+    titles = {"balance": "Balance History" if scoped else "Net Worth History", "profit": "Profit & Loss",
+        "month_end": "Month-End Review", "cash": "Monthly Income and Spending", "trend": "Category Spending Trends",
+        "custom": "Custom Report"}
+    dimension = context.get("dimension", "category")
+    income = context.get("income", False)
+    title = titles.get(mode, f"{'Income' if income else 'Spending'} by {dimension.title()}")
+    if mode == "balance":
+        data = service.balance_history([account_id(context)] if scoped else service.active_account_ids())
+        return display(session, title, ReportResult(("Date", "Balance"), money_rows(data, 1), 0, 0, 0, 0, tuple(data)),
+            chart="line", summary=False)
+
+    if not values:
+        if mode == "custom":
+            accounts = service.list_accounts(True)
+            fields = [
+                field("title", "Report title", "Custom Transaction Report"),
+                field("accounts", "Accounts (empty includes all)", [str(current)] if current else [], kind="checks",
+                    options=[choice(a.id, a.name) for a in accounts]),
+                field("fields", "Columns", ["date", "account", "payee", "category", "amount"], kind="checks",
+                    options=[choice(key, name) for key, name in REPORT_FIELDS.items()]),
+                field("start", "From (YYYY-MM-DD)", str(date.today().replace(month=1, day=1))),
+                field("end", "Through (YYYY-MM-DD)", str(date.today())),
+                field("query", "Text filter"),
+                field("status", "Status", "All", kind="choice", options=STATUSES),
+                field("category", "Category", kind="suggest", options=service.list_categories()),
+                field("label", "Label", kind="suggest", options=service.list_labels()),
+                field("minimum", "Minimum signed amount"),
+                field("maximum", "Maximum signed amount"),
+                field("direction", "Direction", "all", kind="choice", options=("all", "income", "spending")),
+                field("transfers", "Include transfers", False, kind="toggle"),
+                field("group", "Group chart by", "", kind="choice",
+                    options=[choice("", "None"), "month", "account", "category", "payee", "label", "status"]),
+                field("metric", "Chart metric", "spending", kind="choice",
+                    options=("spending", "income", "net", "count")),
+                field("chart", "Chart type", "bar", kind="choice", options=CHART_TYPES),
+            ]
+        else:
+            today = date.today()
+            start = today.replace(day=1) if mode == "month_end" else today.replace(month=1, day=1)
+            fields = date_fields(start, today)
+            if mode == "breakdown":
+                fields.append(field("use_dates", "Limit to this date range", False, kind="toggle"))
+
+        return form(title, "reports.run", fields, context=context, button="Run Report")
+
+    if mode == "custom":
+        request = ReportRequest(tuple(values["fields"]), tuple(map(int, values["accounts"])),
+            day(values["start"]) if values["start"] else None, day(values["end"]) if values["end"] else None,
+            values["query"], values["status"], optional_amount(values["minimum"]), optional_amount(values["maximum"]),
+            values["category"] or None, values["label"] or None, values["direction"], values["transfers"],
+            values["group"] or None, values["metric"])
+        return display(session, values["title"].strip() or title, service.build_report(request), chart=values["chart"])
+
+    start, end = dates(values) if mode != "breakdown" or values.get("use_dates") else (None, None)
+    period = f"{start} to {end}" if start else "All dates"
+    if mode == "profit":
+        result = service.business.profit_and_loss(start, end)
+        response = display(session, f"{business} · {title}", result.summary, detail=period)
+        session.report_detail = (f"{business} · Transaction Detail", result.detail, period)
+        session.report_summary = (f"{business} · {title}", result.summary, period)
+        response["buttons"].insert(0, {"title": "Transaction Detail", "action": "reports.business_detail"})
+        return response
+
+    if mode == "month_end":
+        result = service.business.month_end_review(start, end)
+        return display(session, f"{business} · {title}", result, detail=period, review=True, summary=False)
+
+    ids = [account_id(context)] if scoped else service.active_account_ids()
+    if mode == "breakdown":
+        data = service.breakdown(ids, dimension, income, start, end)
+        result = ReportResult((dimension.title(), "Income" if income else "Spending"), money_rows(data, 1), 0, 0, 0, 0,
+            tuple(data))
+        return display(session, title, result, chart="bar", charts=("bar", "pie"), detail=period, summary=False)
+
+    if mode == "cash":
+        data = service.monthly_cash_flow(ids, start, end)
+        incoming, outgoing = sum(row[1] for row in data), sum(row[2] for row in data)
+        result = ReportResult(("Month", "Income", "Spending", "Net"),
+            money_rows(((month, earned, spent, earned - spent) for month, earned, spent in data), 1), 0, incoming,
+            outgoing, incoming - outgoing)
+        return display(
+            session,
+            title,
+            result,
+            chart="bar",
+            charts=("bar", "line"),
+            detail=period,
+            datasets={"Income": [(month, earned) for month, earned, _ in data],
+                "Spending": [(month, spent) for month, _, spent in data]},
+        )
+
+    data = service.category_trend(ids, start, end)
+    series = {}
+    for month, category, spending in data:
+        series.setdefault(category, []).append((month, spending))
+
+    result = ReportResult(("Month", "Category", "Spending"), money_rows(data, 2), 0, 0, 0, 0)
+    return display(session, title, result, chart="line", detail=period, datasets=series, summary=False)
+
+
+def money_rows(rows, money_after):
+    return tuple(
+        tuple(str(value) if index < money_after else cents_to_dollars(value) for index, value in enumerate(row))
+        for row in rows
+    )
+
+
+def display(session, title, result, *, chart="", charts=(), detail="", summary=True, review=False, datasets=None):
+    if summary:
+        totals = f"Income {cents_to_dollars(result.income)} · Spending {cents_to_dollars(result.spending)}"
+        detail = " · ".join(filter(None, (detail, totals, f"Net {cents_to_dollars(result.net)}")))
+
+    session.report = (title, result, detail, datasets, chart, charts)
+    buttons = [{"title": "Export…", "action": "reports.export"}]
+    if chart and (result.series or datasets):
+        buttons.insert(0, {"title": "View Chart", "action": "reports.chart"})
+
+    ids = []
+    if review:
+        column = result.headers.index("Transaction ID")
+        ids = [int(row[column]) if row[column].isdigit() else None for row in result.rows]
+
+    session.report_view = {"kind": "table", "title": title, "detail": detail, "buttons": buttons,
+        "table": table(result.headers, result.rows, ids, "ledger.reveal" if review else "")}
+    return session.report_view
+
+
+def action_export(session, values, context):
+    if not session.report:
+        raise ValueError("Open a report first.")
+
+    title, result, detail, _, _, _ = session.report
+    if not values:
+        return form("Export Report", "reports.export", [field("path", "Destination", "Report.pdf", kind="save")],
+            detail="Use a .pdf, .html, or .csv extension to choose the file format.", button="Export",
+            context={"cancel_action": "reports.return"})
+
+    destination = destination_path(values["path"], session.database.path)
+    with private_output(destination) as output:
+        write_report(title, result, detail, output)
+
+    return notice("Report Exported", str(destination), buttons=[back_to_report()])
+
+
+def write_report(title, result, detail, destination):
+    extension = destination.suffix.lower()
+    if extension == ".csv":
+        with destination.open("w", newline="", encoding="utf-8") as output:
+            writer = csv.writer(output)
+            writer.writerow(result.headers)
+            for row in result.rows:
+                writer.writerow(
+                    value.replace("$", "").replace(",", "")
+                    if header in MONETARY and re.fullmatch(r"-?\$[\d,]+\.\d{2}", value)
+                    else csv_text(value)
+                    for header, value in zip(result.headers, row)
+                )
+    elif extension == ".html":
+        heading = "".join(f"<th>{html.escape(item)}</th>" for item in result.headers)
+        rows = "".join(
+            "<tr>" + "".join(f"<td>{html.escape(item)}</td>" for item in row) + "</tr>" for row in result.rows
+        )
+        destination.write_text(
+            '<!doctype html><meta charset="utf-8">'
+            "<style>body{font:14px system-ui;margin:2rem;color:#1d2430}table{border-collapse:collapse;width:100%}"
+            "td,th{text-align:left;border-bottom:1px solid #ddd;padding:.45rem}thead{background:#eff3fa}"
+            "tr:nth-child(even){background:#f7f9fc}</style>"
+            f"<title>{html.escape(title)}</title><h1>{html.escape(title)}</h1><p>{html.escape(detail)}</p>"
+            f"<table><thead><tr>{heading}</tr></thead><tbody>{rows}</tbody></table>",
+            encoding="utf-8",
+        )
+    elif extension == ".pdf":
+        export_pdf(title, result, detail, destination)
+    else:
+        raise ValueError("Use a .pdf, .html, or .csv filename.")
+
+
+def export_pdf(title, result, detail, destination):
+    from textwrap import wrap
+
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Rectangle
+
+    font_size = 8
+    column_count = len(result.headers)
+    width = max(11.7, column_count * 1.55)
+    column_width = (width - 1.4) / column_count
+    character_limit = max(9, int((column_width - 0.12) * 72 / font_size))
+    line_height = 0.17
+    page_capacity = 37
+    pages = []
+    current = []
+    used = 0
+    for index, row in enumerate(result.rows):
+        columns = [
+            [line for paragraph in cell.splitlines() or [""] for line in wrap(paragraph, character_limit) or [""]]
+            for cell in row
+        ]
+        remaining = max(map(len, columns), default=1)
+        offset = 0
+        while remaining:
+            lines = min(remaining, page_capacity - used)
+            current.append((index, [column[offset : offset + lines] for column in columns], lines))
+            used += lines
+            offset += lines
+            remaining -= lines
+            if used == page_capacity:
+                pages.append(current)
+                current = []
+                used = 0
+
+    if current or not pages:
+        pages.append(current)
+
+    with PdfPages(destination) as pdf:
+        for page_number, page in enumerate(pages, start=1):
+            figure = Figure(figsize=(width, 8.3))
+            figure.text(0.055, 0.935, title, fontsize=18, weight="bold")
+            figure.text(0.055, 0.89, detail, fontsize=9)
+            figure.text(0.945, 0.05, str(page_number), ha="right", fontsize=8)
+            axes = figure.add_axes((0.7 / width, 0.62 / 8.3, (width - 1.4) / width, 6.55 / 8.3))
+            axes.set(xlim=(0, width - 1.4), ylim=(0, 6.55))
+            axes.set_axis_off()
+            top = 6.55
+            header = (-1, [[heading] for heading in result.headers], 1)
+            for index, cells, height in (header, *page):
+                background = "#e9eff7" if index == -1 else "#f7f9fc" if index % 2 == 0 else "white"
+                for column, lines in enumerate(cells):
+                    left = column * column_width
+                    axes.add_patch(
+                        Rectangle((left, top - height * line_height), column_width, height * line_height,
+                            facecolor=background, edgecolor="#dde3eb", linewidth=0.5)
+                    )
+                    for line, value in enumerate(lines):
+                        axes.text(left + 0.055, top - (line + 0.51) * line_height, value, fontsize=font_size,
+                            va="center", weight="bold" if index == -1 else "normal", parse_math=False)
+
+                top -= height * line_height
+
+            pdf.savefig(figure)
+
+
+def action_chart(session, values, context):
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+
+    if not session.report:
+        raise ValueError("Open a report first.")
+
+    title, result, _, datasets, chart, chart_options = session.report
+    if chart_options and not values:
+        return form("View Chart", "reports.chart",
+            [field("chart", "Chart type", chart, kind="choice", options=chart_options)], button="View Chart",
+            context={"cancel_action": "reports.return"})
+
+    kind = values.get("chart", chart)
+    datasets = datasets or {"": result.series}
+    figure = Figure(figsize=(10.5, 6), dpi=125, layout="constrained")
+    axes = figure.subplots()
+    axes.set_title(title, loc="left", fontsize=16, pad=14)
+    unit = 100 if result.series_is_currency else 1
+    if kind == "pie":
+        series = next(iter(datasets.values()))
+        positive = [(label, value) for label, value in series if value > 0]
+        if not positive:
+            raise ValueError("A pie chart requires positive amounts.")
+
+        axes.pie([value for _, value in positive], labels=[name for name, _ in positive], startangle=90)
+    else:
+        locations = list(dict.fromkeys(label for data in datasets.values() for label, _ in data))
+        if len(datasets) > 1:
+            locations.sort()
+
+        indexes = {label: index for index, label in enumerate(locations)}
+        bar_width = 0.8 / len(datasets)
+        for series_index, (name, rows) in enumerate(datasets.items()):
+            x = [indexes[label] for label, _ in rows]
+            y = [value / unit for _, value in rows]
+            if kind == "bar":
+                shift = (series_index - (len(datasets) - 1) / 2) * bar_width
+                axes.bar([index + shift for index in x], y, bar_width, label=name)
+            else:
+                axes.plot(x, y, marker="." if len(x) < 25 else None, label=name)
+
+        step = max(1, (len(locations) + 11) // 12)
+        axes.set_xticks(range(0, len(locations), step), locations[::step], rotation=30, ha="right")
+        axes.grid(axis="y", alpha=0.25)
+        if result.series_is_currency:
+            from matplotlib.ticker import StrMethodFormatter
+
+            axes.yaxis.set_major_formatter(StrMethodFormatter("${x:,.0f}"))
+
+        if any(datasets):
+            axes.legend()
+
+    path = session.temporary / "report-chart.png"
+    FigureCanvasAgg(figure).print_png(path)
+    return {"kind": "image", "title": title, "path": str(path), "buttons": [back_to_report()]}
+
+
+def action_business_detail(session, values, context):
+    title, result, period = session.report_detail
+    response = display(session, title, result, detail=period, summary=False, review=True)
+    response["buttons"].insert(0, {"title": "Profit & Loss", "action": "reports.business_summary"})
+    return response
+
+
+def action_business_summary(session, values, context):
+    title, result, period = session.report_summary
+    response = display(session, title, result, detail=period)
+    response["buttons"].insert(0, {"title": "Transaction Detail", "action": "reports.business_detail"})
+    return response
+
+
+def back_to_report():
+    return {"title": "Back to Report", "action": "reports.return"}
+
+
+def action_return(session, values, context):
+    if session.report_view is None:
+        raise ValueError("Open a report first.")
+
+    return session.report_view

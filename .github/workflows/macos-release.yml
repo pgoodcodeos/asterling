@@ -1,0 +1,112 @@
+name: macOS release images
+
+on:
+    workflow_dispatch:
+    workflow_call:
+        inputs:
+            source_commit:
+                required: true
+                type: string
+            release_tag:
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+env:
+    RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+    build:
+        name: Build macOS DMG (${{ matrix.arch }})
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: macos-15
+                      arch: arm64
+                      python_arch: arm64
+                    - runner: macos-15-intel
+                      arch: x86_64
+                      python_arch: x64
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 25
+        env:
+            RELEASE_ARCH: ${{ matrix.arch }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.source_commit || github.sha }}
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: "3.13"
+                  architecture: ${{ matrix.python_arch }}
+            - name: Check release version and install build dependencies
+              run: |
+                  test "$(uname -m)" = "$RELEASE_ARCH"
+                  python - <<'PY'
+                  import ssl
+
+                  print(ssl.OPENSSL_VERSION)
+                  if ssl.OPENSSL_VERSION_INFO[0] < 3:
+                      raise SystemExit("The macOS release build requires Python linked against OpenSSL 3 or newer.")
+                  PY
+
+                  version="$(PYTHONPATH=core python -c 'from asterling_finance import __version__; print(__version__)')"
+                  package_version="$(python - <<'PY'
+                  import tomllib
+                  from pathlib import Path
+
+                  metadata = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+                  print(metadata["project"]["version"])
+                  PY
+                  )"
+                  if [ "$package_version" != "$version" ]; then
+                      echo "Package version $package_version does not match app version $version."
+                      exit 1
+                  fi
+
+                  if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "v$version" ]; then
+                      echo "Release tag $RELEASE_TAG does not match version $version."
+                      exit 1
+                  fi
+
+                  python -m venv .venv
+                  .venv/bin/python -m pip install '.[reports]' 'PyInstaller>=6.11,<7'
+            - name: Run core tests and build the signed image
+              run: |
+                  PYTHONPATH=core .venv/bin/python -m unittest discover -s tests -t .
+                  .venv/bin/python scripts/build_macos.py --dmg
+            - name: Smoke-test the app from the disk image
+              timeout-minutes: 3
+              run: |
+                  mkdir "$RUNNER_TEMP/asterling-image"
+                  mount="$RUNNER_TEMP/asterling-image"
+                  hdiutil attach dist/ASterling-Finance-*-"$RELEASE_ARCH".dmg -readonly -nobrowse -mountpoint "$mount"
+                  trap 'hdiutil detach "$mount"' EXIT
+                  app="$mount/ASterling Finance.app"
+                  codesign --verify --deep --strict "$app"
+                  test "$(readlink "$mount/Applications")" = /Applications
+                  legacy_ssl="$(find "$app" \( -name 'libssl.1*.dylib' -o -name 'libcrypto.1*.dylib' \) -print -quit)"
+                  if [ -n "$legacy_ssl" ]; then
+                      echo "The release bundle still contains an OpenSSL 1.x library."
+                      exit 1
+                  fi
+
+                  python scripts/smoke_macos_release.py "$app"
+            - name: Generate and verify the DMG checksum
+              working-directory: dist
+              run: |
+                  manifest="SHA256SUMS-macos-$RELEASE_ARCH.txt"
+                  shasum -a 256 ASterling-Finance-*-"$RELEASE_ARCH".dmg > "$manifest"
+                  shasum -a 256 --check "$manifest"
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ASterling-Finance-macOS-${{ matrix.arch }}
+                  path: |
+                      dist/ASterling-Finance-*-${{ matrix.arch }}.dmg
+                      dist/SHA256SUMS-macos-${{ matrix.arch }}.txt
+                  if-no-files-found: error
+                  compression-level: 0
+                  overwrite: true

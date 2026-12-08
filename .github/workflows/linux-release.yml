@@ -1,0 +1,157 @@
+name: Linux release packages
+
+on:
+    workflow_dispatch:
+    workflow_call:
+        inputs:
+            source_commit:
+                required: true
+                type: string
+            release_tag:
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+env:
+    RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+concurrency:
+    group: linux-release-${{ inputs.release_tag || github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    build:
+        runs-on: ubuntu-24.04
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.source_commit || github.sha }}
+            - name: Install build and runtime dependencies
+              run: |
+                  packages=(
+                      python3-setuptools python3-wheel python3-venv python3-gi python3-matplotlib
+                      gir1.2-gtk-4.0 desktop-file-utils lintian xvfb xauth hledger
+                  )
+                  network_options=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+                  source_options=()
+                  for attempt in 1 2 3; do
+                      echo "APT attempt $attempt of 3: refreshing indexes and downloading dependencies."
+                      if sudo timeout --kill-after=10s 90s apt-get "${source_options[@]}" "${network_options[@]}" \
+                              update --error-on=any &&
+                          sudo timeout --kill-after=10s 120s apt-get "${source_options[@]}" "${network_options[@]}" \
+                              install -y --download-only "${packages[@]}"; then
+                          break
+                      else
+                          status=$?
+                      fi
+
+                      if (( attempt == 3 )); then
+                          echo "::error::APT dependency retrieval failed after $attempt attempts (exit $status)."
+                          exit "$status"
+                      fi
+
+                      if (( attempt == 1 )); then
+                          # Keep the runner's Ubuntu suites and signing key while bypassing its mirror list.
+                          fallback_sources="$RUNNER_TEMP/asterling-ubuntu.sources"
+                          sed 's|^URIs:.*|URIs: https://archive.ubuntu.com/ubuntu/|' \
+                              /etc/apt/sources.list.d/ubuntu.sources > "$fallback_sources"
+                          source_options=(-o "Dir::Etc::sourcelist=$fallback_sources" -o Dir::Etc::sourceparts=-)
+                          echo "::warning::APT attempt $attempt failed (exit $status). Switching to Canonical's archive."
+                      else
+                          echo "::warning::APT attempt $attempt failed (exit $status). Retrying in 10 seconds."
+                      fi
+
+                      sleep 10
+                  done
+
+                  # Keep the download timeouts from interrupting dpkg while it installs packages.
+                  sudo apt-get "${source_options[@]}" install -y --no-download "${packages[@]}"
+            - name: Run tests
+              run: |
+                  PYTHONPATH=core:linux /usr/bin/python3 -m unittest discover -s tests -t .
+                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=core:linux /usr/bin/python3 -m unittest tests.test_gtk
+            - name: Compare three years of ledger activity with hledger
+              id: hledger
+              run: PYTHONPATH=core /usr/bin/python3 -m scripts.check_hledger "$RUNNER_TEMP/hledger-check"
+            - name: Save hledger comparison evidence
+              if: always() && (steps.hledger.outcome == 'success' || steps.hledger.outcome == 'failure')
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ASterling-Finance-hledger-comparison
+                  path: |
+                      ${{ runner.temp }}/hledger-check/result.json
+                      ${{ runner.temp }}/hledger-check/reference.journal
+                      ${{ runner.temp }}/hledger-check/journal-check.txt
+                      ${{ runner.temp }}/hledger-check/*.csv
+                  if-no-files-found: warn
+                  overwrite: true
+            - name: Build release artifacts
+              run: |
+                  tag_args=()
+                  if [ -n "$RELEASE_TAG" ]; then
+                      tag_args=(--tag "$RELEASE_TAG")
+                  fi
+                  /usr/bin/python3 scripts/build_linux.py "${tag_args[@]}"
+                  lintian --fail-on error,warning dist/linux/asterling-finance_*_all.deb
+                  cd dist/linux
+                  sha256sum --check SHA256SUMS-linux.txt
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ASterling-Finance-Linux
+                  path: dist/linux/*
+                  if-no-files-found: error
+                  compression-level: 0
+                  overwrite: true
+
+    verify:
+        name: Verify Linux package (${{ matrix.arch }})
+        needs: build
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - runner: ubuntu-24.04
+                      arch: x86_64
+                    - runner: ubuntu-24.04-arm
+                      arch: aarch64
+        runs-on: ${{ matrix.runner }}
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.source_commit || github.sha }}
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-Linux
+                  path: dist/linux
+            - name: Install the Debian package and test dependencies
+              run: |
+                  test "$(uname -m)" = "${{ matrix.arch }}"
+                  cd dist/linux
+                  sha256sum --check SHA256SUMS-linux.txt
+                  sudo apt-get update
+                  sudo apt-get install -y ./asterling-finance_*_all.deb python3-venv desktop-file-utils xvfb xauth
+                  test -d /usr/share/asterling-finance/asterling_gtk/__pycache__
+                  sudo apt-get install -y --reinstall ./asterling-finance_*_all.deb
+                  test -d /usr/share/asterling-finance/asterling_gtk/__pycache__
+            - name: Test installed GTK interactions
+              run: |
+                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest tests.test_gtk
+            - name: Verify installed launcher and extracted package workflows
+              run: |
+                  cd "$RUNNER_TEMP"
+                  xvfb-run -a env GSK_RENDERER=cairo /usr/bin/asterling-finance --smoke-test "$RUNNER_TEMP/installed.db"
+                  xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/smoke_linux_release.py" "$GITHUB_WORKSPACE"/dist/linux/asterling-finance_*_all.deb
+            - name: Verify source archive installation
+              if: matrix.arch == 'x86_64'
+              run: xvfb-run -a /usr/bin/python3 scripts/smoke_linux_release.py dist/linux/ASterling-Finance-*-source.tar.gz
+            - name: Verify package removal cleans installed files and preserves user data
+              run: |
+                  sudo apt-get remove -y asterling-finance
+                  test ! -e /usr/share/asterling-finance
+                  test ! -e /usr/share/python3/runtime.d/asterling-finance.rtupdate
+                  test ! -e /usr/bin/asterling-finance
+                  test -f "$RUNNER_TEMP/installed.db"

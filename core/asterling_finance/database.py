@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import os
+import re
+import sqlite3
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+DEFAULT_DATA_DIR = Path.home() / ".asterling"
+DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
+CURRENT_SCHEMA_VERSION = 1
+SQLITE_BATCH_SIZE = 500
+REQUIRED_TABLES = frozenset(
+    {"accounts", "categories", "payees", "import_batches", "import_sources", "transactions", "transaction_external_ids",
+        "imported_transactions", "reconciliations", "reconciliation_transactions", "transaction_rules", "attachments",
+        "duplicate_ignores", "transfer_account_mappings", "ignored_transfer_identifiers", "labels",
+        "transaction_labels", "payee_default_labels", "transaction_rule_labels", "payee_match_decisions",
+        "transaction_splits", "business_settings", "import_opening_balances"}
+)
+
+
+class DatabaseVersionError(sqlite3.DatabaseError):
+    """Raised when a database does not use the supported schema."""
+
+
+@dataclass(frozen=True)
+class DatabaseRepairReport:
+    backup_path: Path | None
+    integrity_errors: tuple[str, ...]
+    foreign_key_issues: int
+    invalid_transfer_entries_unlinked: int
+    transfer_categories_fixed: int
+    reconciliation_statuses_fixed: int
+    account_types_fixed: int
+    account_count: int
+    transaction_count: int
+
+    @property
+    def repaired_count(self) -> int:
+        return (
+            self.invalid_transfer_entries_unlinked
+            + self.transfer_categories_fixed
+            + self.reconciliation_statuses_fixed
+            + self.account_types_fixed
+        )
+
+    @property
+    def needs_manual_attention(self) -> bool:
+        return bool(self.integrity_errors or self.foreign_key_issues)
+
+
+class FinanceConnection(sqlite3.Connection):
+    """Use savepoints so nested service calls leave the workflow in control of the commit."""
+
+    _atomic_depth = 0
+
+    def __enter__(self):
+        if not self._atomic_depth:
+            return super().__enter__()
+
+        depth = self._atomic_depth + 1
+        self.execute(f"SAVEPOINT finance_{depth}")
+        self._atomic_depth = depth
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        if not self._atomic_depth:
+            return super().__exit__(exc_type, exc, traceback)
+
+        name = f"finance_{self._atomic_depth}"
+        try:
+            if exc_type is not None:
+                self.execute(f"ROLLBACK TO {name}")
+
+            self.execute(f"RELEASE {name}")
+        finally:
+            self._atomic_depth -= 1
+
+        return False
+
+    @contextmanager
+    def atomic(self):
+        if self._atomic_depth:
+            with self:
+                yield
+
+            return
+
+        self.execute("BEGIN IMMEDIATE")
+        self._atomic_depth = 1
+        try:
+            yield
+            self.commit()
+        except BaseException:
+            self.rollback()
+            raise
+        finally:
+            self._atomic_depth = 0
+
+    @contextmanager
+    def read_snapshot(self):
+        if self.in_transaction:
+            yield
+            return
+
+        self.execute("BEGIN")
+        try:
+            yield
+        finally:
+            self.rollback()
+
+
+class Database:
+    """Owns the SQLite connection and schema lifecycle."""
+
+    def __init__(self, path: str | Path = DEFAULT_DATABASE):
+        self.path = Path(path).expanduser().resolve()
+        parent_existed = self.path.parent.exists()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not parent_existed or self.path.parent == DEFAULT_DATA_DIR.expanduser().resolve():
+            _restrict_permissions(self.path.parent, 0o700)
+
+        existing_database = self.path.exists() and self.path.stat().st_size > 0
+        if not self.path.exists():
+            self.path.touch(mode=0o600)
+
+        self.connection = sqlite3.connect(self.path, factory=FinanceConnection)
+        self.connection.row_factory = sqlite3.Row
+        try:
+            self.connection.execute("PRAGMA foreign_keys = ON")
+            if not existing_database and self.schema_version == 0:
+                try:
+                    self.connection.executescript(Path(__file__).with_name("schema.sql").read_text("utf-8"))
+                except sqlite3.OperationalError:
+                    self.connection.rollback()
+
+                    # Another process may have initialized the same new file first.
+                    if self.schema_version != CURRENT_SCHEMA_VERSION:
+                        raise
+
+            self._validate_schema(self.connection)
+            _restrict_permissions(self.path, 0o600)
+            self.connection.execute("PRAGMA journal_mode = WAL")
+            self._ensure_ledger_totals()
+        except Exception:
+            self.connection.close()
+            raise
+
+    def close(self) -> None:
+        self.connection.close()
+        _restrict_permissions(self.path, 0o600)
+
+    def backup_to(self, destination: str | Path) -> Path:
+        target = Path(destination).expanduser().resolve()
+        database_files = (self.path, *(Path(f"{self.path}{suffix}") for suffix in ("-wal", "-shm", "-journal")))
+        if target in database_files or (
+            target.exists() and any(path.exists() and target.samefile(path) for path in database_files)
+        ):
+            raise ValueError("Choose a different filename for Save As or database backup.")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch(mode=0o600, exist_ok=True)
+        _restrict_permissions(target, 0o600)
+        with closing(sqlite3.connect(target)) as output:
+            self.connection.backup(output)
+
+        return target
+
+    def create_automatic_backup(self, keep: int = 14) -> Path:
+        """Create or refresh today's rotating backup and retain the newest copies."""
+        if keep < 1:
+            raise ValueError("At least one automatic backup must be retained.")
+
+        directory = self.path.parent / "backups"
+        directory.mkdir(parents=True, exist_ok=True)
+        _restrict_permissions(directory, 0o700)
+        prefix = f"{self.path.name}-"
+        destination = directory / f"{prefix}{datetime.now():%Y-%m-%d}.db"
+        if destination.is_symlink():
+            raise ValueError("The automatic backup destination is a symbolic link.")
+
+        self.backup_to(destination)
+        backup_name = re.compile(rf"{re.escape(prefix)}[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}\.db")
+        backups = sorted(
+            (
+                path
+                for path in directory.iterdir()
+                if path != destination and backup_name.fullmatch(path.name) and not path.is_symlink() and path.is_file()
+            ),
+            reverse=True,
+        )
+        for expired in backups[keep - 1 :]:
+            expired.unlink(missing_ok=True)
+
+        return destination
+
+    def restore_from(self, source: str | Path) -> Path:
+        """Replace this database from a validated backup and return the safety-backup path."""
+        source_path = Path(source).expanduser().resolve()
+        if source_path == self.path:
+            raise ValueError("Choose a backup file other than the active database.")
+
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Backup file not found: {source_path}")
+
+        if source_path.samefile(self.path):
+            raise ValueError("Choose a backup file other than the active database.")
+
+        with closing(sqlite3.connect(f"{source_path.as_uri()}?mode=ro", uri=True)) as restored:
+            restored.execute("BEGIN")
+            self._validate_restore_source(restored)
+
+            safety_backup = self._next_restore_backup_path()
+            self.backup_to(safety_backup)
+            try:
+                restored.backup(self.connection)
+                self._validate_schema(self.connection)
+            except Exception:
+                with closing(sqlite3.connect(safety_backup)) as safety:
+                    safety.backup(self.connection)
+
+                raise
+
+        return safety_backup
+
+    @staticmethod
+    def _split_transfers_ready(connection: sqlite3.Connection) -> bool:
+        return (
+            connection.execute(
+                """SELECT COUNT(*) FROM sqlite_master
+               WHERE (type = 'table' AND name = 'split_transfer_links')
+                  OR (type = 'trigger' AND name = 'split_transfer_links_delete')"""
+            ).fetchone()[0]
+            == 2
+        )
+
+    @staticmethod
+    def _ledger_totals_ready(connection: sqlite3.Connection) -> bool:
+        schema_objects = connection.execute(
+            """SELECT COUNT(*) FROM sqlite_master
+               WHERE (type = 'table' AND name = 'ledger_monthly_totals')
+                  OR (type = 'trigger' AND name IN ('ledger_totals_insert', 'ledger_totals_update', 'ledger_totals_delete'))"""
+        ).fetchone()[0]
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(ledger_monthly_totals)")}
+        return schema_objects == 4 and {"ledger_high", "ledger_low", "posted_high", "posted_low"} <= columns
+
+    def _ensure_ledger_totals(self, *, rebuild: bool = False) -> None:
+        if rebuild or not self._ledger_totals_ready(self.connection):
+            try:
+                self.connection.executescript(Path(__file__).with_name("ledger_totals.sql").read_text("utf-8"))
+            except sqlite3.Error:
+                self.connection.rollback()
+                raise
+
+    def diagnose_and_repair(self) -> DatabaseRepairReport:
+        """Back up, diagnose, and repair only deterministic consistency problems."""
+        integrity = tuple(row[0] for row in self.connection.execute("PRAGMA integrity_check") if row[0] != "ok")
+        account_count = int(self.connection.execute("SELECT COUNT(*) FROM accounts").fetchone()[0])
+        transaction_count = int(self.connection.execute("SELECT COUNT(*) FROM transactions").fetchone()[0])
+        if integrity:
+            return DatabaseRepairReport(None, integrity,
+                len(self.connection.execute("PRAGMA foreign_key_check").fetchall()), 0, 0, 0, 0, account_count,
+                transaction_count)
+
+        backup_path = self.create_safety_backup("repair")
+        invalid_transfer_ids = [
+            row[0]
+            for row in self.connection.execute(
+                """SELECT t.id FROM transactions t
+                   WHERE t.transfer_group IN (
+                       SELECT transfer_group FROM transactions
+                       WHERE transfer_group IS NOT NULL
+                       GROUP BY transfer_group
+                       HAVING COUNT(*) != 2 OR SUM(amount) != 0
+                           OR COUNT(DISTINCT account_id) != 2
+                   )"""
+            )
+        ]
+        with self.connection:
+            for start in range(0, len(invalid_transfer_ids), 500):
+                chunk = invalid_transfer_ids[start : start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                self.connection.execute(
+                    f"""UPDATE transactions SET transfer_group = NULL
+                        WHERE id IN ({placeholders})""",
+                    chunk,
+                )
+
+            transfer_categories_fixed = self.connection.execute(
+                """UPDATE transactions
+                   SET category_id = (
+                       SELECT id FROM categories
+                       WHERE name = 'Transfer' COLLATE NOCASE
+                   )
+                   WHERE transfer_group IS NOT NULL
+                     AND category_id IS NOT (
+                         SELECT id FROM categories
+                         WHERE name = 'Transfer' COLLATE NOCASE
+                     )"""
+            ).rowcount
+            reconciled = self.connection.execute(
+                """UPDATE transactions SET clearance = 'reconciled'
+                   WHERE clearance != 'reconciled'
+                     AND EXISTS (
+                         SELECT 1 FROM reconciliation_transactions r
+                         WHERE r.transaction_id = transactions.id
+                     )"""
+            ).rowcount
+            unreconciled = self.connection.execute(
+                """UPDATE transactions SET clearance = 'cleared'
+                   WHERE clearance = 'reconciled'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM reconciliation_transactions r
+                         WHERE r.transaction_id = transactions.id
+                     )"""
+            ).rowcount
+            account_types_fixed = self.connection.execute(
+                """UPDATE accounts SET account_type = 'Other'
+                   WHERE TRIM(account_type) = ''"""
+            ).rowcount
+            self.connection.execute("PRAGMA optimize")
+
+        self._ensure_ledger_totals(rebuild=True)
+        integrity_after = tuple(row[0] for row in self.connection.execute("PRAGMA integrity_check") if row[0] != "ok")
+        foreign_key_issues = len(self.connection.execute("PRAGMA foreign_key_check").fetchall())
+        return DatabaseRepairReport(backup_path, integrity_after, foreign_key_issues, len(invalid_transfer_ids),
+            transfer_categories_fixed, reconciled + unreconciled, account_types_fixed, account_count, transaction_count)
+
+    @property
+    def schema_version(self) -> int:
+        return int(self.connection.execute("PRAGMA user_version").fetchone()[0])
+
+    def _next_restore_backup_path(self) -> Path:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = self.path.with_name(f"{self.path.name}.before-restore-{timestamp}.bak")
+        return self._available_path(base)
+
+    def create_safety_backup(self, purpose: str) -> Path:
+        """Create a uniquely named backup immediately before a maintenance operation."""
+        if not re.fullmatch(r"[a-z0-9-]+", purpose):
+            raise ValueError("Invalid safety-backup purpose.")
+
+        destination = self._next_safety_backup_path(purpose)
+        return self.backup_to(destination)
+
+    def _next_safety_backup_path(self, purpose: str) -> Path:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = self.path.with_name(f"{self.path.name}.before-{purpose}-{timestamp}.bak")
+        return self._available_path(base)
+
+    @staticmethod
+    def _available_path(base: Path) -> Path:
+        destination = base
+        number = 2
+        while destination.exists():
+            destination = base.with_name(f"{base.name}.{number}")
+            number += 1
+
+        return destination
+
+    @staticmethod
+    def _validate_restore_source(connection: sqlite3.Connection) -> None:
+        integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
+        if integrity != "ok":
+            raise sqlite3.DatabaseError("The selected backup is damaged and cannot be restored safely.")
+
+        Database._validate_schema(connection)
+        if not Database._ledger_totals_ready(connection):
+            raise sqlite3.DatabaseError("The selected backup is missing its ledger totals or balance triggers.")
+
+        if connection.execute("PRAGMA foreign_key_check").fetchone():
+            raise sqlite3.DatabaseError("The selected backup contains broken references and cannot be restored safely.")
+
+    @staticmethod
+    def _validate_schema(connection: sqlite3.Connection) -> None:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        if version != CURRENT_SCHEMA_VERSION:
+            raise DatabaseVersionError(
+                f"This database uses schema version {version}. ASterling requires version {CURRENT_SCHEMA_VERSION}."
+            )
+
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        columns = {
+            table: {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+            for table in ("accounts", "categories", "transactions")
+        }
+        if not REQUIRED_TABLES.issubset(tables) or not (
+            {"banking_id", "business_role"} <= columns["accounts"]
+            and "business_role" in columns["categories"]
+            and "transaction_state" in columns["transactions"]
+        ):
+            raise sqlite3.DatabaseError("The selected file is not a complete ASterling Finance database.")
+
+        if not Database._split_transfers_ready(connection):
+            raise sqlite3.DatabaseError("The selected database is missing its split transfer links or cleanup trigger.")
+
+
+def _restrict_permissions(path: Path, mode: int) -> None:
+    """Restrict application-owned financial data on platforms with Unix modes."""
+    if os.name == "nt":
+        return
+
+    try:
+        path.chmod(mode)
+    except OSError:
+        pass

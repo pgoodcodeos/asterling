@@ -1,0 +1,10 @@
+include README.md CONTRIBUTING.md LICENSE pyproject.toml MANIFEST.in
+recursive-include core *.py *.sql *.txt
+recursive-include linux *.py *.desktop *.1 *.rtupdate
+include linux/packaging/asterling-finance
+include linux/packaging/copyright
+include linux/packaging/postinst linux/packaging/prerm
+recursive-include scripts *.py *.sh
+recursive-include tests *.py
+include assets/asterling.png assets/asterling-macos-ledger.png
+global-exclude __pycache__ *.py[cod] .DS_Store

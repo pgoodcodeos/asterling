@@ -1,0 +1,407 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from sqlite3 import Connection, Cursor, Row
+from typing import TYPE_CHECKING
+
+from .ledger_queries import validate_date_range
+from .models import SYSTEM_CATEGORY_NAMES, ReportResult, cents_to_dollars
+
+if TYPE_CHECKING:
+    from .service import FinanceService
+
+
+BUSINESS_CATEGORY_ROLES = {None: "Unassigned", "income": "Income", "sales_return": "Sales Returns",
+    "expense": "Operating Expense", "owner_equity": "Owner Equity", "non_operating": "Other Non-operating Activity",
+    "tax_review": "Tax Review"}
+
+BUSINESS_CATEGORY_DEFAULTS = {"App Sales": "income", "Service Revenue": "income", "Sales Returns": "sales_return",
+    "Processing Fees": "expense", "Hosting and Domains": "expense", "Software and Subscriptions": "expense",
+    "Developer Memberships": "expense", "Professional Fees": "expense", "Advertising": "expense",
+    "Owner Contributions": "owner_equity", "Owner Draws": "owner_equity", "Loan Principal": "non_operating",
+    "Startup Costs": "tax_review", "Equipment Purchases": "tax_review"}
+
+OPERATING_SECTIONS = {"income": "Gross Receipts", "sales_return": "Returns and Allowances",
+    "expense": "Operating Expenses"}
+OWNER_EXPENSE_ROLES = frozenset({"expense", "tax_review"})
+
+
+def validate_owner_allocation(amount: int, role: str | None) -> None:
+    if not _valid_owner_allocation(amount, role):
+        raise ValueError("Owner-funded entries require owner equity credits and expense or tax review debits.")
+
+
+def _valid_owner_allocation(amount: int, role: str | None) -> bool:
+    return role == "owner_equity" if amount > 0 else amount < 0 and role in OWNER_EXPENSE_ROLES
+
+
+@dataclass(frozen=True)
+class ProfitAndLoss:
+    summary: ReportResult
+    detail: ReportResult
+    review_count: int
+
+
+class BusinessLedger:
+    """Business settings, bookkeeping entries, and reports for one finance database."""
+
+    def __init__(self, finance: FinanceService):
+        self.finance = finance
+
+    @property
+    def connection(self) -> Connection:
+        return self.finance.db.connection
+
+    def name(self) -> str | None:
+        row = self.connection.execute("SELECT name FROM business_settings WHERE id = 1").fetchone()
+        return row["name"] if row else None
+
+    def default_report_enabled(self) -> bool:
+        row = self.connection.execute("SELECT default_report FROM business_settings WHERE id = 1").fetchone()
+        return bool(row and row["default_report"])
+
+    def configure(self, name: str, *, seed_categories: bool = True, default_report: bool = True) -> None:
+        name = name.strip()
+        if not name:
+            raise ValueError("Enter a business name.")
+
+        with self.connection:
+            self.connection.execute(
+                """INSERT INTO business_settings(id, name, default_report) VALUES (1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET name = excluded.name,
+                       default_report = excluded.default_report""",
+                (name, default_report),
+            )
+            if seed_categories:
+                self.connection.executemany(
+                    """INSERT OR IGNORE INTO categories(name, business_role)
+                       SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE name = ?)""",
+                    [(category, role, category) for category, role in BUSINESS_CATEGORY_DEFAULTS.items()],
+                )
+
+    def category_roles(self) -> list[tuple[int, str, str | None]]:
+        return [
+            (row["id"], row["name"], row["business_role"])
+            for row in self.connection.execute(
+                """SELECT id, name, business_role FROM categories
+                   WHERE is_system = 0 ORDER BY name COLLATE NOCASE"""
+            )
+            if row["name"].casefold() not in SYSTEM_CATEGORY_NAMES
+        ]
+
+    def set_category_roles(self, roles: dict[int, str | None]) -> None:
+        if not roles:
+            return
+
+        allowed_ids = {category_id for category_id, _, _ in self.category_roles()}
+        if roles.keys() - allowed_ids:
+            raise ValueError("The selected categories must be ordinary categories.")
+
+        if any(role not in BUSINESS_CATEGORY_ROLES for role in roles.values()):
+            raise ValueError("Choose a valid business reporting role.")
+
+        with self.connection:
+            self.connection.executemany("UPDATE categories SET business_role = ? WHERE id = ?",
+                [(role, category_id) for category_id, role in roles.items()])
+            for category_id, role in roles.items():
+                allocations = self.connection.execute(
+                    """SELECT DISTINCT CASE WHEN s.amount > 0 THEN 1 ELSE -1 END AS direction
+                       FROM transaction_splits s
+                       JOIN transactions t ON t.id = s.transaction_id
+                       JOIN accounts a ON a.id = t.account_id
+                       WHERE s.category_id = ? AND t.amount = 0
+                         AND a.business_role = 'owner_reimbursements'""",
+                    (category_id,),
+                )
+                for allocation in allocations:
+                    validate_owner_allocation(allocation["direction"], role)
+
+    def add_marketplace_account(self, name: str) -> int:
+        name = name.strip()
+        if not name:
+            raise ValueError("Enter a marketplace account name.")
+
+        with self.connection:
+            cursor = self.connection.execute(
+                """INSERT INTO accounts(name, account_type, business_role)
+                   VALUES (?, 'Other', 'marketplace')""",
+                (name,),
+            )
+
+        return int(cursor.lastrowid)
+
+    def record_owner_paid_expense(self, paid_on: date, payee: str, amount: int, category_id: int, memo: str = "", *,
+        reimburse: bool = False, receipt: Path | None = None) -> int:
+        if type(amount) is not int or not 0 < amount < 2**63:
+            raise ValueError("Enter a positive expense amount.")
+
+        if not payee.strip():
+            raise ValueError("Enter a vendor.")
+
+        attachment = self.finance._read_attachment(receipt) if receipt else None
+        with self.connection:
+            self.connection.execute(
+                """INSERT OR IGNORE INTO accounts(name, account_type, business_role)
+                   VALUES ('Owner Reimbursements', 'Other', 'owner_reimbursements')"""
+            )
+            account = self.connection.execute(
+                "SELECT id, is_archived FROM accounts WHERE business_role = 'owner_reimbursements'"
+            ).fetchone()
+            if account is None:
+                raise ValueError("Rename the existing Owner Reimbursements account to free that name.")
+
+            if account["is_archived"]:
+                raise ValueError("Restore the Owner Reimbursements account before recording an expense.")
+
+            category = self.connection.execute("SELECT business_role FROM categories WHERE id = ? AND is_system = 0",
+                (category_id,)).fetchone()
+            if category is None or category["business_role"] not in OWNER_EXPENSE_ROLES:
+                raise ValueError("Choose an operating expense or tax review category.")
+
+            payee_id = self.finance._payee_id(payee)
+            cursor = self.connection.execute(
+                """INSERT INTO transactions(account_id, transaction_date, payee_id, amount,
+                                             category_id, memo)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (account["id"], paid_on.isoformat(), payee_id, -amount if reimburse else 0, category_id, memo.strip()),
+            )
+            transaction_id = int(cursor.lastrowid)
+            if not reimburse:
+                funding_id = self._owner_funding_category()
+                self.connection.executemany(
+                    """INSERT INTO transaction_splits(transaction_id, position, category_id, amount)
+                       VALUES (?, ?, ?, ?)""",
+                    [(transaction_id, 0, category_id, -amount), (transaction_id, 1, funding_id, amount)],
+                )
+
+            if attachment:
+                self.finance._insert_attachment(transaction_id, attachment)
+
+        return transaction_id
+
+    def _owner_funding_category(self) -> int:
+        for name in ("Owner Contributions", "Owner-Funded Expenses"):
+            self.connection.execute(
+                """INSERT OR IGNORE INTO categories(name, business_role)
+                   SELECT ?, 'owner_equity' WHERE NOT EXISTS (
+                       SELECT 1 FROM labels WHERE name = ?
+                   )""",
+                (name, name),
+            )
+            row = self.connection.execute(
+                """SELECT id FROM categories WHERE name = ? AND is_system = 0
+                   AND business_role = 'owner_equity'""",
+                (name,),
+            ).fetchone()
+            if row:
+                return row["id"]
+
+        raise ValueError("Assign the Owner Contributions category the Owner Equity role.")
+
+    def _period_lines(self, start: date, end: date, *, review_only: bool = False) -> Cursor:
+        validate_date_range(start, end)
+        if review_only:
+            detail_fields = ""
+            period = """
+                t.transaction_date <= ? AND (
+                    t.transaction_date >= ? OR t.transaction_state = 'pending'
+                    OR (t.transfer_group IS NULL AND c.name = 'Transfer')
+                )
+                AND (t.transfer_group IS NULL OR t.transaction_state = 'pending')
+            """
+            dates = (end.isoformat(), start.isoformat())
+        else:
+            detail_fields = """, t.memo,
+                (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"""
+            period = "t.transaction_date BETWEEN ? AND ?"
+            dates = (start.isoformat(), end.isoformat())
+
+        # Visit each account's date range through the ledger's account/date index.
+        return self.connection.execute(
+            f"""SELECT t.id, t.transaction_date, a.name AS account, p.name AS payee,
+                      a.business_role AS account_role, t.amount AS entry_amount,
+                      COALESCE(s.amount, t.amount) AS amount, c.name AS category,
+                      c.business_role, c.is_system,
+                      CASE WHEN EXISTS (
+                          SELECT 1 FROM split_transfer_links link
+                          WHERE link.counterpart_id = t.id
+                             OR (link.transaction_id = t.id AND link.position = s.position)
+                      ) THEN 'split' ELSE t.transfer_group END AS transfer_group,
+                      t.transaction_state
+                      {detail_fields}
+               FROM accounts a CROSS JOIN transactions t
+               JOIN payees p ON p.id = t.payee_id
+               LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+               JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
+               WHERE t.account_id = a.id AND t.transaction_state != 'voided'
+                 AND {period}
+               ORDER BY t.transaction_date, t.id, s.position""",
+            dates,
+        )
+
+    def _review_reason(self, line: Row) -> str | None:
+        if line["transaction_state"] == "pending":
+            return "Pending"
+
+        if line["transfer_group"] is not None:
+            return None
+
+        if line["category"].casefold() == "transfer":
+            return "Unlinked transfer"
+
+        if line["is_system"] or line["category"].casefold() in SYSTEM_CATEGORY_NAMES:
+            return "System adjustment"
+
+        if (
+            line["account_role"] == "owner_reimbursements"
+            and line["entry_amount"] == 0
+            and not _valid_owner_allocation(line["amount"], line["business_role"])
+        ):
+            return "Invalid owner allocation"
+
+        if line["business_role"] == "tax_review":
+            return "Tax review"
+
+        if line["business_role"] is None:
+            return "Unassigned category role"
+
+        return None
+
+    def profit_and_loss(self, start: date, end: date) -> ProfitAndLoss:
+        totals: dict[str, dict[str, int]] = {role: defaultdict(int) for role in OPERATING_SECTIONS}
+        tax_review: dict[str, int] = defaultdict(int)
+        details = []
+        operating_ids = set()
+        review_ids = set()
+        for line in self._period_lines(start, end):
+            role = line["business_role"]
+            reason = self._review_reason(line)
+            if reason:
+                review_ids.add(line["id"])
+
+            if reason == "Tax review":
+                tax_review[line["category"]] += line["amount"]
+
+            is_transfer = line["transfer_group"] is not None
+            if not reason and not is_transfer and role in OPERATING_SECTIONS:
+                totals[role][line["category"]] += line["amount"]
+                operating_ids.add(line["id"])
+
+            details.append(
+                (str(line["id"]), line["transaction_date"], line["account"], line["payee"], line["category"],
+                    cents_to_dollars(line["amount"]),
+                    reason or ("Internal Transfer" if is_transfer else BUSINESS_CATEGORY_ROLES[role]),
+                    str(line["receipts"]), line["memo"])
+            )
+
+        section_totals = {role: sum(amounts.values()) for role, amounts in totals.items()}
+        revenue = section_totals["income"] + section_totals["sales_return"]
+        expenses = section_totals["expense"]
+        net = revenue + expenses
+        rows = []
+        for role, section in OPERATING_SECTIONS.items():
+            rows.extend((section, category, cents_to_dollars(amount)) for category,
+                amount in sorted(totals[role].items(), key=lambda item: item[0].casefold()))
+            rows.append((section, "Subtotal", cents_to_dollars(section_totals[role])))
+
+        rows.append(("Result", "Net Profit / Loss", cents_to_dollars(net)))
+        rows.extend(("Tax Review", category, cents_to_dollars(amount)) for category,
+            amount in sorted(tax_review.items(), key=lambda item: item[0].casefold()))
+        report = ReportResult(("Section", "Category", "Amount"), tuple(rows), len(operating_ids), revenue, -expenses,
+            net)
+        detail = ReportResult(
+            ("Transaction ID", "Date", "Account", "Payee", "Category", "Amount", "Treatment", "Receipts", "Memo"),
+            tuple(details), len({row[0] for row in details}), revenue, -expenses, net)
+        return ProfitAndLoss(report, detail, len(review_ids))
+
+    def month_end_review(self, start: date, end: date) -> ReportResult:
+        validate_date_range(start, end)
+        accounts = self.connection.execute(
+            """SELECT a.name, a.business_role, a.account_type, a.is_archived,
+                      a.opening_balance + COALESCE(SUM(CASE
+                          WHEN t.transaction_state = 'posted' THEN t.amount ELSE 0
+                      END), 0) AS balance,
+                      (SELECT MAX(r.statement_date) FROM reconciliations r
+                       WHERE r.account_id = a.id AND r.statement_date <= ?) AS reconciled_through,
+                      COUNT(CASE WHEN t.transaction_state = 'posted'
+                          AND NOT EXISTS (
+                              SELECT 1 FROM reconciliation_transactions rt
+                              JOIN reconciliations r ON r.id = rt.reconciliation_id
+                              WHERE rt.transaction_id = t.id AND r.account_id = a.id
+                                AND r.statement_date <= ?
+                          ) THEN 1 END) AS unreconciled
+               FROM accounts a LEFT JOIN transactions t
+                 ON t.account_id = a.id AND t.transaction_date <= ?
+               GROUP BY a.id
+               HAVING a.is_archived = 0 OR balance != 0 OR MAX(t.transaction_date) >= ?
+               ORDER BY a.name COLLATE NOCASE""",
+            (end.isoformat(), end.isoformat(), end.isoformat(), start.isoformat()),
+        )
+        rows = []
+        for account in accounts:
+            reconciliation = account["reconciled_through"] or "No statement reconciled"
+            account_kind = "Account"
+            if account["business_role"] == "owner_reimbursements":
+                account_kind = "Owner Reimbursements"
+                reconciliation = "Negative balance is owed to owner"
+            elif account["business_role"] == "marketplace":
+                account_kind = "Marketplace Clearing"
+
+            rows.append((account_kind, account["name"], "", reconciliation, cents_to_dollars(account["balance"]), ""))
+            if account["business_role"] == "owner_reimbursements":
+                continue
+
+            if account["unreconciled"]:
+                rows.append(
+                    ("Needs reconciliation", account["name"], "",
+                        f"{account['unreconciled']:,} posted entries without a statement match", "", "")
+                )
+            elif (
+                not account["is_archived"]
+                and account["account_type"] in {"Checking", "Savings", "Credit Card", "Loan"}
+                and account["balance"]
+                and not account["reconciled_through"]
+            ):
+                rows.append(
+                    ("Needs reconciliation", account["name"], "", "Opening balance has no reconciled statement", "", "")
+                )
+
+        for statement in self.connection.execute(
+            """SELECT a.name, r.statement_date,
+                      CASE WHEN NOT EXISTS (
+                          SELECT 1 FROM reconciliations prior
+                          WHERE prior.account_id = r.account_id
+                            AND (prior.statement_date, prior.id) < (r.statement_date, r.id)
+                      ) THEN a.opening_balance ELSE r.opening_balance END
+                      + COALESCE(SUM(CASE
+                          WHEN t.transaction_state = 'posted'
+                            AND t.transaction_date <= r.statement_date THEN t.amount
+                          ELSE 0 END), 0) - r.ending_balance AS difference
+               FROM reconciliations r
+               JOIN accounts a ON a.id = r.account_id
+               LEFT JOIN reconciliation_transactions rt ON rt.reconciliation_id = r.id
+               LEFT JOIN transactions t ON t.id = rt.transaction_id
+               WHERE r.statement_date <= ?
+               GROUP BY r.id HAVING difference != 0
+               ORDER BY r.statement_date, a.name COLLATE NOCASE""",
+            (end.isoformat(),),
+        ):
+            rows.append(
+                ("Reconciliation mismatch", statement["name"], statement["statement_date"],
+                    "Reconciled entries differ from the statement", cents_to_dollars(statement["difference"]), "")
+            )
+
+        issue_ids = set()
+        for line in self._period_lines(start, end, review_only=True):
+            if reason := self._review_reason(line):
+                issue_ids.add(line["id"])
+                rows.append(
+                    (reason, line["account"], line["transaction_date"], f"{line['payee']} · {line['category']}",
+                        cents_to_dollars(line["amount"]), str(line["id"]))
+                )
+
+        return ReportResult(("Review", "Account", "Date", "Details / Reconciled Through", "Amount", "Transaction ID"),
+            tuple(rows), len(issue_ids), 0, 0, 0)

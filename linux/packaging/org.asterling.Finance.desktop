@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=ASterling Finance
+Comment=Local finance and small-business bookkeeping
+Exec=asterling-finance %F
+Icon=org.asterling.Finance
+Terminal=false
+StartupNotify=true
+StartupWMClass=org.asterling.Finance
+Categories=Office;Finance;
+MimeType=application/x-ofx;application/x-qfx;application/vnd.intu.qbo;text/csv;
+Keywords=Finance;Ledger;Accounts;Bookkeeping;

@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asterling-finance"
+version = "0.1.0"
+description = "Local desktop finance and small-business bookkeeping"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {file = "LICENSE"}
+
+[project.optional-dependencies]
+reports = ["matplotlib>=3.6,<4"]
+
+[tool.setuptools.packages.find]
+where = ["core", "linux"]
+include = ["asterling_finance", "asterling_finance.*", "asterling_gtk"]
+namespaces = false
+
+[tool.setuptools.package-data]
+asterling_finance = ["schema.sql", "ledger_totals.sql", "manual.txt"]
+
+[project.gui-scripts]
+asterling-finance = "asterling_gtk.app:main"

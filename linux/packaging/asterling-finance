@@ -1,0 +1,11 @@
+#!/usr/bin/python3
+"""Launch the private application packages installed beside this prefix."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "share/asterling-finance"))
+
+from asterling_gtk.app import main
+
+raise SystemExit(main())

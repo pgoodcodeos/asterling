@@ -1,0 +1,45 @@
+name: Native desktop checks
+
+on:
+    push:
+    pull_request:
+
+permissions:
+    contents: read
+
+jobs:
+    linux:
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+            - name: Install GTK
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y gir1.2-gtk-4.0 python3-gi python3-venv python3-matplotlib python3-setuptools python3-wheel desktop-file-utils xvfb xauth
+            - name: Install the desktop package
+              run: |
+                  /usr/bin/python3 -m venv --system-site-packages .venv
+                  .venv/bin/python -m pip install .
+            - name: Run core tests
+              run: .venv/bin/python -m unittest discover -s tests -t .
+            - name: Run GTK interaction tests
+              run: xvfb-run -a env GSK_RENDERER=cairo .venv/bin/python -m unittest tests.test_gtk
+            - name: Start the GTK application
+              run: |
+                  cd "$RUNNER_TEMP"
+                  xvfb-run -a "$GITHUB_WORKSPACE/.venv/bin/python" -m asterling_gtk.app --smoke-test "$RUNNER_TEMP/smoke.db"
+    macos:
+        runs-on: macos-15
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+            - name: Build and test the Swift application
+              run: |
+                  PYTHONPATH=core python3 -m unittest discover -s tests -t .
+                  ASTERLING_PYTHON="$(command -v python3)"
+                  export ASTERLING_PYTHON
+                  export ASTERLING_LOG_DIR="$RUNNER_TEMP/logs"
+                  swift test --package-path macos
+                  "$(swift build --package-path macos --show-bin-path)/ASterling" --smoke-test "$RUNNER_TEMP/smoke.db"

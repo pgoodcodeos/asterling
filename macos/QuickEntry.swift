@@ -1,0 +1,327 @@
+import AppKit
+import SwiftUI
+
+final class TransactionDraft: ObservableObject {
+    @Published var date = Date.now
+    @Published var fields: [String: String] = [:]
+    @Published var showCalendar = false
+    @Published var focusPayee = false
+    @Published private var rememberedLabels: [String] = []
+    private var suggestedFields: Set<String> = []
+    private var previewedInput: [String: String]?
+    private var manuallyEntered: Set<String> = []
+    private var originalClassification: (payee: String, isDebit: Bool)?
+
+    var classificationInput: [String: String] { fields.filter { ["payee", "debit", "credit"].contains($0.key) } }
+
+    var values: Object {
+        var result: Object = fields
+        result["date"] = Self.dateFormatter.string(from: date)
+        result["classification_previewed"] = previewedInput == classificationInput || manuallyEntered.contains("labels")
+        return result
+    }
+
+    var changedPayeeOrDirection: Bool {
+        guard let originalClassification else { return false }
+
+        let payee = fields["payee", default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDebit = !fields["debit", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasCredit = !fields["credit", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard !payee.isEmpty, hasDebit != hasCredit else { return false }
+
+        return hasDebit != originalClassification.isDebit
+            || payee.caseInsensitiveCompare(originalClassification.payee) != .orderedSame
+    }
+
+    var additionalLabels: [String] {
+        guard !rememberedLabels.isEmpty else { return [] }
+
+        let existing = Set(Self.labelNames(fields["labels", default: ""]).map { $0.lowercased() })
+        return rememberedLabels.filter { !existing.contains($0.lowercased()) }
+    }
+
+    private static func labelNames(_ text: String) -> [String] {
+        text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    }
+
+    func clear(focus: Bool = false) {
+        fields = [:]
+        date = .now
+        showCalendar = false
+        suggestedFields = []
+        previewedInput = nil
+        manuallyEntered = []
+        originalClassification = nil
+        rememberedLabels = []
+        focusPayee = focus
+    }
+
+    func load(fields: [String: String], date: String) {
+        clear(focus: true)
+        self.fields = fields
+        originalClassification = (fields["payee", default: ""], !fields["debit", default: ""].isEmpty)
+        self.date = Self.dateFormatter.date(from: date) ?? .now
+    }
+
+    func suggest(category: String, labels: String) {
+        for (key, value) in [("category", category), ("labels", labels)] where !manuallyEntered.contains(key) {
+            fields[key] = value
+            suggestedFields.insert(key)
+        }
+
+        previewedInput = classificationInput
+    }
+
+    func setField(_ key: String, to value: String) {
+        if !rememberedLabels.isEmpty, fields[key] != value, ["payee", "debit", "credit"].contains(key) {
+            rememberedLabels = []
+        }
+
+        if key == "category" || key == "labels" {
+            manuallyEntered.insert(key)
+            suggestedFields.remove(key)
+        }
+
+        fields[key] = value
+        if let previewedInput, previewedInput != classificationInput {
+            for field in suggestedFields { fields.removeValue(forKey: field) }
+
+            suggestedFields.removeAll()
+            self.previewedInput = nil
+        }
+    }
+
+    func offerRememberedLabels(_ text: String) { rememberedLabels = Self.labelNames(text) }
+
+    func applySuggestedLabels() {
+        let current = Self.labelNames(fields["labels", default: ""])
+        setField("labels", to: (current + additionalLabels).joined(separator: ", "))
+    }
+
+    static let dateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+}
+
+final class QuickEntryLayout: ObservableObject {
+    @Published private(set) var columns: [String: CGRect] = [:]
+    private weak var table: NSTableView?
+    private var ledgerWidths: [String: CGFloat] = [:]
+
+    func update(from table: NSTableView) {
+        self.table = table
+        let frames = Dictionary(
+            uniqueKeysWithValues: table.tableColumns.enumerated().map { index, column in
+                (column.identifier.rawValue, table.rect(ofColumn: index))
+            })
+        if columns != frames { columns = frames }
+    }
+
+    func measureAmounts(in rows: [[String]]) {
+        for (title, index, minimum) in [("Debit", 3, 78.0), ("Credit", 4, 78.0), ("Balance", 5, 91.0)] {
+            ledgerWidths[title] = rows.lazy.filter { $0.indices.contains(index) && !$0[index].isEmpty }.map {
+                Self.amountWidth(index == 3 ? "-" + $0[index] : $0[index])
+            }.reduce(minimum, max)
+        }
+    }
+
+    func fitAmounts(_ input: [String: String]) {
+        for (title, key) in [("Debit", "debit"), ("Credit", "credit"), ("Balance", "balance")] {
+            guard let column = table?.tableColumns.first(where: { $0.identifier.rawValue == title }),
+                let minimum = ledgerWidths[title]
+            else { continue }
+
+            let value = input[key, default: ""]
+            let labelWidth = Self.amountWidth(column.title)
+            let width = value.isEmpty ? max(minimum, labelWidth) : max(minimum, labelWidth, Self.amountWidth(value))
+            if column.minWidth != width { column.minWidth = width }
+        }
+    }
+
+    private static func amountWidth(_ text: String) -> CGFloat {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        return ceil((text as NSString).size(withAttributes: [.font: font]).width) + 22
+    }
+
+    func span(_ first: String, _ second: String) -> CGRect {
+        let start = columns[first] ?? .zero
+        guard let end = columns[second], abs(start.maxX - end.minX) <= 4 else { return start }
+
+        return start.union(end)
+    }
+
+    func cell<Content: View>(_ rect: CGRect?, alignment: Alignment = .leading, @ViewBuilder content: () -> Content)
+        -> some View
+    {
+        content().padding(.horizontal, 10).frame(
+            width: rect?.width ?? 0, height: QuickEntry.lineHeight, alignment: alignment
+        ).clipped().contentShape(Rectangle()).offset(x: rect?.minX ?? 0)
+    }
+}
+
+struct QuickEntry: View {
+    static let lineHeight: CGFloat = 26
+    @ObservedObject var model: DesktopModel
+    @ObservedObject var draft: TransactionDraft
+    @ObservedObject var layout = QuickEntryLayout()
+    var standalone = false
+    var transaction: Int?
+    var balance: String?
+    @FocusState private var focus: String?
+
+    var body: some View {
+        let editing = transaction != nil
+        let readyToFocus = draft.focusPayee && model.workflow == nil && !model.busy
+        Group { if standalone { standaloneFields } else { alignedFields } }.frame(height: Self.lineHeight * 2).overlay(
+            alignment: .bottom
+        ) { Color.accentColor.opacity(0.45).frame(height: 1) }.font(.system(size: 12)).disabled(
+            model.busy || (!editing && model.inlineTransaction != nil)
+        ).task(id: readyToFocus) {
+            guard readyToFocus else { return }
+
+            await Task.yield()
+            let isCurrentDraft = editing ? model.inlineTransaction == transaction : model.draft === draft
+            guard !Task.isCancelled, isCurrentDraft else { return }
+
+            focus = "payee"
+            draft.focusPayee = false
+        }.onChange(of: focus) { previous, next in
+            if next == "category" || ["payee", "debit", "credit"].contains(previous ?? "") {
+                model.lookupDraftClassification(draft, editing: transaction)
+            }
+        }.onChange(of: draft.classificationInput) { previous, next in
+            if !standalone && (previous["debit"] != next["debit"] || previous["credit"] != next["credit"]) {
+                layout.fitAmounts(next)
+            }
+        }.onExitCommand { if editing { model.cancelInlineEdit() } }
+    }
+
+    private var alignedFields: some View {
+        VStack(spacing: 0) {
+            Color.accentColor.opacity(0.08).overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    layout.cell(layout.columns["Date"]) { dateEditor }
+
+                    layout.cell(layout.span("Payee", "Category / Labels")) { editor("Payee", "payee") }
+
+                    layout.cell(layout.columns["Debit"]) { debitEditor }
+
+                    layout.cell(layout.columns["Credit"]) { creditEditor }
+                }
+            }
+
+            Color.accentColor.opacity(0.13).overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    layout.cell(layout.columns["Payee"]) { categoryEditor }
+
+                    layout.cell(layout.columns["Category / Labels"]) { labelsEditor }
+
+                    layout.cell(layout.span("Debit", "Credit")) { editor("Memo", "memo") }
+
+                    layout.cell(layout.columns["Balance"], alignment: .trailing) {
+                        Text(balance ?? model.account?.balance ?? "").monospacedDigit().lineLimit(1)
+                    }
+
+                    layout.cell(layout.columns["Date"]) { submitButtons }
+                }
+            }
+        }
+    }
+
+    private var standaloneFields: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                dateEditor.fixedSize()
+                editor("Payee", "payee").frame(maxWidth: .infinity)
+                debitEditor.frame(width: 110)
+                creditEditor.frame(width: 110)
+            }.padding(.horizontal, 10).frame(height: Self.lineHeight).background(Color.accentColor.opacity(0.08))
+            HStack(spacing: 12) {
+                submitButtons.fixedSize()
+                categoryEditor
+                editor("Labels", "labels")
+                editor("Memo", "memo")
+            }.padding(.horizontal, 10).frame(height: Self.lineHeight).background(Color.accentColor.opacity(0.13))
+        }
+    }
+
+    private var debitEditor: some View { editor(model.account?.debitLabel ?? "Debit", "debit", money: true) }
+
+    private var labelsEditor: some View {
+        HStack(spacing: 5) {
+            editor("Labels", "labels")
+            let suggestions = draft.additionalLabels
+            if transaction != nil && !suggestions.isEmpty {
+                Button(action: draft.applySuggestedLabels) { Image(systemName: "tag") }.buttonStyle(.borderless)
+                    .fixedSize().accessibilityLabel("Apply Suggested Labels").help(
+                        "Apply Suggested Labels: \(suggestions.joined(separator: ", "))")
+            }
+        }
+    }
+
+    private var creditEditor: some View { editor(model.account?.creditLabel ?? "Credit", "credit", money: true) }
+
+    private var submitButtons: some View {
+        HStack(spacing: 8) {
+            Button(transaction == nil ? "Add" : "Save", action: submit).foregroundStyle(
+                transaction == nil ? Color.accentColor : Color.primary
+            ).help(transaction == nil ? "Add transaction (Return)" : "Save transaction (Return)")
+            if transaction != nil { Button("Cancel", action: model.cancelInlineEdit).help("Cancel edit (Escape)") }
+        }.buttonStyle(.borderless)
+    }
+
+    private var categoryEditor: some View {
+        let query = draft.fields["category", default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
+        let options = (model.ledger["categories"] as? [String] ?? []).filter {
+            query.count < 3 || $0.localizedCaseInsensitiveContains(query)
+        }
+
+        return HStack(spacing: 3) {
+            editor("Category", "category")
+            Menu {
+                if options.isEmpty { Text("No matching categories") }
+
+                ForEach(options, id: \.self) { category in Button(category) { draft.setField("category", to: category) }
+                }
+            } label: {
+                Image(systemName: "chevron.down").font(.system(size: 8))
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Choose a category")
+        }
+    }
+
+    private var dateEditor: some View {
+        Button {
+            draft.showCalendar.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Text(TransactionDraft.dateFormatter.string(from: draft.date)).monospacedDigit()
+                Image(systemName: "chevron.down").font(.system(size: 8))
+            }
+        }.buttonStyle(.borderless).accessibilityLabel("Transaction date").accessibilityValue(
+            TransactionDraft.dateFormatter.string(from: draft.date)
+        ).popover(isPresented: $draft.showCalendar) {
+            DatePicker("Transaction date", selection: $draft.date, displayedComponents: .date).datePickerStyle(
+                .graphical
+            ).labelsHidden().padding(8).onChange(of: draft.date) { draft.showCalendar = false }
+        }
+    }
+
+    private func editor(_ prompt: String, _ key: String, money: Bool = false) -> some View {
+        TextField(prompt, text: Binding(get: { draft.fields[key, default: ""] }, set: { draft.setField(key, to: $0) }))
+            .textFieldStyle(.plain).multilineTextAlignment(money ? .trailing : .leading).monospacedDigit().focused(
+                $focus, equals: key
+            ).accessibilityLabel(key == "labels" ? "Labels (comma separated)" : prompt).onSubmit(submit)
+    }
+
+    private func submit() {
+        if transaction != nil {
+            model.saveInlineEdit()
+        } else if draft.fields.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            model.request("ledger.new_transaction", values: draft.values, context: ["quick": true])
+        }
+    }
+}

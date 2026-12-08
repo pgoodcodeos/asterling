@@ -1,0 +1,138 @@
+name: Prepare release draft
+
+on:
+    push:
+        tags:
+            - "v*"
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Existing release tag (for example, v0.1.0)
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+concurrency:
+    group: release-draft-${{ inputs.tag || github.ref_name }}
+    cancel-in-progress: false
+
+jobs:
+    source:
+        name: Resolve the release tag
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        outputs:
+            tag: ${{ steps.tag.outputs.name }}
+            commit: ${{ steps.tag.outputs.commit }}
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || '' }}
+                  persist-credentials: false
+            - name: Record the release commit
+              id: tag
+              env:
+                  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+              run: |
+                  if [[ ! "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+                      echo "Expected a version tag such as v0.1.0."
+                      exit 1
+                  fi
+
+                  commit="$(git rev-parse HEAD)"
+                  echo "name=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+                  echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+    linux:
+        needs: source
+        uses: ./.github/workflows/linux-release.yml
+        with:
+            source_commit: ${{ needs.source.outputs.commit }}
+            release_tag: ${{ needs.source.outputs.tag }}
+
+    macos:
+        needs: source
+        uses: ./.github/workflows/macos-release.yml
+        with:
+            source_commit: ${{ needs.source.outputs.commit }}
+            release_tag: ${{ needs.source.outputs.tag }}
+
+    draft:
+        name: Attach verified packages to the release draft
+        needs: [source, linux, macos]
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: refs/tags/${{ needs.source.outputs.tag }}
+                  persist-credentials: false
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-Linux
+                  path: release-assets/linux
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-macOS-arm64
+                  path: release-assets/arm64
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-macOS-x86_64
+                  path: release-assets/x86_64
+            - name: Create or update the matching draft release
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  RELEASE_TAG: ${{ needs.source.outputs.tag }}
+                  RELEASE_COMMIT: ${{ needs.source.outputs.commit }}
+              run: |
+                  if [ "$(git rev-parse HEAD)" != "$RELEASE_COMMIT" ]; then
+                      echo "The release tag changed while the packages were building."
+                      exit 1
+                  fi
+
+                  linux="release-assets/linux"
+                  arm64="release-assets/arm64"
+                  intel="release-assets/x86_64"
+                  version="${RELEASE_TAG#v}"
+                  files=(
+                      "$linux/asterling-finance_${version}_all.deb"
+                      "$linux/ASterling-Finance-${version}-source.tar.gz"
+                      "$linux/SHA256SUMS-linux.txt"
+                      "$arm64/ASterling-Finance-${version}-arm64.dmg"
+                      "$arm64/SHA256SUMS-macos-arm64.txt"
+                      "$intel/ASterling-Finance-${version}-x86_64.dmg"
+                      "$intel/SHA256SUMS-macos-x86_64.txt"
+                  )
+                  for file in "${files[@]}"; do
+                      if [ ! -f "$file" ]; then
+                          echo "Missing expected release asset: $file"
+                          exit 1
+                      fi
+                  done
+
+                  (cd "$linux" && sha256sum --check SHA256SUMS-linux.txt)
+                  (cd "$arm64" && sha256sum --check SHA256SUMS-macos-arm64.txt)
+                  (cd "$intel" && sha256sum --check SHA256SUMS-macos-x86_64.txt)
+
+                  if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)"; then
+                      if [ "$draft" != true ]; then
+                          echo "Refusing to alter a published release."
+                          exit 1
+                      fi
+
+                      gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+                  else
+                      notes_args=(--generate-notes)
+                      notes="release-notes/$RELEASE_TAG.md"
+                      if [ -f "$notes" ]; then
+                          notes_args=(--notes-file "$notes")
+                      fi
+
+                      gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --draft \
+                          --title "ASterling Finance $version" "${notes_args[@]}"
+                  fi

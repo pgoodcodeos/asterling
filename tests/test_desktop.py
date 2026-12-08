@@ -1,0 +1,600 @@
+import json
+import os
+import subprocess
+import sys
+import unittest
+from datetime import date
+from pathlib import Path
+
+from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
+from asterling_finance.desktop.imports import start_import
+from asterling_finance.desktop.session import Session
+from asterling_finance.models import TransactionSplit
+from asterling_finance.service import FinanceService
+from asterling_finance.transaction_import import ImportDocument, ImportedTransaction
+from scripts.create_demo_database import create_business_demo
+from tests.unittest_support import fixture, make_load_tests, raises
+
+
+@fixture
+def desktop(tmp_path):
+    session = Session()
+    session.open(tmp_path / "books.db", create=True)
+    try:
+        yield session
+    finally:
+        session.shutdown()
+
+
+def dispatch(session, action, *, values=None, **context):
+    return session.dispatch({"action": action, "values": values or {}, "context": context})
+
+
+def open_form(session, action, *, values=None, **context):
+    response = dispatch(session, action, values=values, **context)
+    assert response["kind"] == "form", response
+    return response
+
+
+def submit(session, view, **overrides):
+    values = {item["key"]: item["value"] for item in view["fields"]}
+    return dispatch(session, view["action"], values={**values, **overrides, "_confirmed": True}, **view["context"])
+
+
+def add_account(session, name, opening="0", kind="Checking"):
+    response = submit(session, open_form(session, "ledger.account"), name=name, balance=opening, type=kind)
+    return response["account"]
+
+
+def test_native_ledger_transfer_and_undo(desktop):
+    checking = add_account(desktop, "Checking", "200.00")
+    savings = add_account(desktop, "Savings", kind="Savings")
+    response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True,
+        values={"date": "2026-02-01", "category": "Transfer", "debit": "17.55"})
+    assert response["kind"] == "form"
+    assert submit(desktop, response, transfer=str(savings))["transaction_saved"]
+    assert [amount.balance for amount in desktop.service.list_accounts()] == [18_245, 1_755]
+    entries = [desktop.service.transactions(account)[0] for account in (checking, savings)]
+    assert entries[0].transfer_group == entries[1].transfer_group
+    assert entries[0].amount + entries[1].amount == 0
+    detail = dispatch(desktop, "ledger", account=checking)["ledger"]["details"][0]
+    assert detail["transfer"] and not detail["split_allocation"] and not detail["can_split"]
+    dispatch(desktop, "files.undo")
+    assert [amount.balance for amount in desktop.service.list_accounts()] == [20_000, 0]
+
+
+def test_transfer_dialog_defaults_to_an_active_account_when_viewing_an_archived_ledger(desktop):
+    checking = add_account(desktop, "Checking")
+    savings = add_account(desktop, "Savings", kind="Savings")
+    archived = add_account(desktop, "Archived Savings", kind="Savings")
+    desktop.service.set_account_archived(archived, True)
+
+    source = open_form(desktop, "ledger.transfer", account=archived)["fields"][0]
+    assert source["value"] == str(checking)
+    assert {option["value"] for option in source["options"]} == {str(checking), str(savings)}
+
+
+def test_native_mortgage_split_selects_accounts_and_undoes_all_allocations(desktop):
+    checking = add_account(desktop, "Checking", "10000")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    escrow = add_account(desktop, "Escrow", kind="Savings")
+    payment = desktop.service.add_transaction(checking, date(2026, 1, 5), "Lender", -250_000, "Mortgage Payment")
+    view = open_form(desktop, "ledger.split", transaction=payment)
+    accounts = {option["value"] for option in view["fields"][0]["accounts"]}
+    assert accounts == {"", str(loan), str(escrow)}
+    response = submit(
+        desktop,
+        view,
+        lines=[{"category": "", "account": str(loan), "amount": "-700"},
+            {"category": "Interest", "account": "", "amount": "-1500"},
+            {"category": "", "account": str(escrow), "amount": "-300"}],
+    )
+    assert response["kind"] != "error", response
+    assert desktop.service.get_account(loan).balance == -24_930_000
+    assert desktop.service.get_account(escrow).balance == 30_000
+    reopened = open_form(desktop, "ledger.split", transaction=payment)
+    assert reopened["fields"][0]["value"][0]["account"] == str(loan)
+    desktop.service.set_account_archived(loan, True)
+    archived = open_form(desktop, "ledger.split", transaction=payment)
+    assert {option["value"] for option in archived["fields"][0]["accounts"]} == {"", str(loan), str(escrow)}
+    assert archived["fields"][0]["value"][0]["account"] == str(loan)
+    dispatch(desktop, "files.undo")
+    assert desktop.service.get_account(loan).balance == -25_000_000
+    assert desktop.service.get_account(escrow).balance == 0
+    assert len(desktop.service.transactions(checking)) == 1
+    assert desktop.service.transaction_splits(payment) == ()
+
+
+def test_split_editor_rejects_changes_from_a_stale_window(desktop):
+    checking = add_account(desktop, "Checking", "10000")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    payment = desktop.service.add_transaction(checking, date(2026, 1, 5), "Lender", -250_000, "Mortgage Payment")
+    view = open_form(desktop, "ledger.split", transaction=payment)
+    other = Database(desktop.database.path)
+    try:
+        FinanceService(other).set_transaction_splits(payment,
+            (TransactionSplit("Transfer", -70_000, loan), TransactionSplit("Interest", -180_000)))
+        with raises(ValueError, match="Another window"):
+            submit(
+                desktop,
+                view,
+                lines=[{"category": "", "account": str(loan), "amount": "-800"},
+                    {"category": "Interest", "amount": "-1700"}],
+            )
+
+        assert desktop.service.get_account(loan).balance == -24_930_000
+    finally:
+        other.close()
+
+
+def test_split_editor_keeps_the_posting_for_the_row_the_user_retains(desktop):
+    checking = add_account(desktop, "Checking")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    payment = desktop.service.add_transaction(checking, date(2026, 1, 5), "Lender", -250_000, "Mortgage Payment")
+    desktop.service.set_transaction_splits(
+        payment,
+        (TransactionSplit("Transfer", -10_000, loan), TransactionSplit("Transfer", -20_000, loan),
+            TransactionSplit("Interest", -220_000)),
+    )
+    first, retained = desktop.service.transactions(loan)
+    desktop.service.update_transaction_flags([first.id], reviewed=True)
+    desktop.service.update_transaction_flags([retained.id], clearance="cleared")
+    view = open_form(desktop, "ledger.split", transaction=payment)
+    rows = view["fields"][0]["value"]
+    assert [row["counterpart"] for row in rows] == [str(first.id), str(retained.id), ""]
+    submit(desktop, view, lines=[{**rows[1], "amount": "-100"}, {**rows[2], "amount": "-2400"}])
+
+    (saved,) = desktop.service.transactions(loan)
+    assert (saved.id, saved.clearance, saved.is_reviewed) == (retained.id, "cleared", False)
+
+    # A subsequent save with no edits should still let the user undo the preceding edit.
+    submit(desktop, open_form(desktop, "ledger.split", transaction=payment))
+    dispatch(desktop, "files.undo")
+    assert [entry.id for entry in desktop.service.transactions(loan)] == [first.id, retained.id]
+
+
+def test_split_editor_cannot_replace_a_reconciled_posting_with_an_identical_new_one(desktop):
+    checking = add_account(desktop, "Checking")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    when = date(2026, 1, 5)
+    payment = desktop.service.add_transaction(checking, when, "Lender", -250_000, "Mortgage Payment")
+    desktop.service.set_transaction_splits(payment,
+        (TransactionSplit("Transfer", -70_000, loan), TransactionSplit("Interest", -180_000)))
+    (child,) = desktop.service.transactions(loan)
+    desktop.service.reconcile_account(loan, when, -24_930_000, [child.id])
+    view = open_form(desktop, "ledger.split", transaction=payment)
+    account, interest = view["fields"][0]["value"]
+    with raises(ValueError, match="reconciliations"):
+        submit(desktop, view, lines=[{**account, "counterpart": ""}, interest])
+
+    assert desktop.service.transactions(loan)[0].id == child.id
+
+
+def test_destination_entry_edits_open_original_split_and_cannot_void_it(desktop):
+    checking = add_account(desktop, "Checking", "10000")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    payment = desktop.service.add_transaction(checking, date(2026, 1, 5), "Lender", -250_000, "Mortgage Payment")
+    desktop.service.set_transaction_splits(payment,
+        (TransactionSplit("Transfer", -70_000, loan), TransactionSplit("Interest", -180_000)))
+    child = desktop.service.transactions(loan)[0]
+    for action in ("ledger.edit_transaction", "ledger.split"):
+        view = open_form(desktop, action, transaction=child.id)
+        assert view["action"] == "ledger.split"
+        assert view["context"]["transaction"] == payment
+
+    with raises(ValueError, match="original split"):
+        dispatch(desktop, "ledger.flags", selected=[child.id], flags={"state": "voided"})
+
+    with raises(ValueError, match="original split"):
+        dispatch(desktop, "ledger.bulk", selected=[child.id], values={"state": "voided"})
+
+    assert desktop.service.transactions(checking)[0].state == "posted"
+
+
+def test_split_posting_bulk_editor_offers_only_applicable_changes(desktop):
+    checking = add_account(desktop, "Checking", "10000")
+    loan = add_account(desktop, "Mortgage", "250000", kind="Loan")
+    when = date(2026, 1, 5)
+    payment = desktop.service.add_transaction(checking, when, "Lender", -250_000, "Mortgage Payment")
+    fee = desktop.service.add_transaction(loan, when, "Fee", -500, "Fees")
+    desktop.service.set_transaction_splits(payment,
+        (TransactionSplit("Transfer", -70_000, loan), TransactionSplit("Interest", -180_000)))
+    posting = next(item.id for item in desktop.service.transactions(loan) if item.id != fee)
+
+    with raises(ValueError, match="original split"):
+        open_form(desktop, "ledger.delete_transactions", selected=[fee, posting])
+
+    view = open_form(desktop, "ledger.bulk", selected=[fee, posting])
+    assert {item["key"] for item in view["fields"]} == {"clearance", "reviewed", "tax_related", "label_mode", "labels"}
+    submit(desktop, view, clearance="cleared", reviewed="yes")
+    assert all(item.clearance == "cleared" and item.is_reviewed for item in desktop.service.transactions(loan))
+
+    ordinary_view = open_form(desktop, "ledger.bulk", selected=[fee])
+    assert {"category", "state"} <= {item["key"] for item in ordinary_view["fields"]}
+
+
+def test_inline_entry_suggests_classification_and_undoes_optional_matching_updates_together(desktop):
+    checking = add_account(desktop, "Checking")
+    when = date(2026, 2, 1)
+    debit = desktop.service.add_transaction(checking, when, "Market", -1755, "Groceries", labels=("Existing",))
+    credit = desktop.service.add_transaction(checking, when, "Market", 400, "Refund", labels=("Refunded",))
+    suggestions = dispatch(desktop, "ledger.draft_classification", values={"payee": "Market", "debit": "8.50"})
+    assert (suggestions["category"], suggestions["labels"]) == ("Groceries", "Existing")
+    assert suggestions["has_direction"]
+    credit_suggestions = dispatch(desktop, "ledger.draft_classification", values={"payee": "Market", "credit": "8.50"})
+    assert (credit_suggestions["labels"], credit_suggestions["has_direction"]) == ("Refunded", True)
+    invalid_amount = dispatch(desktop, "ledger.draft_classification", values={"payee": "Market", "debit": "invalid"})
+    assert not invalid_amount["has_direction"]
+    empty = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True, values={"date": str(when)})
+    assert empty["ledger"]["ids"] == [debit, credit]
+    response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True,
+        values={"date": str(when), "payee": "Market", "category": "Supplies", "debit": "8.50", "labels": "Office"})
+    followup = response["followup"]
+    assert [item["key"] for item in followup["fields"]] == ["category", "labels"]
+    submit(desktop, followup, category=False, labels=True)
+    old = desktop.service.get_transaction(debit)
+    assert (old.category, old.labels) == ("Groceries", ("Existing", "Office"))
+    assert desktop.service.get_transaction(credit).labels == ("Refunded",)
+    dispatch(desktop, "files.undo")
+    assert len(desktop.service.transactions(checking)) == 2
+    assert desktop.service.get_transaction(debit).labels == ("Existing",)
+
+
+def test_inline_edit_warns_when_reconciled_and_keeps_date_and_amount_protected(desktop):
+    checking = add_account(desktop, "Checking", "100")
+    when = date(2026, 2, 1)
+    item = desktop.service.add_transaction(checking, when, "Utilities", -1755, "Bills")
+    desktop.service.reconcile_account(checking, when, 8_245, [item])
+    warning = open_form(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True)
+    assert warning["title"] == "Edit Reconciled Transaction"
+    editor = submit(desktop, warning)
+    assert editor["kind"] == "inline_edit"
+    values = {**editor["fields"], "date": editor["date"]}
+    with raises(ValueError, match="Undo the account reconciliation"):
+        dispatch(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True,
+            values={**values, "debit": "18.50"})
+
+    saved = dispatch(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True,
+        values={**values, "memo": "Check reference"})
+    assert saved["transaction_edited"] == item
+    assert desktop.service.get_transaction(item).memo == "Check reference"
+
+
+def test_inline_edit_rejects_stale_transfer_confirmation(desktop):
+    checking = add_account(desktop, "Checking")
+    savings = add_account(desktop, "Savings", kind="Savings")
+    when = date(2026, 2, 1)
+    item = desktop.service.add_transaction(checking, when, "Market", -1755, "Groceries")
+    editor = dispatch(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True)
+    transfer = open_form(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True,
+        edit_version=editor["edit_version"], values={**editor["fields"], "date": str(when), "category": "Transfer"})
+    other = Database(desktop.database.path)
+    try:
+        FinanceService(other).update_transaction(item, when, "Market", -1755, "Groceries", "Other window")
+    finally:
+        other.close()
+
+    with raises(ValueError, match="Another window changed this database"):
+        submit(desktop, transfer, transfer=str(savings))
+
+    updated = desktop.service.get_transaction(item)
+    assert updated.memo == "Other window"
+    assert not updated.transfer_group
+    assert desktop.service.transactions(savings) == []
+
+
+def test_inline_entry_uses_credit_classification_with_whitespace_debit(desktop):
+    checking = add_account(desktop, "Checking")
+    when = date(2026, 2, 1)
+    desktop.service.add_transaction(checking, when, "Market", -1755, "Groceries", labels=("Debit",))
+    desktop.service.add_transaction(checking, when, "Market", 400, "Refund", labels=("Credit",))
+    response = dispatch(
+        desktop,
+        "ledger.new_transaction",
+        account=checking,
+        quick=True,
+        values={"date": str(when), "payee": "Market", "category": " ", "debit": " ", "credit": "8.50",
+            "classification_previewed": True},
+    )
+    saved = desktop.service.get_transaction(response["ledger"]["ids"][-1])
+    assert (saved.amount, saved.category, saved.labels) == (850, "Refund", ())
+
+
+def test_native_reconciliation_keeps_edits_atomic(desktop):
+    checking = add_account(desktop, "Checking", "100")
+    response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True,
+        values={"date": "2026-02-01", "payee": "Utilities", "category": "Bills", "debit": "17.55"})
+    transaction_id = response["ledger"]["ids"][0]
+    second_id = desktop.service.add_transaction(checking, date(2026, 2, 2), "Interest", 55, "Income")
+    ids = [transaction_id, second_id]
+    dispatch(desktop, "ledger.flags", account=checking, selected=ids, flags={"clearance": "cleared"})
+    setup = open_form(desktop, "ledger.reconcile", account=checking)
+    review = submit(desktop, setup, date="2026-02-28", balance="83.00")
+    correct = review["fields"][0]["value"]
+    assert set(correct) == set(map(str, ids))
+    with raises(ValueError, match="differ"):
+        submit(desktop, review, transactions=[])
+
+    assert desktop.service.get_transaction(transaction_id).clearance == "cleared"
+    assert submit(desktop, review)["detail"] == "Reconciled 2 transactions."
+    assert desktop.service.get_transaction(transaction_id).clearance == "reconciled"
+
+
+def test_native_csv_import_checks_preview_and_can_undo(desktop, tmp_path):
+    account = add_account(desktop, "Checking")
+    statement = tmp_path / "statement.csv"
+    statement.write_text("Date,Payee,Amount\n2026-02-01,Client,47.95\n", encoding="utf-8")
+    destination = dispatch(desktop, "imports.file", account=account, values={"path": str(statement)})
+    assert destination["fields"][0]["value"] == str(account)
+    preview = submit(desktop, destination)
+    assert preview["table"]["rows"][0][5] == "New"
+    assert "Destination Checking" in preview["detail"]
+    with raises(ValueError, match="Confirm that the file belongs"):
+        submit(desktop, preview)
+
+    commit = submit(desktop, preview, confirm_account=True)
+    assert not desktop.service.transactions(account)
+    assert submit(desktop, commit)["kind"] == "notice"
+    assert desktop.service.get_account(account).balance == 4_795
+
+    second = dispatch(desktop, "imports.file", account=account, values={"path": str(statement)})
+    assert submit(desktop, second)["table"]["rows"][0][5] == "Duplicate"
+    undo = open_form(desktop, "imports.undo", account=account)
+    assert submit(desktop, undo)["kind"] == "notice"
+    assert not desktop.service.transactions(account)
+
+
+def test_ambiguous_csv_import_previews_selected_dates_and_deduplicates_on_reimport(desktop, tmp_path):
+    account = add_account(desktop, "Checking")
+    statement = tmp_path / "statement.csv"
+    statement.write_text("Date,Payee,Amount\n03/04/2026,Client,47.95\n17/04/2026,Market,-10.00\n", encoding="utf-8")
+    choice = open_form(desktop, "imports.file", account=account, values={"path": str(statement)})
+    assert choice["action"] == "imports.csv_dates"
+    assert [(option["value"], option["label"]) for option in choice["fields"][0]["options"]] == [
+        ("", "Choose date order"), ("month_first", "Month first · 2026-03-04"), ("day_first", "Day first · 2026-04-03")]
+    with raises(ValueError, match="Choose Month first or Day first"):
+        submit(desktop, choice)
+
+    with raises(ValueError, match="CSV row 3"):
+        submit(desktop, choice, date_order="month_first")
+
+    destination = submit(desktop, choice, date_order="day_first")
+    assert destination["fields"][0]["value"] == str(account)
+    preview = submit(desktop, destination)
+    assert "CSV date order day first" in preview["detail"]
+    assert [row[0] for row in preview["table"]["rows"]] == ["2026-04-03", "2026-04-17"]
+    assert not desktop.service.transactions(account)
+    submit(desktop, submit(desktop, preview, confirm_account=True))
+    assert [item.date for item in desktop.service.transactions(account)] == [date(2026, 4, 3), date(2026, 4, 17)]
+
+    again = open_form(desktop, "imports.file", account=account, values={"path": str(statement)})
+    repeated_preview = submit(desktop, submit(desktop, again, date_order="day_first"))
+    assert [row[5] for row in repeated_preview["table"]["rows"]] == ["Duplicate", "Duplicate"]
+
+
+def test_new_account_can_still_import_opening_history_from_a_file(desktop, tmp_path):
+    statement = tmp_path / "opening.csv"
+    statement.write_text("Date,Payee,Amount\n2026-02-01,Client,47.95\n", encoding="utf-8")
+    setup = open_form(desktop, "ledger.account")
+    chooser = submit(desktop, setup, name="Checking", last_four="0042", setup="file")
+    assert chooser["action"] == "imports.file"
+    account = chooser["context"]["account"]
+    preview = submit(desktop, chooser, path=str(statement))
+    assert preview["action"] == "imports.review"
+    assert preview["table"]["rows"][0][5] == "New"
+    result = submit(desktop, submit(desktop, preview))
+    assert result["account"] == account
+    opened = desktop.service.get_account(account)
+    assert opened.account_last_four == "0042"
+    assert opened.balance == 4_795
+
+
+def test_csv_date_choice_preserves_opening_history_destination(desktop, tmp_path):
+    statement = tmp_path / "opening.csv"
+    statement.write_text("Date,Payee,Amount\n03/04/2026,Client,47.95\n", encoding="utf-8")
+    chooser = submit(desktop, open_form(desktop, "ledger.account"), name="Checking", setup="file")
+    account = chooser["context"]["account"]
+    date_choice = submit(desktop, chooser, path=str(statement))
+    preview = submit(desktop, date_choice, date_order="month_first")
+    assert preview["action"] == "imports.review"
+    assert preview["table"]["rows"][0][0] == "2026-03-04"
+    assert submit(desktop, submit(desktop, preview))["account"] == account
+
+
+def test_csv_checks_destination_ending_before_preview_and_again_before_commit(desktop, tmp_path):
+    checking = desktop.service.add_account("Checking", "Checking", account_last_four="0042")
+    savings = desktop.service.add_account("Savings", "Savings", account_last_four="1234")
+    statement = tmp_path / "identified.csv"
+    statement.write_text("Date,Payee,Amount,Account Number\n2026-04-03,Client,47.95,****0042\n", encoding="utf-8")
+    destination = open_form(desktop, "imports.file", account=savings, values={"path": str(statement)})
+    assert destination["fields"][0]["value"] == str(checking)
+    with raises(ValueError, match="ends in 0042, but Savings ends in 1234"):
+        submit(desktop, destination, account=str(savings))
+
+    preview = submit(desktop, destination)
+    assert "Account ending 0042 matches" in preview["detail"]
+    assert all(item["key"] != "confirm_account" for item in preview["fields"])
+    commit = submit(desktop, preview)
+    desktop.service.update_account(checking, "Checking", "Checking", 0, account_last_four="")
+    with raises(ValueError, match="destination could not be verified again"):
+        submit(desktop, commit)
+
+    assert desktop.service.latest_import_batch() is None
+    assert not desktop.service.transactions(checking)
+
+
+def test_multiple_statement_import_rolls_back_earlier_entries_on_conflict(desktop):
+    account = add_account(desktop, "Checking")
+    when = date(2026, 2, 1)
+    documents = tuple(
+        ImportDocument(name + ".ofx", "OFX", name, "", None, None, "CHECKING", "USD",
+            (ImportedTransaction(name, when, name, 2_000),))
+        for name in ("First", "Second")
+    )
+    choice = start_import(desktop, documents, {})
+    second = submit(desktop, submit(desktop, choice, account=str(account)), confirm_account=True)
+    preview = submit(desktop, second, account="", name="New Account")
+    entries = preview["fields"][0]["value"]
+    entries[0]["labels"] = "Transfer"
+    commit = submit(desktop, preview, entries=entries)
+    with raises(ValueError, match="same name as a category"):
+        submit(desktop, commit)
+
+    assert [item.name for item in desktop.service.list_accounts()] == ["Checking"]
+    assert not desktop.service.transactions(account)
+    assert desktop.service.latest_import_batch() is None
+
+
+def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
+    checking = add_account(desktop, "Checking", "100")
+    submit(desktop, open_form(desktop, "manage.business"), name="Demo Studio", seed=True)
+    dispatch(desktop, "ledger.new_transaction", account=checking,
+        values={"date": "2026-02-01", "payee": "Customer", "category": "App Sales", "credit": "117.25"})
+    profit = open_form(desktop, "reports.run", mode="profit")
+    result = submit(desktop, profit, start="2026-02-01", end="2026-02-28")
+    assert result["table"]["rows"][-1] == ["Result", "Net Profit / Loss", "$117.25"]
+    detail = dispatch(desktop, "reports.business_detail")
+    assert detail["table"]["ids"] == [1]
+    flow = open_form(desktop, "reports.run", mode="cash")
+    result = submit(desktop, flow, start="2026-02-01", end="2026-02-28")
+    assert result["table"]["rows"] == [["2026-02", "$117.25", "$0.00", "$117.25"]]
+    output = tmp_path / "cash.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    assert output.read_text("utf-8").splitlines() == ["Month,Income,Spending,Net", "2026-02,117.25,0.00,117.25"]
+
+
+def test_older_schema_rejected_on_open_and_restore(desktop, tmp_path):
+    path = tmp_path / "old.db"
+    database = Database(path)
+    version = 0
+    database.connection.execute(f"PRAGMA user_version = {version}")
+    database.close()
+    with raises(DatabaseVersionError, match=f"schema version {version}"):
+        Database(path)
+
+    with raises(DatabaseVersionError, match=f"schema version {version}"):
+        desktop.database.restore_from(path)
+
+    assert desktop.database.schema_version == CURRENT_SCHEMA_VERSION
+    assert not list(tmp_path.glob("*.bak"))
+
+
+def test_macos_worker_protocol_keeps_responding_after_a_failed_action(tmp_path):
+    project = Path(__file__).resolve().parents[1]
+    macos = project / "macos"
+    if not macos.is_dir():
+        raise unittest.SkipTest("The macOS worker requires a full checkout.")
+
+    path = tmp_path / "worker.db"
+    requests = [{"action": "commands"}, {"action": "open", "values": {"path": str(path), "create": True}},
+        {"action": "ledger.new_transaction"}, {"action": "dashboard"}]
+    output = subprocess.run([sys.executable, str(macos / "worker.py")], cwd=tmp_path, text=True, capture_output=True,
+        input="".join(json.dumps(item) + "\n" for item in requests), check=True, timeout=15,
+        env={**os.environ, "PYTHONPATH": str(project / "core"), "ASTERLING_LOG_DIR": str(tmp_path / "logs")})
+    responses = [json.loads(line) for line in output.stdout.splitlines()]
+    assert [item["kind"] for item in responses] == ["commands", "dashboard", "error", "dashboard"]
+    assert path.is_file()
+
+
+def test_llc_statement_import_reconciliation_and_reports_agree(desktop, tmp_path):
+    desktop.open(create_business_demo(tmp_path / "llc.db"))
+    checking = next(account.id for account in desktop.service.list_accounts() if account.name == "Business Checking")
+    card = add_account(desktop, "Company Card", kind="Credit Card")
+    statement = tmp_path / "december-checking.csv"
+    statement.write_text(
+        "Date,Payee,Amount,Category\n"
+        "2026-12-03,Consulting Customer,3200.00,App Sales\n"
+        "2026-12-04,Cloud Vendor,-89.00,Hosting and Domains\n"
+        "2026-12-06,Cloud Vendor,15.00,Hosting and Domains\n",
+        encoding="utf-8",
+    )
+    destination = dispatch(desktop, "imports.file", account=checking, values={"path": str(statement)})
+    preview = submit(desktop, destination)
+    assert submit(desktop, submit(desktop, preview, confirm_account=True))["title"] == "Import Complete"
+
+    repeat = dispatch(desktop, "imports.file", account=checking, values={"path": str(statement)})
+    assert submit(desktop, repeat)["detail"].startswith("0 new · 3 duplicates")
+
+    transfer = open_form(desktop, "ledger.transfer", account=checking)
+    submit(desktop, transfer, destination=str(card), date="2026-12-12", amount="500")
+    for account, values in (
+        (card, {"date": "2026-12-09", "payee": "Hosting Provider", "debit": "480", "category": "Hosting and Domains"}),
+        (checking, {"date": "2026-12-14", "payee": "Card Processor", "credit": "270", "category": "App Sales"})):
+        dispatch(desktop, "ledger.new_transaction", account=account, values=values)
+
+    pending = desktop.service.transactions(checking)[-1]
+    dispatch(desktop, "ledger.flags", account=checking, selected=[pending.id], flags={"state": "pending"})
+    reconcile = open_form(desktop, "ledger.reconcile", account=checking)
+    preview = submit(desktop, reconcile, date="2026-12-31", balance="4502.00")
+    options = preview["fields"][0]["options"]
+    assert len(options) == 4
+    assert submit(desktop, preview, transactions=[item["value"] for item in options])["title"] == "Reconciled"
+    assert desktop.service.get_account(checking).balance == 477_200
+    assert desktop.service.balance_on(checking, date(2026, 12, 31), posted_only=True) == 450_200
+    assert desktop.service.get_account(card).balance == 2_000
+
+    profit = open_form(desktop, "reports.run", mode="profit")
+    result = submit(desktop, profit, start="2026-12-01", end="2026-12-31")
+    assert "Income $3,200.00 · Spending $554.00 · Net $2,646.00" in result["detail"]
+    review = open_form(desktop, "reports.run", mode="month_end")
+    rows = submit(desktop, review, start="2026-12-01", end="2026-12-31")["table"]["rows"]
+    assert any(row[0] == "Pending" and row[4] == "$270.00" for row in rows)
+    assert all(row[0] != "Reconciliation mismatch" for row in rows)
+
+
+def test_paged_ledger_keeps_balances_and_can_reveal_an_older_entry(desktop):
+    desktop.ledger_page_size = 2
+    checking = add_account(desktop, "Checking", "10.00")
+    ids = [desktop.service.add_transaction(checking, date(2026, 11, 10), "Customer", 100, "Income") for _ in range(5)]
+    desktop.service.update_transaction_flags([ids[1]], state="voided")
+    dispatch_result = dispatch(desktop, "dashboard", account=checking)
+    assert dispatch_result["ledger"]["ids"] == ids[3:]
+    assert [row[5] for row in dispatch_result["ledger"]["rows"]] == ["$13.00", "$14.00"]
+
+    older = dispatch(desktop, "ledger", account=checking, ledger_before=dispatch_result["ledger_older"])
+    assert older["ledger"]["ids"] == ids[1:3]
+    assert [row[5] for row in older["ledger"]["rows"]] == ["$11.00", "$12.00"]
+    oldest = dispatch(desktop, "ledger", account=checking, ledger_before=older["ledger_older"])
+    assert oldest["ledger"]["ids"] == ids[:1]
+    assert "ledger_older" not in oldest
+
+    revealed = dispatch(desktop, "ledger.reveal", transaction=ids[0])
+    assert revealed["ledger"]["ids"] == ids[:1]
+    assert revealed["reveal"] == ids[0]
+    assert revealed["ledger_through"] == ("2026-11-10", ids[0])
+    refresh = dispatch(desktop, "dashboard", account=checking, ledger_before=older["ledger_before"])
+    assert refresh["ledger"]["ids"] == older["ledger"]["ids"]
+
+
+def test_dashboard_balances_share_a_read_snapshot(desktop, monkeypatch):
+    checking = add_account(desktop, "Checking", "10.00")
+    desktop.ledger_page_size = 2
+    day = date(2026, 11, 10)
+    first = desktop.service.add_transaction(checking, day, "Customer", 100, "Income")
+    list_accounts = desktop.service.list_accounts
+    other = Database(desktop.database.path)
+    try:
+
+        def list_then_post():
+            accounts = list_accounts()
+            FinanceService(other).add_transaction(checking, day, "Customer", 200, "Income")
+            return accounts
+
+        monkeypatch.setattr(desktop.service, "list_accounts", list_then_post)
+        result = dispatch(desktop, "dashboard", account=checking)
+    finally:
+        other.close()
+
+    assert result["ledger"]["ids"] == [first]
+    assert result["ledger"]["rows"][-1][5] == result["accounts"][0]["balance"] == "$11.00"
+    assert desktop.service.get_account(checking).balance == 1_300
+
+
+def test_reconciliation_form_keeps_targets_larger_than_a_signed_integer(desktop):
+    checking = desktop.service.add_account("Checking", "Checking", -(2**63 - 1))
+    setup = open_form(desktop, "ledger.reconcile", account=checking)
+    preview = submit(desktop, setup, date="2026-11-30", balance="92233720368547758.07")
+    assert preview["fields"][0]["target"] == str(2 * (2**63 - 1))
+
+
+load_tests = make_load_tests(globals())

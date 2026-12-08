@@ -1,0 +1,583 @@
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+from .ledger_table import LedgerTable
+from .quick_entry import QuickEntry
+from .widgets import button, inset, label, scroller
+
+ACCOUNT_TYPE_ORDER = ("Checking", "Savings", "Cash", "Credit Card", "Loan", "Other")
+ARCHIVED_SUFFIX = " · Archived"
+MORE_ACTIONS = {"ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"}
+LEDGER_CSS = """
+    .money { font-feature-settings: "tnum"; }
+    .ledger-cell { padding: 3px 8px; }
+    .ledger-secondary { background-color: alpha(currentColor, 0.035); }
+    .ledger-record { border-bottom: 1px solid alpha(currentColor, 0.15); }
+    .ledger-header { border-bottom: 1px solid alpha(currentColor, 0.22); }
+    .ledger-list > row { padding: 0; margin: 0; }
+    .navigation-sidebar { background-color: transparent; }
+    .quick-entry { background-color: alpha(@theme_selected_bg_color, 0.08);
+                   border-bottom: 1px solid alpha(@theme_selected_bg_color, 0.45); }
+    .quick-entry .ledger-secondary { background-color: alpha(@theme_selected_bg_color, 0.05); }
+    .quick-entry entry, .quick-entry entry > text {
+        min-width: 0; min-height: 0; padding: 0; margin: 0;
+        border: none; border-radius: 0; background: transparent;
+        box-shadow: none; outline: none;
+    }
+    .quick-entry entry:focus-within {
+        background-color: alpha(@theme_selected_bg_color, 0.12);
+        box-shadow: inset 0 -2px @theme_selected_bg_color;
+    }
+    .quick-entry button.ledger-action, .quick-entry .ledger-picker > button {
+        min-width: 0; min-height: 0; padding: 0 2px; margin: 0;
+        border: none; border-radius: 0; background: transparent; box-shadow: none;
+    }
+    .quick-entry button.ledger-action:hover, .quick-entry .ledger-picker > button:hover {
+        background-color: alpha(@theme_selected_bg_color, 0.1);
+    }
+"""
+
+
+class LedgerWindow(Gtk.ApplicationWindow):
+    def __init__(self, app):
+        super().__init__(application=app, title="ASterling Finance", default_width=1230, default_height=800)
+        self.app = app
+        self.account_rows = {}
+        self.active_path = None
+        self.displayed_account = None
+        self.displayed_filter = ("", "All")
+        self.displayed_page = (None, None)
+        self.menus_loaded = False
+        self.updating = False
+        self.entry_drafts = {}
+        self.quick = None
+        self.inline = None
+        self.categories = []
+        self.details = {}
+        self.statuses = ["All"]
+        self.older = None
+        self.historical = False
+        self.action_items = []
+        css = Gtk.CssProvider()
+        if hasattr(css, "load_from_string"):
+            css.load_from_string(LEDGER_CSS)
+        else:
+            css.load_from_data(LEDGER_CSS.encode("utf-8"))
+
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        header = Gtk.HeaderBar()
+        self.set_titlebar(header)
+        self.sidebar_choice = None
+        self.adapting_sidebar = False
+        self.sidebar_source = 0
+        self.sidebar_minimum = 250
+        self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
+            tooltip_text="Show Accounts")
+        self.sidebar_toggle.connect("toggled", self._toggle_sidebar)
+        header.pack_start(self.sidebar_toggle)
+        self.title = label("ASterling Finance")
+        self.title.add_css_class("title")
+        header.set_title_widget(self.title)
+        self.import_button = button("Import…", lambda: app.request("imports.file"))
+        self.transfer = button("Transfer…", lambda: app.request("ledger.transfer"))
+        header.pack_start(self.import_button)
+        header.pack_start(self.transfer)
+        self.new = button("New Transaction", self.focus_quick)
+        self.new.set_tooltip_text("Focus the new transaction row (Ctrl+Shift+N)")
+        header.pack_end(self.new)
+
+        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.menu = Gtk.PopoverMenuBar.new_from_model(Gio.Menu())
+        self.root.append(self.menu)
+        self.set_child(self.root)
+        panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=250, vexpand=True)
+        self.root.append(panes)
+        self.sidebar = self._sidebar()
+        panes.set_start_child(self.sidebar)
+        panes.set_end_child(self._ledger())
+        panes.set_resize_start_child(False)
+        panes.set_shrink_start_child(False)
+        self.table.scroll.get_hadjustment().connect("changed", self._adapt_sidebar)
+        self.table.layout.on_resize = self._adapt_sidebar
+        self.set_busy(False)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key_pressed)
+        self.add_controller(keys)
+
+    def _key_pressed(self, _controller, key, *_):
+        if key == Gdk.KEY_Escape and self.inline and not self.app.busy and not self.app.workflow.get_visible():
+            self.app.cancel_edit()
+            return True
+
+        return False
+
+    def _toggle_sidebar(self, *_):
+        if not self.adapting_sidebar and hasattr(self, "sidebar"):
+            self.sidebar_choice = self.sidebar_toggle.get_active()
+            self.sidebar.set_visible(self.sidebar_choice)
+
+    def _adapt_sidebar(self, *_):
+        if self.get_mapped() and not self.sidebar_source:
+            self.sidebar_source = GLib.idle_add(self._fit_sidebar)
+
+    def _fit_sidebar(self):
+        self.sidebar_source = 0
+        if self.get_mapped():
+            if self.sidebar.get_visible():
+                self.sidebar_minimum = max(250, self.sidebar.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+
+            required = self.table.layout.minimum_width + self.sidebar_minimum + 40
+            visible = self.sidebar_choice if self.sidebar_choice is not None else self.get_width() >= required
+            self.adapting_sidebar = True
+            try:
+                self.sidebar_toggle.set_active(visible)
+                self.sidebar.set_visible(visible)
+            finally:
+                self.adapting_sidebar = False
+
+        return GLib.SOURCE_REMOVE
+
+    def _sidebar(self):
+        sidebar = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))
+        sidebar.set_size_request(205, -1)
+        heading = Gtk.Box(spacing=8)
+        name = label("Accounts")
+        name.add_css_class("heading")
+        name.set_hexpand(True)
+        heading.append(name)
+        self.new_account = button("+", lambda: self.app.request("ledger.account"), classes=("flat",))
+        self.new_account.set_tooltip_text("New Account")
+        heading.append(self.new_account)
+        sidebar.append(heading)
+        self.accounts = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
+        self.accounts.add_css_class("navigation-sidebar")
+        self.accounts.connect("row-selected", self._account_selected)
+        self.accounts.connect("row-activated", lambda *_: self.app.request("ledger.account", context={"editing": True}))
+        sidebar.append(scroller(self.accounts))
+        sidebar.append(Gtk.Separator())
+        self.totals = {}
+        for key, caption in (("assets", "Assets"), ("liabilities", "Liabilities"), ("net", "Net worth")):
+            line = Gtk.Box(spacing=5)
+            name = label(caption, secondary=key != "net")
+            name.set_hexpand(True)
+            line.append(name)
+            balance = label("")
+            balance.add_css_class("money")
+            if key == "net":
+                balance.add_css_class("heading")
+
+            line.append(balance)
+            sidebar.append(line)
+            self.totals[key] = balance
+
+        return sidebar
+
+    def _ledger(self):
+        panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 15)
+        heading = Gtk.Box(spacing=8)
+        self.account_name = label("Transactions")
+        self.account_name.add_css_class("title-2")
+        self.account_name.set_ellipsize(3)
+        self.account_name.set_hexpand(True)
+        heading.append(self.account_name)
+        self.balance = label("")
+        self.balance.add_css_class("heading")
+        heading.append(self.balance)
+        self.reconcile = button("Reconcile…", lambda: self.app.request("ledger.reconcile"))
+        heading.append(self.reconcile)
+        panel.append(heading)
+        self.filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        row = Gtk.Box(spacing=8)
+        self.search = Gtk.SearchEntry(placeholder_text="Filter this account", hexpand=True)
+        self.search.connect("search-changed", lambda *_: self.app.filter() if not self.updating else None)
+        row.append(self.search)
+        self.status = Gtk.DropDown.new_from_strings(["All statuses"])
+        self.status.connect("notify::selected", lambda *_: self.app.filter() if not self.updating else None)
+        row.append(self.status)
+        self.filters.append(row)
+        self.filter_hint = label("Enter at least 3 characters to filter this account.", secondary=True)
+        self.filter_hint.set_visible(False)
+        self.filters.append(self.filter_hint)
+        panel.append(self.filters)
+        self.table = LedgerTable(on_activate=self.edit_transaction, on_select=self._transactions_selected)
+        self.empty = inset(
+            Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER),
+            16)
+        self.empty_text = label("", secondary=True)
+        self.empty.append(self.empty_text)
+        self.clear_button = button("Clear Filters", self.clear_filters)
+        self.empty.append(self.clear_button)
+        overlay = Gtk.Overlay(child=self.table)
+        overlay.add_overlay(self.empty)
+        overlay.set_vexpand(True)
+        panel.append(overlay)
+        actions = Gtk.Box(spacing=8)
+        self.newest = button("Newest Transactions", lambda: self.app.request("ledger"))
+        self.older_button = button("Older Transactions", self.show_older)
+        actions.append(self.newest)
+        actions.append(self.older_button)
+        actions.append(Gtk.Box(hexpand=True))
+        self.spinner = Gtk.Spinner()
+        actions.append(self.spinner)
+        self.edit = button("Edit", self.edit_transaction)
+        actions.append(self.edit)
+        self.more = Gtk.MenuButton(label="More Actions")
+        actions.append(self.more)
+        self.delete = button("Delete…", self._delete_selected)
+        actions.append(self.delete)
+        panel.append(actions)
+        return panel
+
+    def clear_filters(self, *, request=True):
+        self.app.cancel_filter()
+        self.updating = True
+        try:
+            self.search.set_text("")
+            self.status.set_selected(0)
+        finally:
+            self.updating = False
+
+        self.filter_hint.set_visible(False)
+        self.app.query = ""
+        self.app.status = "All"
+        if request:
+            self.app.filter(immediate=True)
+
+    def show_older(self):
+        if self.older:
+            self.app.request("ledger", context={"ledger_before": self.older})
+
+    def _delete_selected(self):
+        if self.delete.get_sensitive():
+            self.app.request("ledger.delete_transactions")
+
+    def _account_selected(self, _, row):
+        if self.updating or self.app.busy or self.inline or row is None or self.app.account == row.account_id:
+            return
+
+        self.app.account = row.account_id
+        self.app.page_context = {}
+        self.older = None
+        self.historical = False
+        self.details = {}
+        self.table.load_ledger({"rows": [], "details": [], "ids": []}, [], self.account_type, quick=None, inline=None)
+        self._transactions_selected([])
+        self.update_account_heading()
+        self.app.filter(immediate=True)
+
+    @property
+    def account_type(self):
+        row = self.account_rows.get(self.app.account)
+        return row.info["type"].removesuffix(ARCHIVED_SUFFIX) if row else ""
+
+    @property
+    def is_archived(self):
+        row = self.account_rows.get(self.app.account)
+        return bool(row and row.info["type"].endswith(ARCHIVED_SUFFIX))
+
+    def edit_transaction(self, identity=None):
+        if identity is None and len(self.app.selected) == 1:
+            identity = self.app.selected[0]
+
+        if identity in self.details and not self.details[identity]["transfer"]:
+            self.app.request("ledger.edit_transaction", context={"transaction": identity, "inline": True})
+
+    def start_edit(self, response):
+        self.app.selected = [response["id"]]
+        self.inline = QuickEntry(self.app, edit=response)
+        self.update_account_heading()
+        self.table.focus_editor(self.inline)
+
+    def finish_edit(self):
+        if self.inline:
+            identity = self.inline.edit["id"]
+            self.inline = None
+            self.update_account_heading()
+            if identity in self.table.data["ids"]:
+                self.table.focus_row(self.table.data["ids"].index(identity))
+
+    def focus_quick(self):
+        if self.quick and not self.inline and not self.app.busy:
+            self.table.focus_editor(self.quick)
+
+    def drop_draft(self, account):
+        if draft := self.entry_drafts.pop(account, None):
+            if self.quick is draft:
+                self.quick = None
+
+    def clear_drafts(self):
+        for account in list(self.entry_drafts):
+            self.drop_draft(account)
+
+    def _transactions_selected(self, ids):
+        self.app.selected = ids
+        self.set_busy(self.app.busy)
+
+    def update_account_heading(self, *, update_table=True):
+        item = self.account_rows.get(self.app.account)
+        self.account_name.set_text(item.info["name"] if item else "Transactions")
+        self.balance.set_text(f"{item.info['balance_caption']}   {item.info['display_balance']}" if item else "")
+        self.quick = self.entry_drafts.get(self.app.account)
+        if item and self.quick is None:
+            self.quick = QuickEntry(self.app)
+            self.entry_drafts[self.app.account] = self.quick
+
+        self.filters.set_visible(item is not None)
+        if update_table:
+            self.table.set_editors(self.quick if item else None, self.inline)
+
+        if editor := self.inline or self.quick:
+            editor.set_categories(self.categories)
+            editor.set_account_type(self.account_type)
+            if not editor.edit:
+                editor.balance.set_text(item.info["balance"])
+
+        if self.inline:
+            index = self.table.data["ids"].index(self.inline.edit["id"])
+            self.inline.balance.set_text(self.table.data["rows"][index][5])
+
+        self.set_busy(self.app.busy)
+
+    def status_text(self):
+        index = self.status.get_selected()
+        return self.statuses[index] if index < len(self.statuses) else "All"
+
+    def set_busy(self, busy):
+        self.spinner.set_spinning(busy)
+        available = not busy and self.inline is None
+        account = self.app.account is not None
+        details = [self.details[item] for item in self.app.selected if item in self.details]
+        single = len(details) == 1
+        linked = single and details[0]["transfer"]
+        split_allocation = single and details[0].get("split_allocation", False)
+        self.accounts.set_sensitive(available)
+        self.table.set_busy(busy)
+        self.filters.set_sensitive(self.inline is None)
+        self.clear_button.set_sensitive(available)
+        self.new_account.set_sensitive(available)
+        self.import_button.set_sensitive(available)
+        self.transfer.set_sensitive(
+            available and sum(not row.info["type"].endswith(ARCHIVED_SUFFIX) for row in self.account_rows.values()) >= 2
+        )
+        self.new.set_sensitive(available and account)
+        self.reconcile.set_sensitive(available and account and not self.is_archived)
+        self.edit.set_sensitive(available and single and not linked)
+        self.edit.set_label("Edit Original Split…" if split_allocation else "Edit")
+        if linked:
+            edit_help = "To change a linked transfer, delete it and record it again."
+        elif split_allocation:
+            edit_help = "Open the split that created this allocation."
+        else:
+            edit_help = None
+
+        self.edit.set_tooltip_text(edit_help)
+        self.delete.set_sensitive(available and self._can_delete(details))
+        self.more.set_sensitive(available and account)
+        self.newest.set_visible(self.historical)
+        self.older_button.set_visible(bool(self.older))
+        self.newest.set_sensitive(available)
+        self.older_button.set_sensitive(available)
+        for action, command in self.action_items:
+            action.set_enabled(available and self.action_available(command, details))
+
+    @staticmethod
+    def _can_delete(details):
+        return bool(details) and not any(item.get("split_allocation", False) for item in details)
+
+    def action_available(self, command, details):
+        action = command["action"]
+        context = command.get("context", {})
+        if action == "ledger.edit_transaction":
+            return len(details) == 1 and not details[0]["transfer"]
+
+        if action == "ledger.delete_transactions":
+            return self._can_delete(details)
+
+        if action in MORE_ACTIONS:
+            if not details:
+                return False
+
+            if action == "ledger.split":
+                return len(details) == 1 and details[0].get("can_split", False)
+
+            if action == "ledger.attachment":
+                return len(details) == 1 and (context["mode"] == "add" or details[0]["attachments"] > 0)
+
+            if action == "ledger.flags":
+                flags = context.get("flags", {})
+                changes_state = "state" in flags
+                affects_reconciliation = changes_state or "clearance" in flags
+                return all(
+                    (not affects_reconciliation or item["clearance"] != "reconciled")
+                    and (not changes_state or not (item["transfer"] or item.get("split_allocation", False)))
+                    for item in details
+                )
+
+        return True
+
+    def update(self, response, requested):
+        self.updating = True
+        try:
+            previous_path = self.active_path
+            current_filter = (self.app.query, self.app.status)
+            current_page = (response.get("ledger_before"), response.get("ledger_through"))
+            view_changed = (
+                self.displayed_account != response.get("account")
+                or self.displayed_filter != current_filter
+                or self.displayed_page != current_page
+            )
+            finished_edit = bool(self.inline and response.get("transaction_edited") == self.inline.edit["id"])
+            revealed = response.get("reveal")
+            if revealed is not None:
+                self.clear_filters(request=False)
+                self.updating = True
+
+            if "accounts" in response:
+                if self.active_path != response["path"]:
+                    self.app.selected = []
+                    self.clear_drafts()
+                    self.clear_filters(request=False)
+                    self.updating = True
+                    self.active_path = response["path"]
+                elif requested.get("after_undo"):
+                    remaining = {item["id"] for item in response["accounts"]}
+                    for account, row in self.account_rows.items():
+                        if account not in remaining and not row.info["type"].endswith(ARCHIVED_SUFFIX):
+                            self.drop_draft(account)
+
+                self._update_accounts(response)
+
+            self.app.account = response.get("account")
+            row = self.account_rows.get(self.app.account)
+            self.accounts.select_row(row)
+            ledger = response["ledger"]
+            self.categories = ledger["categories"]
+            self.older = response.get("ledger_older")
+            self.historical = "ledger_before" in response or "ledger_through" in response
+            self.details = dict(zip(ledger["ids"], ledger["details"]))
+            if finished_edit:
+                self.inline = None
+
+            self.update_account_heading(update_table=False)
+            if response.get("transaction_saved") and requested.get("quick") and self.quick:
+                self.quick.clear()
+
+            existing = set(ledger["ids"])
+            selection = [revealed] if revealed is not None else [item for item in self.app.selected if item in existing]
+            self.table.load_ledger(ledger, selection, self.account_type, quick=self.quick if row else None,
+                inline=self.inline)
+            if revealed in existing:
+                self.table.focus_row(ledger["ids"].index(revealed))
+            elif finished_edit:
+                identity = response["transaction_edited"]
+                if identity in existing:
+                    self.table.focus_row(ledger["ids"].index(identity))
+                else:
+                    self.table.view.grab_focus()
+            elif view_changed or previous_path != self.active_path or response.get("transaction_saved"):
+                if not self.historical and not self.app.query and self.app.status == "All" and not self.inline:
+                    self.table.scroll_to(len(ledger["ids"]))
+                elif ledger["ids"]:
+                    self.table.scroll_to(0)
+
+            if response.get("transaction_saved") and requested.get("quick") and self.quick:
+                self.table.focus_editor(self.quick)
+
+            self._transactions_selected(selection)
+            filtered = bool(self.app.query) or self.app.status != "All"
+            self.empty.set_visible(not ledger["rows"])
+            self.clear_button.set_visible(bool(row and filtered))
+            self.empty_text.set_text(
+                "Create an account or import a statement."
+                if not row
+                else "No matching transactions."
+                if filtered
+                else "No transactions yet. Add one or import a statement."
+            )
+            self.displayed_account = self.app.account
+            self.displayed_filter = (self.app.query, self.app.status)
+            self.displayed_page = current_page
+        finally:
+            self.updating = False
+
+    def _update_accounts(self, response):
+        while child := self.accounts.get_first_child():
+            self.accounts.remove(child)
+
+        self.account_rows.clear()
+        groups = {}
+        for item in response["accounts"]:
+            groups.setdefault(item["type"].removesuffix(ARCHIVED_SUFFIX), []).append(item)
+
+        for account_type in (*ACCOUNT_TYPE_ORDER, *sorted(groups.keys() - set(ACCOUNT_TYPE_ORDER))):
+            if account_type not in groups:
+                continue
+
+            heading = Gtk.ListBoxRow(selectable=False, activatable=False)
+            heading.set_child(inset(label(account_type, secondary=True), 6))
+            self.accounts.append(heading)
+            for item in groups[account_type]:
+                row = Gtk.ListBoxRow()
+                row.account_id = item["id"]
+                row.info = item
+                content = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), 8)
+                name = item["name"] + (ARCHIVED_SUFFIX if item["type"].endswith(ARCHIVED_SUFFIX) else "")
+                account_name = label(name)
+                account_name.set_ellipsize(3)
+                account_name.set_max_width_chars(24)
+                account_name.set_tooltip_text(name)
+                content.append(account_name)
+                balance = label(item["balance"], secondary=True)
+                balance.set_xalign(1)
+                balance.add_css_class("money")
+                content.append(balance)
+                row.set_child(content)
+                self.accounts.append(row)
+                self.account_rows[row.account_id] = row
+
+        for key, widget in self.totals.items():
+            widget.set_text(response[key])
+
+        title = response.get("business") or "ASterling Finance"
+        self.title.set_text(title)
+        self.set_title(f"{title} — {response['path'].rsplit('/', 1)[-1]}")
+        if not self.menus_loaded:
+            self.build_menus(response["menus"])
+
+        self.app.set_accels_for_action("win.reports-0", ["<Primary><Shift>r"] if response["business_default"] else [])
+        self.statuses = response["statuses"]
+        self.status.set_model(
+            Gtk.StringList.new(["All statuses" if status == "All" else status for status in self.statuses])
+        )
+        self.status.set_selected(self.statuses.index(self.app.status) if self.app.status in self.statuses else 0)
+
+    def build_menus(self, menus):
+        root, more = Gio.Menu(), Gio.Menu()
+        shortcuts = {"New Database…": "<Primary>n", "Open…": "<Primary>o", "Search All Transactions…": "<Primary>f",
+            "Undo Last Ordinary Change": "<Primary><Alt>z", "New Transaction…": "<Primary><Shift>n"}
+        for name in ("File", "Accounts", "Transactions", "Reports", "Manage", "Help"):
+            menu = Gio.Menu()
+            for index, item in enumerate(menus.get(name, [])):
+                key = f"{name.lower()}-{index}"
+                action = Gio.SimpleAction.new(key, None)
+                action.connect("activate", lambda _, __, command=item: self.app.invoke(command))
+                self.add_action(action)
+                self.action_items.append((action, item))
+                menu.append(item["title"], f"win.{key}")
+                if item["title"] in shortcuts:
+                    self.app.set_accels_for_action(f"win.{key}", [shortcuts[item["title"]]])
+
+                if item["action"] in MORE_ACTIONS:
+                    more.append(item["title"], f"win.{key}")
+
+            root.append_submenu(name, menu)
+
+        form = Gio.SimpleAction.new("new-transaction-form", None)
+        form.connect("activate", lambda *_: self.app.request("ledger.new_transaction"))
+        self.add_action(form)
+        more.append("New Transaction in Form…", "win.new-transaction-form")
+        self.more.set_menu_model(more)
+        self.menu.set_menu_model(root)
+        self.menus_loaded = True
+        self.set_busy(self.app.busy)

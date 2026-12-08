@@ -1,0 +1,408 @@
+from datetime import date
+from pathlib import Path
+
+from ..business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
+from ..error_reporting import close_logging, configure_logging
+from ..local_data import (LogRetention, clear_generated_local_data, load_log_retention, local_data_summary,
+    save_log_retention)
+from ..models import cents_to_dollars, dollars_to_cents
+from .views import choice, day, field, form, labels, notice, table
+
+
+def action_new_classification(session, values, context):
+    kind = context["kind"]
+    if not values:
+        return form(f"New {kind.title()}", "manage.new_classification", [field("name", "Name")], context={"kind": kind})
+
+    with session.edit():
+        if kind == "category":
+            session.service.add_category(values["name"])
+        else:
+            session.service.add_label(values["name"])
+
+
+def action_classifications(session, values, context):
+    summaries = session.service.classification_summaries()
+    if not summaries:
+        raise ValueError("There are no categories or labels to manage.")
+
+    if not values:
+        inventory = table(
+            ("Kind", "Name", "Transactions", "Possible Duplicate"),
+            (
+                (item.kind.title(), item.name, item.transaction_count, item.possible_duplicate or "")
+                for item in summaries
+            ),
+        )
+        return form(
+            "Categories & Labels",
+            "manage.classifications",
+            [
+                field(
+                    "source",
+                    "Classification",
+                    "",
+                    kind="choice",
+                    options=[choice("", "Choose…"),
+                        *(choice(i, f"{item.kind.title()} · {item.name}") for i, item in enumerate(summaries))],
+                ),
+                field(
+                    "operation",
+                    "Action",
+                    "rename",
+                    kind="choice",
+                    options=[choice("rename", "Rename"), choice("merge", "Merge into another"),
+                        choice("delete", "Delete unused")],
+                ),
+            ],
+            table=inventory,
+            context={"sources": [(item.kind, item.name) for item in summaries]},
+            button="Continue",
+        )
+
+    if not values["source"]:
+        raise ValueError("Choose a category or label.")
+
+    kind, name = context["sources"][int(values["source"])]
+    operation = values["operation"]
+    if operation == "rename":
+        fields = [field("target", "New name", name)]
+    elif operation == "merge":
+        names = [item.name for item in summaries if item.kind == kind and item.name != name]
+        fields = [field("target", "Merge into", "", kind="choice", options=[choice("", "Choose…"), *names])]
+    else:
+        fields = []
+
+    return form(f"{operation.title()} {kind.title()}", "manage.change_classification", fields, detail=name,
+        context={"kind": kind, "name": name, "operation": operation}, button=operation.title())
+
+
+def action_change_classification(session, values, context):
+    kind, name, operation = context["kind"], context["name"], context["operation"]
+    with session.edit():
+        if operation == "rename":
+            session.service.rename_classification(kind, name, values["target"])
+        elif operation == "merge":
+            session.service.merge_classifications(kind, name, values["target"])
+        else:
+            session.service.delete_classification(kind, name)
+
+    return action_classifications(session, {}, {}) if session.service.classification_summaries() else None
+
+
+def action_payees(session, values, context):
+    payees = session.service.payee_summaries()
+    if not payees:
+        raise ValueError("There are no payees to manage.")
+
+    if not values:
+        inventory = table(("Payee", "Transactions"), ((item.name, item.transaction_count) for item in payees))
+        return form(
+            "Manage Payees",
+            "manage.payees",
+            [
+                field("source", "Payee", "", kind="choice", options=[choice("", "Choose…"), *(p.name for p in payees)]),
+                field(
+                    "operation",
+                    "Action",
+                    "rename",
+                    kind="choice",
+                    options=[choice("rename", "Rename"), choice("merge", "Merge into another"),
+                        choice("delete", "Delete unused")],
+                ),
+            ],
+            table=inventory,
+            button="Continue",
+        )
+
+    name, operation = values["source"], values["operation"]
+    if not name:
+        raise ValueError("Choose a payee.")
+
+    fields = []
+    if operation == "rename":
+        fields = [field("target", "New name", name)]
+    elif operation == "merge":
+        fields = [
+            field("target", "Merge into", "", kind="choice",
+                options=[choice("", "Choose…"), *(p.name for p in payees if p.name != name)])
+        ]
+
+    return form(f"{operation.title()} Payee", "manage.change_payee", fields, detail=name,
+        context={"name": name, "operation": operation}, button=operation.title())
+
+
+def action_change_payee(session, values, context):
+    name, operation = context["name"], context["operation"]
+    with session.edit():
+        if operation == "rename":
+            session.service.rename_payee(name, values["target"])
+        elif operation == "merge":
+            session.service.merge_payees(name, values["target"])
+        else:
+            session.service.delete_unused_payee(name)
+
+    return action_payees(session, {}, {}) if session.service.payee_summaries() else None
+
+
+def action_forget_payee(session, values, context):
+    decisions = session.service.payee_match_decisions()
+    if not values:
+        if not decisions:
+            raise ValueError("There are no saved payee match decisions.")
+
+        return form(
+            "Forget a Payee Match Decision",
+            "manage.forget_payee",
+            [
+                field(
+                    "decision",
+                    "Decision",
+                    "0",
+                    kind="choice",
+                    options=[
+                        choice(i,
+                            f"{p.incoming_payee} → {p.candidate_payee} ({'accepted' if p.matches else 'rejected'})")
+                        for i, p in enumerate(decisions)
+                    ],
+                )
+            ],
+            context={"decisions": [(p.incoming_payee, p.candidate_payee) for p in decisions]},
+            button="Forget",
+        )
+
+    with session.edit():
+        session.service.forget_payee_match(*context["decisions"][int(values["decision"])])
+
+
+def action_rule(session, values, context):
+    removing = context.get("remove", False)
+    if not values:
+        if removing:
+            rules = session.service.list_rules()
+            if not rules:
+                raise ValueError("There are no saved transaction rules.")
+
+            return form(
+                "Delete Transaction Rule",
+                "manage.rule",
+                [
+                    field(
+                        "rule",
+                        "Rule",
+                        str(rules[0].id),
+                        kind="choice",
+                        options=[
+                            choice(
+                                r.id,
+                                f"{r.match_text} → "
+                                + ", ".join(
+                                    filter(
+                                        None,
+                                        [r.replacement_payee, r.category, *r.added_labels,
+                                            *(f"Remove {label}" for label in r.removed_labels)],
+                                    )
+                                ),
+                            )
+                            for r in rules
+                        ],
+                    )
+                ],
+                context={"remove": True},
+                button="Delete",
+            )
+
+        return form(
+            "Add Transaction Rule",
+            "manage.rule",
+            [
+                field("match", "Payee contains"),
+                field("payee", "Replacement payee"),
+                field("category", "Category", kind="suggest",
+                    options=session.service.list_categories(include_system=False)),
+                field("add", "Add labels (comma separated)"),
+                field("remove", "Remove labels (comma separated)"),
+            ],
+        )
+
+    with session.edit():
+        if removing:
+            session.service.delete_rule(int(values["rule"]))
+        else:
+            session.service.add_rule(values["match"], values["payee"], values["category"],
+                add_labels=labels(values["add"]), remove_labels=labels(values["remove"]))
+
+
+def action_duplicates(session, values, context):
+    if not values:
+        candidates = session.service.duplicate_candidates()
+        if not candidates:
+            return notice("Duplicate Review", "There are no remaining possible duplicates.", refresh=True)
+
+        kind, first, second = candidates[0]
+        names = {item.id: item.name for item in session.service.list_accounts(True)}
+        items = (first, second)
+        return form(
+            "Review Possible Duplicates",
+            "manage.duplicates",
+            [
+                field(
+                    "operation",
+                    "Action",
+                    "",
+                    kind="choice",
+                    options=[choice("", "Choose…"), choice("first", "Keep first, merge second"),
+                        choice("second", "Keep second, merge first"), choice("ignore", "Mark as separate transactions")
+                    ],
+                )
+            ],
+            detail=f"{len(candidates)} possible pair(s) · {kind}",
+            context={"first": first.id, "second": second.id},
+            table=table(
+                ("Date", "Account", "Payee", "Amount", "Category", "Memo"),
+                (
+                    (item.date, names[item.account_id], item.payee, cents_to_dollars(item.amount),
+                        item.display_category, item.memo)
+                    for item in items
+                ),
+            ),
+            button="Continue",
+        )
+
+    first, second = context["first"], context["second"]
+    operation = values["operation"]
+    if not operation:
+        raise ValueError("Choose how to handle this pair.")
+
+    with session.edit():
+        if operation == "ignore":
+            session.service.ignore_duplicate(first, second)
+        else:
+            session.service.merge_duplicate(first, second) if operation == "first" else session.service.merge_duplicate(
+                second, first)
+
+    return action_duplicates(session, {}, {})
+
+
+def action_verify_transfers(session, values, context):
+    if not values:
+        return form("Verify Transfer Links", "manage.verify_transfers", button="Verify",
+            detail="Create a safety backup, repair transfer links where possible, and report ambiguous entries.")
+
+    result = session.service.verify_and_repair_transfer_links()
+    session.discard_undo()
+    return notice(
+        "Transfer Verification",
+        f"Checked {result.linked_pairs_checked} pairs. Repaired {result.existing_pairs_repaired}, "
+        f"linked {result.newly_linked_pairs}, and unlinked {result.malformed_entries_unlinked}. "
+        f"{result.missing_entries} missing and {result.ambiguous_entries} ambiguous.\n"
+        f"Safety backup: {result.backup_path}",
+        refresh=True,
+    )
+
+
+def action_business(session, values, context):
+    business = session.service.business
+    if not values:
+        configured = bool(business.name())
+        return form(
+            "Business Setup",
+            "manage.business",
+            [
+                field("name", "Business name", business.name() or ""),
+                field("seed", "Add standard business categories", not configured, kind="toggle"),
+                field("default", "Set a keyboard shortcut for Profit & Loss",
+                    business.default_report_enabled() if configured else True, kind="toggle"),
+            ],
+        )
+
+    with session.edit():
+        business.configure(values["name"], seed_categories=values["seed"], default_report=values["default"])
+
+
+def action_roles(session, values, context):
+    business = session.service.business
+    if not values:
+        roles = [choice(key or "", name) for key, name in BUSINESS_CATEGORY_ROLES.items()]
+        return form(
+            "Business Category Roles",
+            "manage.roles",
+            [field(str(key), name, role or "", kind="choice", options=roles) for key, name,
+                role in business.category_roles()],
+        )
+
+    with session.edit():
+        business.set_category_roles({int(key): value or None for key, value in values.items() if key != "_confirmed"})
+
+
+def action_marketplace(session, values, context):
+    if not values:
+        return form("Add Marketplace Clearing Account", "manage.marketplace", [field("name", "Marketplace")])
+
+    with session.edit():
+        selected = session.service.business.add_marketplace_account(values["name"])
+
+    return session.dashboard({"account": selected})
+
+
+def action_owner_expense(session, values, context):
+    business = session.service.business
+    if not values:
+        eligible = [choice(key, name) for key, name, role in business.category_roles() if role in OWNER_EXPENSE_ROLES]
+        if not eligible:
+            raise ValueError("Assign an operating expense or tax review role to a category first.")
+
+        return form(
+            "Record Owner-Paid Expense",
+            "manage.owner_expense",
+            [field("date", "Date", str(date.today()), kind="date"), field("payee", "Vendor"),
+                field("amount", "Expense amount"),
+                field("category", "Category", eligible[0]["value"], kind="choice", options=eligible),
+                field("memo", "Memo"), field("reimburse", "Owner will be reimbursed", False, kind="toggle"),
+                field("receipt", "Receipt (optional)", kind="open")],
+        )
+
+    with session.edit():
+        business.record_owner_paid_expense(day(values["date"]), values["payee"], dollars_to_cents(values["amount"]),
+            int(values["category"]), values["memo"], reimburse=values["reimburse"],
+            receipt=Path(values["receipt"]) if values["receipt"] else None)
+
+
+def action_local_data(session, values, context):
+    if not values:
+        summary = local_data_summary(active_database=session.database.path)
+        return form("Clear Generated Local Data", "manage.local_data", button="Clear",
+            detail=f"Remove {summary.files} generated local files ({summary.bytes:,} bytes)?")
+
+    close_logging()
+    try:
+        clear_generated_local_data(active_database=session.database.path)
+    finally:
+        configure_logging()
+
+    return notice("Local Data", "Generated local data cleared.")
+
+
+def action_log_retention(session, values, context):
+    if not values:
+        settings = load_log_retention()
+        return form(
+            "Log Retention",
+            "manage.log_retention",
+            [field("automatic", "Automatically delete older logs", settings.automatic_deletion, kind="toggle"),
+                field("days", "Keep logs for this many days", str(settings.days))],
+        )
+
+    save_log_retention(LogRetention(values["automatic"], int(values["days"])))
+    configure_logging()
+
+
+def action_about(session, values, context):
+    from .. import __version__
+
+    return notice("ASterling Finance", f"Version {__version__}\nLocal finance and small-business bookkeeping.")
+
+
+def action_manual(session, values, context):
+    manual = Path(__file__).parent.parent / "manual.txt"
+    return {"kind": "text", "title": "ASterling Finance Help", "detail": manual.read_text("utf-8")}

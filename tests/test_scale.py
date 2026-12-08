@@ -1,0 +1,87 @@
+from contextlib import closing
+from datetime import date, timedelta
+
+from asterling_finance.database import Database
+from asterling_finance.service import FinanceService
+from tests.unittest_support import make_load_tests
+
+
+def test_advanced_search_narrows_a_large_ledger_in_sql(tmp_path):
+    database = Database(tmp_path / "large.db")
+    service = FinanceService(database)
+    try:
+        account_id = service.add_account("Large Ledger", "Checking")
+        category_id = service._category_id("General")
+        payee_id = service._payee_id("Generated Payee", category_id, -1)
+        start = date(2000, 1, 1)
+        rows = [
+            (account_id, (start + timedelta(days=index)).isoformat(), payee_id, -(index + 1), category_id)
+            for index in range(10_000)
+        ]
+        with database.connection:
+            database.connection.executemany(
+                """INSERT INTO transactions(
+                       account_id, transaction_date, payee_id, amount, category_id
+                   ) VALUES (?, ?, ?, ?, ?)""",
+                rows,
+            )
+
+        results = service.search_transactions(account_ids=(account_id,), start=start + timedelta(days=9_900),
+            end=start + timedelta(days=9_999), minimum_amount=-10_000, maximum_amount=-9_901, category="General")
+        assert len(results) == 100
+        assert results[0][1].amount == -9_901
+        assert results[-1][1].amount == -10_000
+    finally:
+        database.close()
+
+
+def test_recent_ledger_and_date_range_do_not_scan_accumulated_history(tmp_path):
+    with closing(Database(tmp_path / "llc-history.db")) as database:
+        service = FinanceService(database)
+        account = service.add_account("Business Checking", "Checking", 100)
+        unrelated = service.add_account("Other Checking", "Checking")
+        category = service._category_id("Hosting")
+        payee = service._payee_id("Cloud Vendor")
+        start, end = date(2026, 11, 5), date(2026, 11, 30)
+        with database.connection:
+            database.connection.executemany(
+                """INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id)
+                   VALUES (?, '2026-11-11', ?, -10, ?)""",
+                ((account, payee, category) for _ in range(100)),
+            )
+
+        def measure():
+            ticks = 0
+
+            def count_instructions():
+                nonlocal ticks
+                ticks += 1
+                return 0
+
+            database.connection.set_progress_handler(count_instructions, 100)
+            try:
+                page, older = service.transaction_page(account, 25)
+                results = service.search_transactions(account_ids=(account,), start=start, end=end)
+                statement_balance = service.balance_on(unrelated, end, posted_only=True)
+            finally:
+                database.connection.set_progress_handler(None, 0)
+
+            assert older and len(page) == 25 and len(results) == 100
+            return ticks, page[-1].running_balance, results[-1][1].running_balance, statement_balance
+
+        before, *balances = measure()
+        assert balances == [-900, -900, 0]
+        with database.connection:
+            database.connection.executemany(
+                """INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id)
+                   VALUES (?, ?, ?, -10, ?)""",
+                ((owner, day, payee, category) for owner,
+                    day in ((account, "2024-06-05"), (unrelated, "2026-11-04")) for _ in range(25_000)),
+            )
+
+        after, *balances = measure()
+        assert balances == [-250_900, -250_900, -250_000]
+        assert after <= before + 10
+
+
+load_tests = make_load_tests(globals())

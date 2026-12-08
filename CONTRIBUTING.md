@@ -1,0 +1,121 @@
+# Contributing to ASterling Finance
+
+Run development and build commands from the project root. macOS builds require a full repository checkout.
+
+Both apps use [the shared desktop session](core/asterling_finance/desktop/session.py). GTK calls it on a background thread. The macOS app sends the same requests as newline-delimited JSON to the worker in `macos/worker.py` during development and to the bundled worker in release builds. Menu actions such as `ledger.reconcile` resolve to `action_reconcile` in the matching Python module, so changes to bookkeeping workflows belong there.
+
+## macOS development
+
+Use macOS 15 or later, Swift 6, and Python 3.10 or later.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install '.[reports]'
+ASTERLING_PYTHON="$PWD/.venv/bin/python" swift run --package-path macos ASterling
+```
+
+## Linux development
+
+The app uses Python 3.10+, GTK 4.8+, and Matplotlib 3.6+. On Debian 12 or Ubuntu 24.04:
+
+```sh
+sudo apt install gir1.2-gtk-4.0 python3-gi python3-venv python3-matplotlib
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/python -m pip install '.[reports]'
+.venv/bin/asterling-finance
+```
+
+## Install Linux from source
+
+Install the system packages listed under [Linux development](#linux-development). Extract `ASterling-Finance-*-source.tar.gz` and open a terminal in the folder it creates. Run `bash scripts/install-linux.sh` as your regular user. The same command works from a repository checkout. The installer downloads Python build dependencies, installs the app under `${XDG_DATA_HOME:-$HOME/.local/share}/asterling-finance`, and adds **ASterling Finance** to your application menu.
+
+To upgrade, extract the newer source archive and run its installer. To uninstall a source installation, remove `asterling-finance/`, `applications/org.asterling.Finance.desktop`, and `icons/hicolor/128x128/apps/org.asterling.Finance.png` from your data directory (`$XDG_DATA_HOME` or `~/.local/share` by default). For installations from a `.deb`, use `sudo apt remove asterling-finance`. The default books and backups are in `~/.asterling`.
+
+## Tests and sample data
+
+With the development environment set up for your platform, run the Python tests and optionally generate sample books. Use new paths for the sample databases.
+
+```sh
+PYTHONPATH=core:linux .venv/bin/python -m unittest discover -s tests -t .
+PYTHONPATH=core .venv/bin/python -m scripts.create_demo_database /tmp/asterling-demo.db
+PYTHONPATH=core .venv/bin/python -m scripts.create_demo_database --business /tmp/asterling-business.db
+```
+
+On macOS, run `ASTERLING_PYTHON="$PWD/.venv/bin/python" swift test --package-path macos` for the Swift integration test. On Linux, run the GTK tests with a display.
+
+```sh
+GSK_RENDERER=cairo PYTHONPATH=core:linux .venv/bin/python -m unittest tests.test_gtk
+```
+
+On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK command with `xvfb-run -a env`.
+
+### Compare with hledger
+
+With hledger installed, choose an unused output path. The script creates the directory for the comparison.
+
+```sh
+PYTHONPATH=core .venv/bin/python -m scripts.check_hledger /tmp/asterling-hledger-check
+```
+
+The script builds both ledgers from the same synthetic events. It compares three years of balances and reports and checks split transfers, reconciliation, and backup and restore. The output directory holds the generated inputs, reports, and `result.json`. Use `--daily 1` to generate fewer transactions over the same period, or `--hledger /path/to/hledger` to choose an executable.
+
+The comparison accounts for hledger’s category signs and ASterling’s signed liability balances. ASterling includes refunds as inflows in cash flow and nets them against the category in profit and loss.
+
+## macOS release images
+
+Build on the target architecture with macOS 15 or later and Python 3.13 linked against OpenSSL 3.
+
+```sh
+python3.13 -m venv .venv-release
+.venv-release/bin/python -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+.venv-release/bin/python -m pip install '.[reports]' 'PyInstaller>=6.11,<7'
+.venv-release/bin/python scripts/build_macos.py --dmg
+```
+
+The app and DMG go to `dist/`. For repeat builds, pass `--output` with a fresh directory so you can keep the previous artifacts. The builder signs ad hoc by default. For distribution with Developer ID, pass `--identity` and follow Apple’s notarization instructions. [Apple’s distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
+
+Mount the image and smoke-test the mounted app from the project root. The test checks startup, a sample transaction, and PDF export from the bundled worker.
+
+```sh
+codesign --verify --deep --strict "/Volumes/ASterling Finance/ASterling Finance.app"
+.venv-release/bin/python scripts/smoke_macos_release.py "/Volumes/ASterling Finance/ASterling Finance.app"
+```
+
+To prepare the local Apple silicon DMG for upload, generate and check its checksum from the output directory. For Intel, use `x86_64` in both filenames.
+
+```sh
+shasum -a 256 ASterling-Finance-0.1.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
+shasum -a 256 --check SHA256SUMS-macos-arm64.txt
+```
+
+The **macOS release images** workflow builds on native Apple silicon and Intel runners. Each passing job uploads the verified DMG and checksum as a workflow artifact.
+
+## Linux release packages
+
+Build on Linux with Python 3.12 or later and the dependencies from [Linux development](#linux-development). On Ubuntu 24.04, install the packaging tools and run the following checks.
+
+```sh
+sudo apt install python3-setuptools python3-wheel dpkg-dev desktop-file-utils lintian
+/usr/bin/python3 scripts/build_linux.py
+lintian --fail-on error,warning dist/linux/asterling-finance_*_all.deb
+(cd dist/linux && sha256sum --check SHA256SUMS-linux.txt)
+```
+
+The builder writes a `.deb`, a source archive, and `SHA256SUMS-linux.txt` to `dist/linux/`. For repeat builds, use `--output` with a fresh directory and point the commands below to that directory. Smoke-test both packages with a display.
+
+```sh
+/usr/bin/python3 scripts/smoke_linux_release.py dist/linux/asterling-finance_*_all.deb
+/usr/bin/python3 scripts/smoke_linux_release.py dist/linux/ASterling-Finance-*-source.tar.gz
+```
+
+The smoke script extracts the `.deb` or runs the source installer into a temporary directory. It loads the packaged application and uses disposable books to verify GTK startup, statement import and duplicate detection, splits across accounts and categories, reconciliation, backup and restore with receipts, PDF export, and chart rendering.
+
+On a headless machine, install `xvfb` and `xauth` and prefix the smoke commands with `xvfb-run -a`. The **Linux release packages** workflow compares three years of synthetic activity with hledger before building and saves the comparison evidence as a separate artifact. It checks `.deb` installation, reinstallation, GTK interactions, and removal on Ubuntu 24.04 on x86-64 and ARM64. It also tests the source installer on x86-64.
+
+## GitHub release checklist
+
+1. From the repository checkout, match the version in [the Python package](core/asterling_finance/__init__.py) and [project metadata](pyproject.toml). The first prerelease uses `0.1.0`, tag `v0.1.0`, and the [0.1.0 release notes](release-notes/v0.1.0.md). Database schema version 1 is the first supported baseline.
+2. Smoke-test the packages you plan to ship. In a disposable book, import and reconcile a synthetic statement, export a report, and restore a backup. Copy the backup to the other platform, open it there, and compare balances and report totals.
+3. Confirm the destination is the GitHub repository for the release. Push the release commit and an annotated `v<version>` tag pointing to it. The **Prepare release draft** workflow builds and verifies both platforms on a tag push. For an existing tag, run **Prepare release draft** from the default branch in Actions and enter the tag. The standalone Linux and macOS workflows can still build test packages before tagging.
+4. After Linux and both macOS architectures pass verification, the workflow attaches the packages, source archive, and checksums to one draft release. It uses `release-notes/<tag>.md` when creating the draft if that file exists.
+5. Check the draft downloads, keep the macOS signing and first-launch instructions in the notes, and select **This is a pre-release** before publishing. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
