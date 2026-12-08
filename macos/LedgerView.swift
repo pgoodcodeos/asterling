@@ -68,14 +68,9 @@ struct LedgerView: View {
         }.navigationTitle(model.business.isEmpty ? "ASterling Finance" : model.business).navigationSubtitle(
             model.path.isEmpty ? "" : URL(fileURLWithPath: model.path).lastPathComponent
         ).frame(minWidth: 960, minHeight: 575).toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Import", systemImage: "square.and.arrow.down") { model.request("imports.file") }.disabled(
-                    actionsDisabled)
-                Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }.disabled(
-                    actionsDisabled || !model.canTransfer)
-                Button("New Transaction", systemImage: "plus", action: model.focusNewTransaction).disabled(
-                    actionsDisabled || model.account == nil
-                ).help("Focus the new transaction row (⇧⌘N)")
+            ToolbarItem(placement: .primaryAction) {
+                Button("Import", systemImage: "square.and.arrow.down") { model.request("imports.file") }
+                    .disabled(actionsDisabled)
             }
         }.sheet(item: $model.workflow, onDismiss: model.workflowDidDismiss) { workflow in
             WorkflowView(model: model, workflow: workflow).id(workflow.id)
@@ -91,87 +86,162 @@ struct LedgerView: View {
     }
 
     private var detail: some View {
-        let selection = model.selectedEntryDetails
-        let isLinkedTransfer = selection.count == 1 && selection[0].transfer
-        let isSplitAllocation = selection.count == 1 && selection[0].splitAllocation
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(model.account?.name ?? "Transactions").font(.largeTitle.weight(.semibold)).lineLimit(1)
-                    .truncationMode(.tail).help(model.account?.name ?? "Transactions")
-                Spacer()
-                if let account = model.account {
-                    HStack(spacing: 8) {
-                        Text(account.balanceCaption).foregroundStyle(.secondary)
-                        Text(account.displayBalance).font(.title3.weight(.semibold)).monospacedDigit()
-                    }.fixedSize().help("Pending entries count toward the balance. Voided entries have no effect on it.")
-                    Button("Reconcile…") { model.request("ledger.reconcile") }.fixedSize().disabled(
-                        actionsDisabled || account.archived)
+        Group {
+            if let account = model.account {
+                if model.ledger.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        accountHeader(account) {}
+                        unavailableLedger
+                    }
+                } else {
+                    accountLedger(account)
                 }
-            }
-
-            if model.account != nil { filters }
-
-            ledgerContent
-
-            HStack {
-                if model.historicalLedger {
-                    Button("Newest Transactions") { model.request("ledger") }.disabled(actionsDisabled)
-                }
-
-                if model.olderLedgerCursor != nil {
-                    Button("Older Transactions", action: model.showOlderTransactions).disabled(actionsDisabled)
-                }
-
-                Spacer()
-                if model.busy { ProgressView().controlSize(.small) }
-
-                Button(isSplitAllocation ? "Edit Original Split…" : "Edit") {
-                    if let id = model.selectedTransactions.first { model.edit(id) }
-                }.disabled(actionsDisabled || selection.count != 1 || isLinkedTransfer).help(
-                    isLinkedTransfer
-                        ? "To change a linked transfer, delete it and record it again."
-                        : isSplitAllocation
-                            ? "Open the split that created this allocation." : "Edit the selected transaction.")
-                moreActions(for: selection)
-                Button("Delete", role: .destructive) { model.request("ledger.delete_transactions") }.disabled(
-                    actionsDisabled || selection.isEmpty || selection.contains(where: \.splitAllocation))
+            } else if model.busy && model.path.isEmpty {
+                ProgressView("Opening database…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("No Accounts", systemImage: "wallet.bifold")
+                } actions: {
+                    HStack(spacing: 10) {
+                        Button("New Account") { model.request("ledger.account") }.buttonStyle(.borderedProminent)
+                        Button("Import Statement…") { model.request("imports.file") }
+                    }.disabled(actionsDisabled)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }.padding(16)
     }
 
-    private var ledgerContent: some View {
-        let emptyLedger = !model.ledger.isEmpty && (model.ledger["rows"] as? [[String]] ?? []).isEmpty
-        return VStack(spacing: 0) {
-            if model.account == nil && !model.busy {
+    private func accountHeader<Actions: View>(
+        _ account: LedgerAccount, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(account.name).font(.largeTitle.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                .help(account.name)
+            Spacer()
+            HStack(spacing: 8) {
+                Text(account.balanceCaption).foregroundStyle(.secondary)
+                Text(account.displayBalance).font(.title3.weight(.semibold)).monospacedDigit()
+            }.fixedSize().help("Pending entries count toward the balance. Voided entries have no effect on it.")
+            actions()
+        }
+    }
+
+    private var unavailableLedger: some View {
+        Group {
+            if model.isLoadingLedger {
+                ProgressView("Loading transactions…")
+            } else {
                 ContentUnavailableView {
-                    Label("No Accounts", systemImage: "wallet.bifold")
-                } description: {
-                    Text("Create an account or import a statement.")
+                    Label("Transactions Unavailable", systemImage: "list.bullet.rectangle")
                 } actions: {
-                    Button("New Account") { model.request("ledger.account") }
+                    Button("Try Again") { model.request("ledger") }
                 }
-            } else if emptyLedger, let account = model.account {
-                QuickEntry(model: model, draft: model.draft, standalone: true).id(account.id)
-                Group {
-                    if model.isFiltering {
-                        ContentUnavailableView {
-                            Label("No Matching Transactions", systemImage: "magnifyingglass")
-                        } actions: {
-                            Button("Clear Filters", action: model.clearFilters)
-                        }.disabled(model.busy)
-                    } else {
-                        ContentUnavailableView(
-                            "No Transactions", systemImage: "list.bullet.rectangle",
-                            description: Text("Complete the entry row and press Return to add one."))
-                    }
-                }.frame(maxHeight: .infinity)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func accountLedger(_ account: LedgerAccount) -> some View {
+        let rows = model.ledger["rows"] as? [Any] ?? []
+        return VStack(alignment: .leading, spacing: 12) {
+            accountHeader(account) {
+                Button("Reconcile…") { model.request("ledger.reconcile") }
+                    .fixedSize().disabled(actionsDisabled || account.archived)
+            }
+
+            filters
+
+            if rows.isEmpty {
+                emptyLedger(for: account)
+                if model.historicalLedger || model.olderLedgerCursor != nil || model.busy {
+                    ledgerFooter {}
+                }
             } else {
                 NativeTable(
                     data: model.ledger, selected: model.selectedTransactions, focus: model.revealed,
                     fitLedgerColumns: true, draftModel: model,
                     navigateToDraft: !model.historicalLedger && !model.isFiltering,
                     select: { model.selectedTransactions = $0 }, activate: model.edit)
+                ledgerFooter { transactionActions }
             }
+        }.toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }
+                    .disabled(actionsDisabled || !model.canTransfer)
+                Button("New Transaction", systemImage: "plus", action: model.focusNewTransaction)
+                    .disabled(!model.canStartTransaction).help("New Transaction (⇧⌘N)")
+                Menu("Transaction Options") {
+                    Button("Focus Entry Row", action: model.focusNewTransaction)
+                    newTransactionForm
+                }.disabled(!model.canStartTransaction)
+            }
+        }
+    }
+
+    private func ledgerFooter<Actions: View>(@ViewBuilder actions: () -> Actions) -> some View {
+        HStack {
+            if model.historicalLedger {
+                Button("Newest Transactions") { model.request("ledger") }.disabled(actionsDisabled)
+            }
+
+            if model.olderLedgerCursor != nil {
+                Button("Older Transactions", action: model.showOlderTransactions).disabled(actionsDisabled)
+            }
+
+            Spacer()
+            if model.busy { ProgressView().controlSize(.small) }
+
+            actions()
+        }
+    }
+
+    private var transactionActions: some View {
+        let selection = model.selectedEntryDetails
+        let entry = selection.count == 1 ? selection.first : nil
+        let isLinkedTransfer = entry?.transfer == true
+        let isSplitAllocation = entry?.splitAllocation == true
+        return Group {
+            Button(isSplitAllocation ? "Edit Original Split…" : "Edit") {
+                if let id = model.selectedTransactions.first { model.edit(id) }
+            }.disabled(entry == nil || isLinkedTransfer).help(
+                isLinkedTransfer
+                    ? "To change a linked transfer, delete it and record it again."
+                    : isSplitAllocation
+                        ? "Open the split that created this allocation." : "Edit the selected transaction.")
+            moreActions(for: selection)
+            Button("Delete", role: .destructive) { model.request("ledger.delete_transactions") }
+                .disabled(selection.isEmpty || selection.contains(where: \.splitAllocation))
+        }.disabled(actionsDisabled)
+    }
+
+    private var newTransactionForm: some View {
+        Button("New Transaction in Form…", action: model.openTransactionForm)
+            .disabled(!model.canStartTransaction)
+    }
+
+    private func emptyLedger(for account: LedgerAccount) -> some View {
+        let filtering = model.isFiltering
+        return VStack(spacing: 0) {
+            QuickEntry(model: model, draft: model.draft, standalone: true).id(account.id)
+            ContentUnavailableView {
+                if filtering {
+                    Label("No Matching Transactions", systemImage: "magnifyingglass")
+                } else {
+                    Label("No Transactions", systemImage: "list.bullet.rectangle")
+                }
+            } description: {
+                if !filtering {
+                    Text("Fill in the entry row and press Return.")
+                }
+            } actions: {
+                HStack(spacing: 10) {
+                    if filtering {
+                        Button("Clear Filters", action: model.clearFilters)
+                            .buttonStyle(.borderedProminent).disabled(actionsDisabled)
+                    }
+
+                    newTransactionForm
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -213,21 +283,16 @@ struct LedgerView: View {
     }
 
     private func moreActions(for details: [LedgerDetails]) -> some View {
-        let commands = model.menus["Transactions"] ?? []
-        let transactionActions = commands.filter {
+        let commands = (model.menus["Transactions"] ?? []).filter {
             ["ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"].contains($0.action)
         }
 
         return Menu("More Actions") {
-            ForEach(transactionActions) { command in
+            ForEach(commands) { command in
                 Button(
                     command.action == "ledger.split" && details.count == 1 ? details[0].splitActionTitle : command.title
                 ) { model.invoke(command) }.disabled(!model.commandAvailable(command, for: details))
             }
-
-            Divider()
-            Button("New Transaction in Form…") { model.request("ledger.new_transaction") }.disabled(
-                model.account == nil)
-        }.fixedSize().disabled(actionsDisabled || model.account == nil)
+        }.fixedSize().disabled(details.isEmpty)
     }
 }

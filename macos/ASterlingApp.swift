@@ -55,8 +55,9 @@ import SwiftUI
             case "New Transaction…":
                 Button("New Transaction", action: model.focusNewTransaction).keyboardShortcut(
                     "n", modifiers: [.command, .shift]
-                ).disabled(
-                    model.account == nil || model.busy || model.inlineTransaction != nil || model.workflow != nil)
+                ).disabled(!model.canStartTransaction)
+                Button("New Transaction in Form…", action: model.openTransactionForm)
+                    .disabled(!model.canStartTransaction)
             case "Search All Transactions…": menuButton(command).keyboardShortcut("f")
             case "Undo Last Ordinary Change": menuButton(command).keyboardShortcut("z", modifiers: [.command, .option])
             case "Business Profit & Loss…" where model.businessDefault:

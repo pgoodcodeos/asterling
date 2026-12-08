@@ -98,6 +98,12 @@ struct Workflow: Identifiable {
 
     var account: LedgerAccount? { accounts.first { $0.id == selectedAccount } }
 
+    var canStartTransaction: Bool {
+        !busy && inlineTransaction == nil && workflow == nil && !ledger.isEmpty && account != nil
+    }
+
+    var isLoadingLedger: Bool { busy || ledgerNeedsRefresh }
+
     var effectiveQuery: String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
@@ -269,10 +275,16 @@ struct Workflow: Identifiable {
     }
 
     func focusNewTransaction() {
-        guard !busy, inlineTransaction == nil, account != nil else { return }
+        guard canStartTransaction else { return }
 
         draft.focusPayee = true
         draftFocusRequest += 1
+    }
+
+    func openTransactionForm() {
+        guard canStartTransaction else { return }
+
+        request("ledger.new_transaction")
     }
 
     func showOlderTransactions() {
