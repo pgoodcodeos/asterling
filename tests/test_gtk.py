@@ -310,6 +310,122 @@ class GtkTests(unittest.TestCase):
         self.settle()
         return first, multiline
 
+    def test_account_and_row_controls_follow_the_ledger_context(self):
+        window = self.app.window
+        self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+        self.assertTrue(window.new.get_visible())
+        self.assertFalse(window.row_actions.get_visible())
+        self.assertFalse(window.pagination.get_visible())
+        self.assertIs(window.table.quick, window.quick)
+
+        self.populate_ledger()
+        self.assertTrue(window.row_actions.get_visible())
+
+        self.app.query = "unknown payee"
+        window.update(self.app.session.dashboard({"account": self.app.account, "query": self.app.query}), {})
+        self.assertFalse(window.row_actions.get_visible())
+        self.assertTrue(window.clear_button.get_visible())
+        self.assertIs(window.table.quick, window.quick)
+
+        self.app.query = ""
+        window.update(self.app.session.dashboard({"account": self.app.account, "ledger_before": ("1900-01-01", 0)}), {})
+        self.assertFalse(window.row_actions.get_visible())
+        self.assertTrue(window.newest.get_visible())
+        self.assertTrue(window.pagination.get_visible())
+
+        path = str(Path(self.temporary.name) / "empty.db")
+        response = self.app.session.dispatch({"action": "open", "values": {"path": path, "create": True}})
+        window.update(response, {})
+        self.assertIs(window.ledger_stack.get_visible_child(), window.no_accounts)
+        self.assertTrue(window.import_button.get_visible())
+        self.assertFalse(window.new.get_visible())
+        self.assertFalse(window.transfer.get_visible())
+        self.assertFalse(window.transaction_form.get_enabled())
+        menu_actions = {item["action"]: action for action, item in window.action_items}
+        for action in ("ledger.new_transaction", "ledger.transfer", "ledger.reconcile"):
+            self.assertFalse(menu_actions[action].get_enabled())
+
+        window.empty_new_account.emit("clicked")
+        self.app.request.assert_called_once_with("ledger.account")
+
+    def test_transaction_form_is_available_from_the_transactions_menu_without_rows(self):
+        window = self.app.window
+        menu = window.menu.get_menu_model()
+        transactions = next(
+            menu.get_item_link(index, "submenu")
+            for index in range(menu.get_n_items())
+            if menu.get_item_attribute_value(index, "label", None).get_string() == "Transactions"
+        )
+        menu_actions = {
+            transactions.get_item_attribute_value(index, "action", None).get_string()
+            for index in range(transactions.get_n_items())
+        }
+        self.assertIn("win.new-transaction-form", menu_actions)
+        self.assertTrue(window.transaction_form.get_enabled())
+        window.transaction_form.activate(None)
+        self.app.request.assert_called_once_with("ledger.new_transaction")
+
+    def test_compact_empty_ledgers_keep_entry_and_message_visible(self):
+        window = self.app.window
+        window.set_default_size(800, 330)
+        window.present()
+        settings = Gtk.Settings.get_default()
+        original = settings.get_property("gtk-font-name")
+        self.addCleanup(settings.set_property, "gtk-font-name", original)
+        for font, query in ((original, ""), (original, "unknown payee"), ("Sans 18", "unknown payee")):
+            with self.subTest(font=font, query=query):
+                settings.set_property("gtk-font-name", font)
+                self.app.query = query
+                window.update(self.app.session.dashboard({"account": self.app.account, "query": query}), {})
+                self.settle()
+                success, entry = window.quick.compute_bounds(window)
+                self.assertTrue(success)
+                success, empty = window.empty.compute_bounds(window)
+                self.assertTrue(success)
+                self.assertGreaterEqual(empty.get_y(), entry.get_y() + entry.get_height())
+                self.assertLessEqual(empty.get_y() + empty.get_height(), window.get_height())
+                success, entry_in_scroll = window.quick.compute_bounds(window.table.scroll)
+                self.assertTrue(success)
+                self.assertGreaterEqual(entry_in_scroll.get_y(), 0)
+                self.assertLessEqual(entry_in_scroll.get_y() + entry_in_scroll.get_height(),
+                    window.table.scroll.get_height())
+                self.assertEqual(window.clear_button.get_visible(), bool(query))
+                window.focus_quick()
+                self.settle()
+                focus = window.get_focus()
+                self.assertIsNotNone(focus)
+                payee = window.quick.fields["payee"]
+                self.assertTrue(focus is payee or focus.is_ancestor(payee))
+
+    def test_transaction_controls_wait_for_the_selected_account_ledger(self):
+        window = self.app.window
+        checking = self.app.account
+        response = self.app.session.dispatch(
+            {"action": "ledger.account", "values": {"name": "Savings", "type": "Savings", "balance": "0"}}
+        )
+        window.update(response, {})
+        self.assertTrue(window.transfer.get_sensitive())
+        menu_actions = {item["action"]: action for action, item in window.action_items}
+        for key, control in (("ledger.new_transaction", window.new), ("ledger.transfer", window.transfer),
+            ("ledger.reconcile", window.reconcile)):
+            self.assertEqual(control.get_action_name(), f"win.{menu_actions[key].get_name()}")
+
+        with patch.object(self.app, "filter") as refresh, patch.object(window.table, "focus_editor") as focus:
+            window.accounts.select_row(window.account_rows[checking])
+            refresh.assert_called_once_with(immediate=True)
+            self.assertFalse(window.new.get_sensitive())
+            self.assertFalse(window.transfer.get_sensitive())
+            self.assertFalse(window.reconcile.get_sensitive())
+            self.assertFalse(window.transaction_form.get_enabled())
+            window.focus_quick()
+            focus.assert_not_called()
+
+        window.update(self.app.session.dashboard({"account": checking}, include_accounts=False), {})
+        self.assertTrue(window.new.get_sensitive())
+        self.assertTrue(window.transfer.get_sensitive())
+        self.assertTrue(window.reconcile.get_sensitive())
+        self.assertTrue(window.transaction_form.get_enabled())
+
     def test_saved_entries_always_have_two_lines_and_keep_full_tooltips(self):
         self.populate_ledger()
         entries = [widget for widget in descendants(self.app.window.table) if isinstance(widget, LedgerEntry)]
