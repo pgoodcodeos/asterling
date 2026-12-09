@@ -66,7 +66,7 @@ struct Workflow: Identifiable {
     @Published var business = ""
     @Published var businessDefault = false
     @Published var totals: [(String, String)] = []
-    @Published var menus: [String: [DesktopCommand]] = [:]
+    @Published private(set) var menus: [String: [DesktopCommand]] = [:]
     @Published var workflow: Workflow?
     @Published var error: String?
     @Published var busy = false
@@ -97,6 +97,8 @@ struct Workflow: Identifiable {
     private var inlineEditVersion: Int?
 
     var account: LedgerAccount? { accounts.first { $0.id == selectedAccount } }
+
+    var canInvokeMenuCommand: Bool { !busy && workflow == nil && inlineTransaction == nil }
 
     var canStartTransaction: Bool {
         !busy && inlineTransaction == nil && workflow == nil && !ledger.isEmpty && account != nil
@@ -382,7 +384,9 @@ struct Workflow: Identifiable {
         let next = Workflow(object: response)
         switch next.kind {
         case "commands":
-            loadMenus(response)
+            var commands = (response["menus"] as? [String: [Object]] ?? [:]).mapValues { $0.map(DesktopCommand.init) }
+            commands["Help"]?.removeAll { $0.action == "manage.about" }
+            menus = commands
             openInitialDatabase()
         case "error": fail(next.detail)
         case "inline_edit":
@@ -493,7 +497,6 @@ struct Workflow: Identifiable {
             path = nextPath
             business = response["business"] as? String ?? ""
             businessDefault = response["business_default"] as? Bool ?? false
-            loadMenus(response)
         }
 
         let nextAccount = response["account"] as? Int
@@ -508,10 +511,6 @@ struct Workflow: Identifiable {
         historicalLedger = !ledgerPageContext.isEmpty
         let available = ledger["ids"] as? [Int] ?? []
         selectedTransactions.formIntersection(available)
-    }
-
-    private func loadMenus(_ response: Object) {
-        menus = (response["menus"] as? [String: [Object]] ?? [:]).mapValues { $0.map(DesktopCommand.init) }
     }
 
     private func fail(_ message: String) {
