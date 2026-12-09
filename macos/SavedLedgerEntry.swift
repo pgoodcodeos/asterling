@@ -57,6 +57,7 @@ struct SavedLedgerEntry: View {
     let details: LedgerDetails
     let account: LedgerAccount?
     @ObservedObject var layout: QuickEntryLayout
+    var showsSaveConfirmation = false
 
     var body: some View {
         let status = details.statusSummary
@@ -73,6 +74,12 @@ struct SavedLedgerEntry: View {
                     }
 
                     layout.cell(layout.columns["Credit"], alignment: .trailing) { money(values[4]) }
+
+                    if showsSaveConfirmation {
+                        layout.cell(layout.columns["Balance"], alignment: .trailing) {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        }
+                    }
                 }
             }
 

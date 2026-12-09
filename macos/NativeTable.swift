@@ -5,6 +5,7 @@ struct NativeTable: NSViewRepresentable {
     let data: Object
     var selected: Set<Int> = []
     var focus: Int?
+    var savedTransactionID: Int?
     var fitLedgerColumns = false
     var draftModel: DesktopModel?
     var navigateToDraft = false
@@ -62,6 +63,7 @@ struct NativeTable: NSViewRepresentable {
         guard let table = scroll.documentView as? NSTableView else { return }
 
         let coordinator = context.coordinator
+        let previousSavedID = coordinator.parent.savedTransactionID
         coordinator.parent = self
         coordinator.updating = true
         defer { coordinator.updating = false }
@@ -130,7 +132,6 @@ struct NativeTable: NSViewRepresentable {
         let reload =
             headersChanged || rowsChanged || coordinator.ids != ids || coordinator.draftAccount != draftAccount
             || coordinator.details != details || editingChanged
-        let measureRows = headersChanged || rowsChanged
         if reload {
             let origin = scroll.contentView.bounds.origin
             coordinator.rows = rows
@@ -142,10 +143,17 @@ struct NativeTable: NSViewRepresentable {
             scroll.contentView.scroll(to: origin)
             scroll.reflectScrolledClipView(scroll.contentView)
             if editingChanged, let editing, let index = ids.firstIndex(of: editing) { table.scrollRowToVisible(index) }
-        }
 
-        if draftAccount != nil {
+            let measureRows = headersChanged || rowsChanged
             coordinator.scheduleDraftLayout(table, measureRows: measureRows, fitAmounts: measureRows || editingChanged)
+        } else if previousSavedID != savedTransactionID {
+            for id in [previousSavedID, savedTransactionID].compactMap({ $0 }) {
+                if let row = ids.firstIndex(of: id),
+                    let view = table.rowView(atRow: row, makeIfNecessary: false) as? HostedRow<SavedLedgerEntry>
+                {
+                    view.host.rootView.showsSaveConfirmation = id == savedTransactionID
+                }
+            }
         }
 
         let indexes = IndexSet(ids.indices.filter { index in ids[index].map(selected.contains) ?? false })
@@ -224,9 +232,12 @@ struct NativeTable: NSViewRepresentable {
                         balance: rows[row][5]))
             }
 
-            let saved = HostedRow(
-                SavedLedgerEntry(values: rows[row], details: details[row], account: model.account, layout: draftLayout),
-                interactive: false)
+            let savedID = parent.savedTransactionID
+            let showsSaveConfirmation = savedID != nil && ids.indices.contains(row) && ids[row] == savedID
+            let saved = HostedRow(SavedLedgerEntry(
+                values: rows[row], details: details[row], account: model.account, layout: draftLayout,
+                showsSaveConfirmation: showsSaveConfirmation
+            ), interactive: false)
             saved.toolTip = details[row].summary(memo: rows[row][7])
             return saved
         }
@@ -415,14 +426,16 @@ struct NativeTable: NSViewRepresentable {
     }
 
     private final class HostedRow<Content: View>: NSTableRowView {
+        let host: LedgerHost<Content>
+
         init(_ entry: Content, interactive: Bool = true) {
+            host = LedgerHost(rootView: entry)
             super.init(frame: .zero)
-            let editor = LedgerHost(rootView: entry)
-            editor.interactive = interactive
-            editor.sizingOptions = []
-            editor.frame = bounds
-            editor.autoresizingMask = [.width, .height]
-            addSubview(editor)
+            host.interactive = interactive
+            host.sizingOptions = []
+            host.frame = bounds
+            host.autoresizingMask = [.width, .height]
+            addSubview(host)
         }
 
         required init?(coder: NSCoder) { nil }

@@ -52,15 +52,23 @@ def test_native_ledger_transfer_and_undo(desktop):
     response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True,
         values={"date": "2026-02-01", "category": "Transfer", "debit": "17.55"})
     assert response["kind"] == "form"
-    assert submit(desktop, response, transfer=str(savings))["transaction_saved"]
+    saved = submit(desktop, response, transfer=str(savings))
+    assert saved["transaction_saved"]
     assert [amount.balance for amount in desktop.service.list_accounts()] == [18_245, 1_755]
     entries = [desktop.service.transactions(account)[0] for account in (checking, savings)]
+    assert saved["saved_transaction_id"] == entries[0].id
     assert entries[0].transfer_group == entries[1].transfer_group
     assert entries[0].amount + entries[1].amount == 0
     detail = dispatch(desktop, "ledger", account=checking)["ledger"]["details"][0]
     assert detail["transfer"] and not detail["split_allocation"] and not detail["can_split"]
     dispatch(desktop, "files.undo")
     assert [amount.balance for amount in desktop.service.list_accounts()] == [20_000, 0]
+
+    saved = dispatch(desktop, "ledger.transfer", account=savings, values={
+        "source": str(checking), "destination": str(savings), "date": "2026-02-01", "amount": "17.55", "memo": "",
+    })
+    assert saved["kind"] == "refresh"
+    assert saved["saved_transaction_id"] == desktop.service.transactions(savings)[0].id
 
 
 def test_transfer_dialog_defaults_to_an_active_account_when_viewing_an_archived_ledger(desktop):
@@ -227,8 +235,12 @@ def test_inline_entry_suggests_classification_and_undoes_optional_matching_updat
     assert not invalid_amount["has_direction"]
     empty = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True, values={"date": str(when)})
     assert empty["ledger"]["ids"] == [debit, credit]
-    response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True,
+    assert "saved_transaction_id" not in empty
+    response = dispatch(desktop, "ledger.new_transaction", account=checking, quick=True, query="payee:Other shop",
         values={"date": str(when), "payee": "Market", "category": "Supplies", "debit": "8.50", "labels": "Office"})
+    assert response["ledger"]["ids"] == []
+    assert desktop.service.get_transaction(response["saved_transaction_id"]).amount == -850
+    assert response["saved_transaction_id"] not in (debit, credit)
     followup = response["followup"]
     assert [item["key"] for item in followup["fields"]] == ["category", "labels"]
     submit(desktop, followup, category=False, labels=True)
@@ -257,7 +269,12 @@ def test_inline_edit_warns_when_reconciled_and_keeps_date_and_amount_protected(d
     saved = dispatch(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True,
         values={**values, "memo": "Check reference"})
     assert saved["transaction_edited"] == item
+    assert saved["saved_transaction_id"] == item
     assert desktop.service.get_transaction(item).memo == "Check reference"
+    unchanged = dispatch(desktop, "ledger.edit_transaction", account=checking, transaction=item, inline=True,
+        values={**values, "memo": "Check reference"})
+    assert unchanged["transaction_edited"] == item
+    assert "saved_transaction_id" not in unchanged
 
 
 def test_inline_edit_rejects_stale_transfer_confirmation(desktop):

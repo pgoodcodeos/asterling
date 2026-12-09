@@ -771,15 +771,19 @@ class FinanceService:
         label_names = self.validate_labels(labels, category="Transfer")
         source_id, destination_id = (account_id, other_account_id) if amount < 0 else (other_account_id, account_id)
         group = self.create_transfer(source_id, destination_id, transaction_date, abs(amount), memo)
-        row = self.db.connection.execute(
+        if label_names:
+            transaction_id = self.transfer_entry_id(group, account_id)
+            with self.db.connection:
+                self._classifications.set_transaction_labels(transaction_id, label_names)
+
+        return group
+
+    def transfer_entry_id(self, group: str, account_id: int) -> int:
+        return self.db.connection.execute(
             """SELECT id FROM transactions
                WHERE transfer_group = ? AND account_id = ?""",
             (group, account_id),
-        ).fetchone()
-        with self.db.connection:
-            self._classifications.set_transaction_labels(row["id"], label_names)
-
-        return group
+        ).fetchone()["id"]
 
     def convert_transaction_to_transfer(self, transaction_id: int, other_account_id: int, transaction_date: date,
         amount: int, memo: str = "", *, labels: Iterable[str] = ()) -> str:

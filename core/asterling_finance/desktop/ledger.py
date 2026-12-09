@@ -299,8 +299,11 @@ def transaction_editor(session, values, context, item):
                 payee = match.candidate_payee
 
         if other:
-            callback = service.convert_transaction_to_transfer if item else service.create_transfer_from_entry
-            callback(item.id if item else account, int(other), when, amount, memo, labels=assigned_labels)
+            if item:
+                service.convert_transaction_to_transfer(item.id, int(other), when, amount, memo, labels=assigned_labels)
+            else:
+                group = service.create_transfer_from_entry(account, int(other), when, amount, memo, labels=assigned_labels)
+                saved_id = service.transfer_entry_id(group, account)
         elif item:
             service.update_transaction(item.id, when, payee, amount, category, memo, labels=assigned_labels)
         else:
@@ -312,6 +315,7 @@ def transaction_editor(session, values, context, item):
 
     response = session.dashboard({**context, "account": account})
     response["transaction_saved"] = item is None
+    response["saved_transaction_id"] = saved_id
     if item:
         response["transaction_edited"] = item.id
 
@@ -437,9 +441,14 @@ def action_transfer(session, values, context):
             button="Transfer",
         )
 
+    source, destination = int(values["source"]), int(values["destination"])
     with session.edit():
-        session.service.create_transfer(int(values["source"]), int(values["destination"]), day(values["date"]),
+        group = session.service.create_transfer(source, destination, day(values["date"]),
             dollars_to_cents(values["amount"]), values["memo"])
+        account = destination if context.get("account") == destination else source
+        saved_id = session.service.transfer_entry_id(group, account)
+
+    return {"kind": "refresh", "saved_transaction_id": saved_id}
 
 
 def action_split(session, values, context):

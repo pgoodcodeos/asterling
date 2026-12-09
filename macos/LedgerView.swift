@@ -1,6 +1,9 @@
+import Accessibility
 import SwiftUI
 
 struct LedgerView: View {
+    private static let saveMessage = String(localized: "Transaction saved")
+
     @ObservedObject var model: DesktopModel
 
     private var editing: Bool { model.inlineTransaction != nil }
@@ -82,7 +85,13 @@ struct LedgerView: View {
             Button("OK") { model.error = nil }
         } message: {
             Text(model.error ?? "")
-        }.task { model.start() }
+        }.task { model.start() }.task(id: model.saveConfirmation?.id) { [confirmation = model.saveConfirmation] in
+            guard let confirmation, !Task.isCancelled else { return }
+
+            AccessibilityNotification.Announcement(Self.saveMessage).post()
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { model.clearSaveConfirmation(confirmation.id) }
+        }
     }
 
     private var detail: some View {
@@ -152,16 +161,16 @@ struct LedgerView: View {
 
             if rows.isEmpty {
                 emptyLedger(for: account)
-                if model.historicalLedger || model.olderLedgerCursor != nil || model.busy {
-                    ledgerFooter {}
-                }
             } else {
                 NativeTable(
                     data: model.ledger, selected: model.selectedTransactions, focus: model.revealed,
-                    fitLedgerColumns: true, draftModel: model,
-                    navigateToDraft: !model.historicalLedger && !model.isFiltering,
+                    savedTransactionID: model.saveConfirmation?.transactionID, fitLedgerColumns: true,
+                    draftModel: model, navigateToDraft: !model.historicalLedger && !model.isFiltering,
                     select: { model.selectedTransactions = $0 }, activate: model.edit)
-                ledgerFooter { transactionActions }
+            }
+
+            ledgerFooter {
+                if !rows.isEmpty { transactionActions }
             }
         }.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -188,10 +197,12 @@ struct LedgerView: View {
             }
 
             Spacer()
+            if model.saveConfirmation != nil { Text(Self.saveMessage).foregroundStyle(.secondary) }
+
             if model.busy { ProgressView().controlSize(.small) }
 
             actions()
-        }
+        }.frame(minHeight: 20)
     }
 
     private var transactionActions: some View {

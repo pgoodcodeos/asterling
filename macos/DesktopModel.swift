@@ -31,6 +31,12 @@ struct DesktopCommand: Identifiable {
     }
 }
 
+struct TransactionSaveConfirmation {
+    let id = UUID()
+    let transactionID: Int
+    var waitsForSheet: Bool
+}
+
 struct Workflow: Identifiable {
     let id = UUID()
     let object: Object
@@ -69,6 +75,7 @@ struct Workflow: Identifiable {
     @Published private(set) var menus: [String: [DesktopCommand]] = [:]
     @Published var workflow: Workflow?
     @Published var error: String?
+    @Published private var transactionSave: TransactionSaveConfirmation?
     @Published var busy = false
     @Published private(set) var inlineTransaction: Int?
     @Published private(set) var draftFocusRequest = 0
@@ -97,6 +104,12 @@ struct Workflow: Identifiable {
     private var inlineEditVersion: Int?
 
     var account: LedgerAccount? { accounts.first { $0.id == selectedAccount } }
+
+    var saveConfirmation: TransactionSaveConfirmation? {
+        guard let transactionSave, !transactionSave.waitsForSheet else { return nil }
+
+        return transactionSave
+    }
 
     var canInvokeMenuCommand: Bool { !busy && workflow == nil && inlineTransaction == nil }
 
@@ -223,6 +236,7 @@ struct Workflow: Identifiable {
         else { return }
 
         draft.showCalendar = false
+        resetSaveConfirmation()
         selectedAccount = id
         selectedTransactions = []
         ledger = [:]
@@ -438,6 +452,11 @@ struct Workflow: Identifiable {
 
             if let followup = response["followup"] as? Object { workflow = Workflow(object: followup) }
 
+            if let id = (response["saved_transaction_id"] ?? requestedContext["saved_transaction_id"]) as? Int {
+                transactionSave = TransactionSaveConfirmation(
+                    transactionID: id, waitsForSheet: hadWorkflow || workflow != nil)
+            }
+
             if let edited = response["transaction_edited"] as? Int, edited == inlineTransaction {
                 inlineTransaction = nil
             }
@@ -449,10 +468,15 @@ struct Workflow: Identifiable {
                 accountDrafts.removeValue(forKey: id)
             }
 
+            if action == "files.undo" { resetSaveConfirmation() }
+
             workflow = nil
-            request("dashboard", context: ["after_undo": action == "files.undo"])
+            var context: Object = ["after_undo": action == "files.undo"]
+            context["saved_transaction_id"] = response["saved_transaction_id"]
+            request("dashboard", context: context)
         default:
             if action == "files.restore", next.kind == "notice" {
+                resetSaveConfirmation()
                 accountDrafts.removeAll()
                 selectedTransactions = []
                 resetLedgerFilter()
@@ -488,6 +512,7 @@ struct Workflow: Identifiable {
             ]
             let nextPath = response["path"] as? String ?? ""
             if nextPath != path {
+                resetSaveConfirmation()
                 accountDrafts.removeAll()
                 inlineTransaction = nil
                 selectedTransactions = []
@@ -500,7 +525,10 @@ struct Workflow: Identifiable {
         }
 
         let nextAccount = response["account"] as? Int
-        if nextAccount != selectedAccount { inlineTransaction = nil }
+        if nextAccount != selectedAccount {
+            resetSaveConfirmation()
+            inlineTransaction = nil
+        }
 
         selectedAccount = nextAccount
         statuses = response["statuses"] as? [String] ?? ["All"]
@@ -522,6 +550,14 @@ struct Workflow: Identifiable {
         error = message
     }
 
+    func clearSaveConfirmation(_ id: UUID) {
+        if transactionSave?.id == id { transactionSave = nil }
+    }
+
+    private func resetSaveConfirmation() {
+        if transactionSave != nil { transactionSave = nil }
+    }
+
     func dismiss() {
         guard !busy, let workflow else { return }
 
@@ -534,6 +570,8 @@ struct Workflow: Identifiable {
     }
 
     func workflowDidDismiss() {
+        if workflow == nil, transactionSave?.waitsForSheet == true { transactionSave?.waitsForSheet = false }
+
         resumeAfterEdit()
         reloadLedgerIfNeeded()
     }
