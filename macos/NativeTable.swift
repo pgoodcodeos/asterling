@@ -340,6 +340,8 @@ struct NativeTable: NSViewRepresentable {
             let item = details[row]
             let menu = NSMenu()
             menu.autoenablesItems = false
+            var group: [NSMenuItem] = []
+
             func add(_ title: String, _ action: String, context: Object = [:]) {
                 let menuItem = NSMenuItem(title: title, action: #selector(invokeMenuItem(_:)), keyEquivalent: "")
                 menuItem.target = self
@@ -348,17 +350,23 @@ struct NativeTable: NSViewRepresentable {
                 let command = DesktopCommand(["title": title, "action": action, "context": target])
                 menuItem.representedObject = command
                 menuItem.isEnabled = !model.busy && model.commandAvailable(command, for: selection)
-                menu.addItem(menuItem)
+                group.append(menuItem)
+            }
+
+            func finishGroup() {
+                if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+
+                group.sorted { menuTitlePrecedes($0.title, $1.title) }.forEach(menu.addItem)
+                group.removeAll(keepingCapacity: true)
             }
 
             let target: Object = ["transaction": id]
             if !item.splitAllocation { add("Edit Transaction", "ledger.edit_transaction", context: target) }
 
             add(item.splitActionTitle, "ledger.split", context: target)
-            add("Delete Selected Transactions…", "ledger.delete_transactions")
             if selection.count > 1 { add("Edit Selected Transactions…", "ledger.bulk") }
 
-            menu.addItem(.separator())
+            finishGroup()
             let cleared = item.clearance == "cleared"
             add(
                 cleared ? "Mark Not Cleared" : "Mark Cleared", "ledger.flags",
@@ -369,16 +377,24 @@ struct NativeTable: NSViewRepresentable {
             add(
                 item.state == "pending" ? "Mark Posted" : "Mark Pending", "ledger.flags",
                 context: ["flags": ["state": item.state == "pending" ? "posted" : "pending"]])
-            add(
-                item.state == "voided" ? "Mark Posted" : "Void…", "ledger.flags",
-                context: ["flags": ["state": item.state == "voided" ? "posted" : "voided"]])
+            if item.state == "voided" {
+                add("Mark Posted", "ledger.flags", context: ["flags": ["state": "posted"]])
+            }
+
             add(
                 item.tax ? "Remove Tax Flag" : "Mark Tax-related", "ledger.flags",
                 context: ["flags": ["tax_related": !item.tax]])
-            menu.addItem(.separator())
+            finishGroup()
             add("Add Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "add"])
             add("Save Attachment As…", "ledger.attachment", context: ["transaction": id, "mode": "save"])
+            finishGroup()
             add("Delete Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "delete"])
+            add("Delete Selected Transactions…", "ledger.delete_transactions")
+            if item.state != "voided" {
+                add("Void…", "ledger.flags", context: ["flags": ["state": "voided"]])
+            }
+
+            finishGroup()
             return menu
         }
 

@@ -404,5 +404,13 @@ def action_about(session, values, context):
 
 
 def action_manual(session, values, context):
-    manual = Path(__file__).parent.parent / "manual.txt"
-    return {"kind": "text", "title": "ASterling Finance Help", "detail": manual.read_text("utf-8")}
+    manual = Path(__file__).parent.parent / "manual.md"
+    title, *sections = manual.read_text("utf-8").strip().split("\n## ")
+    topics = []
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        topics.append({"title": heading, "body": body.strip()})
+
+    title = title.removeprefix("# ").strip()
+    detail = "\n\n".join(f'{topic["title"]}\n\n{topic["body"]}' for topic in topics)
+    return {"kind": "text", "title": title, "detail": detail, "topics": topics}

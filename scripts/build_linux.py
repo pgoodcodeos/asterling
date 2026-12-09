@@ -33,7 +33,7 @@ from setuptools import build_meta
 build_meta.build_wheel(sys.argv[1])
 """
 MAINTAINER = "ASterling Finance contributors <104527169+oscoder47@users.noreply.github.com>"
-REQUIRED_DATA = ("schema.sql", "ledger_totals.sql", "manual.txt")
+REQUIRED_DATA = ("schema.sql", "ledger_totals.sql", "manual.md")
 
 
 def stage_deb(root: Path, wheel: Path, destination: Path, version: str) -> None:

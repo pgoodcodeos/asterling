@@ -20,7 +20,7 @@ ASterling Finance is a desktop ledger for personal and small-business bookkeepin
 - **QBO (`.qbo`)** for QuickBooks bank downloads.
 - **CSV (`.csv`)** for spreadsheet exports, with one account per file.
 
-Choose **File → Import File** to preview a statement before saving it. Statement amounts are in US dollars. See the [user guide](core/asterling_finance/manual.txt) for CSV columns and date formats.
+Choose **File → Import File** to preview a statement before saving it. Statement amounts are in US dollars. See the [user guide](core/asterling_finance/manual.md) for CSV columns and date formats.
 
 ## Install
 
@@ -61,7 +61,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 The default database is `~/.asterling/finance.db`. It stores both transactions and receipts. ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **File → Restore Database**.
 
-For help with transfers, split payments, receipts, and business books, open **Help → Usage Manual** or read the [user guide](core/asterling_finance/manual.txt).
+For help with transfers, split payments, receipts, and business books, open **Help → Usage Manual** or read the [user guide](core/asterling_finance/manual.md).
 
 ## Contributing
 

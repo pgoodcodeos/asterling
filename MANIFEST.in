@@ -1,5 +1,6 @@
 include README.md CONTRIBUTING.md LICENSE pyproject.toml MANIFEST.in
-recursive-include core *.py *.sql *.txt
+recursive-include core *.py *.sql
+include core/asterling_finance/manual.md
 recursive-include linux *.py *.desktop *.1 *.rtupdate
 include linux/packaging/asterling-finance
 include linux/packaging/copyright

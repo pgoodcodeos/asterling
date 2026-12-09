@@ -72,7 +72,7 @@ struct Workflow: Identifiable {
     @Published var business = ""
     @Published var businessDefault = false
     @Published var totals: [(String, String)] = []
-    @Published private(set) var menus: [String: [DesktopCommand]] = [:]
+    @Published private(set) var menus = DesktopMenus()
     @Published var workflow: Workflow?
     @Published var error: String?
     @Published private var transactionSave: TransactionSaveConfirmation?
@@ -398,9 +398,7 @@ struct Workflow: Identifiable {
         let next = Workflow(object: response)
         switch next.kind {
         case "commands":
-            var commands = (response["menus"] as? [String: [Object]] ?? [:]).mapValues { $0.map(DesktopCommand.init) }
-            commands["Help"]?.removeAll { $0.action == "manage.about" }
-            menus = commands
+            menus = DesktopMenus(response["menus"] as? [String: [Object]] ?? [:])
             openInitialDatabase()
         case "error": fail(next.detail)
         case "inline_edit":

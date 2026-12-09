@@ -55,6 +55,7 @@ final class WorkflowDraft: ObservableObject {
 struct WorkflowView: View {
     @ObservedObject var model: DesktopModel
     let workflow: Workflow
+    private let guideTopics: [UserGuideTopic]
     @StateObject private var draft: WorkflowDraft
 
     private var values: Object {
@@ -81,11 +82,13 @@ struct WorkflowView: View {
     init(model: DesktopModel, workflow: Workflow) {
         self.model = model
         self.workflow = workflow
+        guideTopics = (workflow.object["topics"] as? [Object] ?? []).compactMap(UserGuideTopic.init)
         _draft = StateObject(wrappedValue: WorkflowDraft(workflow))
     }
 
     var body: some View {
         let difference = reconciliationDifference
+        let width: CGFloat = guideTopics.isEmpty && workflow.table == nil && workflow.kind != "image" ? 570 : 900
         VStack(alignment: .leading, spacing: 15) {
             Text(workflow.title).font(.title2.weight(.semibold))
             if !workflow.detail.isEmpty && workflow.kind != "text" {
@@ -108,7 +111,9 @@ struct WorkflowView: View {
                 }.frame(maxHeight: workflow.fields.count > 6 || workflow.table != nil ? 420 : 350).disabled(model.busy)
             }
 
-            if workflow.kind == "text" {
+            if !guideTopics.isEmpty {
+                UserGuideView(topics: guideTopics)
+            } else if workflow.kind == "text" {
                 ScrollView {
                     Text(workflow.detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 460)
@@ -133,8 +138,7 @@ struct WorkflowView: View {
 
                 footer(difference: difference)
             }.disabled(model.busy)
-        }.padding(22).frame(width: workflow.table == nil && workflow.kind != "image" ? 570 : 900)
-            .interactiveDismissDisabled(model.busy)
+        }.padding(22).frame(width: width).interactiveDismissDisabled(model.busy)
     }
 
     @ViewBuilder private func footer(difference: Decimal?) -> some View {

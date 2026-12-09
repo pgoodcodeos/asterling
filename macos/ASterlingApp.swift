@@ -29,19 +29,23 @@ import SwiftUI
             .defaultSize(width: 1230, height: 800).defaultLaunchBehavior(.presented).commands {
                 CommandGroup(replacing: .appInfo) { aboutButton }
 
-                CommandGroup(replacing: .newItem) { FileMenu(model: model) }
+                CommandGroup(replacing: .newItem) { FileMenu(groups: [FileMenu.opening], model: model) }
 
-                CommandMenu("Accounts") { DesktopMenu(title: "Accounts", model: model) }
+                CommandGroup(after: .saveItem) { FileMenu(groups: FileMenu.documentGroups, model: model) }
 
-                CommandMenu("Transactions") { DesktopMenu(title: "Transactions", model: model) }
+                CommandGroup(after: .undoRedo) { BookkeepingUndo(model: model) }
 
-                CommandMenu("Reports") { DesktopMenu(title: "Reports", model: model) }
+                CommandMenu("Accounts") { DesktopMenu(layout: .accounts, model: model) }
 
-                CommandMenu("Manage") { DesktopMenu(title: "Manage", model: model) }
+                CommandMenu("Transactions") { DesktopMenu(layout: .transactions, model: model) }
+
+                CommandMenu("Reports") { DesktopMenu(layout: .reports, model: model) }
+
+                CommandMenu("Manage") { DesktopMenu(layout: .manage, model: model) }
 
                 CommandGroup(replacing: .help) {
                     aboutButton
-                    DesktopMenu(title: "Help", model: model)
+                    DesktopMenu(layout: .help, model: model)
                 }
             }
     }
@@ -61,61 +65,5 @@ import SwiftUI
 
             NSApplication.shared.orderFrontStandardAboutPanel(options: options)
         }
-    }
-}
-
-struct FileMenu: View {
-    // SwiftUI installs the File menu before the worker returns its commands.
-    static let titles = [
-        "New Database…", "New Business Database…", "Open…", "Save As…", "Back Up Database…", "Restore Database…",
-        "Check & Repair Database…", "Import File…", "Undo Last Import…", "Undo Last Ordinary Change",
-        "Export Current Account to CSV…", "Export All Accounts to CSV…", "Export Current Account to QFX…"
-    ]
-    private static let shortcuts: [String: KeyboardShortcut] = [
-        "New Database…": KeyboardShortcut("n"), "Open…": KeyboardShortcut("o"),
-        "Undo Last Ordinary Change": KeyboardShortcut("z", modifiers: [.command, .option])
-    ]
-
-    @ObservedObject var model: DesktopModel
-
-    var body: some View {
-        let commands = model.menus["File", default: []]
-        ForEach(Self.titles, id: \.self) { title in
-            let command = commands.first { $0.title == title }
-            Button(title) {
-                if let command { model.invoke(command) }
-            }.keyboardShortcut(Self.shortcuts[title]).disabled(command == nil || !model.canInvokeMenuCommand)
-        }
-    }
-}
-
-private struct DesktopMenu: View {
-    let title: String
-    @ObservedObject var model: DesktopModel
-
-    var body: some View {
-        let details = title == "Transactions" ? model.selectedEntryDetails : []
-        ForEach(model.menus[title, default: []]) { command in
-            switch command.action {
-            case "ledger.new_transaction":
-                Button("New Transaction", action: model.focusNewTransaction).keyboardShortcut(
-                    "n", modifiers: [.command, .shift]
-                ).disabled(!model.canStartTransaction)
-                Button("New Transaction in Form…", action: model.openTransactionForm)
-                    .disabled(!model.canStartTransaction)
-            case "ledger.search": menuButton(command).keyboardShortcut("f")
-            case "reports.run" where model.businessDefault && command.context["mode"] as? String == "profit":
-                menuButton(command).keyboardShortcut("r", modifiers: [.command, .shift])
-            default:
-                menuButton(
-                    command,
-                    title: command.action == "ledger.split" && details.count == 1 ? details[0].splitActionTitle : nil
-                ).disabled(!model.commandAvailable(command, for: details))
-            }
-        }
-    }
-
-    private func menuButton(_ command: DesktopCommand, title: String? = nil) -> some View {
-        Button(title ?? command.title) { model.invoke(command) }.disabled(!model.canInvokeMenuCommand)
     }
 }

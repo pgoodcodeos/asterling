@@ -72,7 +72,7 @@ def build(output: Path, identity: str, dmg: bool) -> None:
             "--osx-bundle-identifier", "com.asterling.finance.core", "--workpath", str(work / "worker"), "--specpath",
             str(work), "--add-data", f"{CORE_PACKAGE / 'schema.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'ledger_totals.sql'}:asterling_finance", "--add-data",
-            f"{CORE_PACKAGE / 'manual.txt'}:asterling_finance", "--exclude-module", "PySide6", "--exclude-module",
+            f"{CORE_PACKAGE / 'manual.md'}:asterling_finance", "--exclude-module", "PySide6", "--exclude-module",
             "PySide2", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5", "--exclude-module", "tkinter",
             "--hidden-import", "matplotlib.backends.backend_agg", "--hidden-import", "matplotlib.backends.backend_pdf",
             "--recursive-copy-metadata", "matplotlib"]

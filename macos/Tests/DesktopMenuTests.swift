@@ -1,0 +1,45 @@
+import Testing
+
+@testable import ASterling
+
+@Test func menuTitlesSortWithoutTrailingEllipses() {
+    let titles = ["Edit Transaction Split…", "Edit Transaction…", "Edit Selected Transactions…"]
+    #expect(titles.sorted(by: menuTitlePrecedes) == [
+        "Edit Selected Transactions…", "Edit Transaction…", "Edit Transaction Split…"
+    ])
+}
+
+@MainActor @Test func groupedMenusIncludeWorkerCommands() async throws {
+    let client = try CoreClient()
+    defer { client.close(wait: true) }
+
+    let response: Object = try await withCheckedThrowingContinuation { continuation in
+        client.send(["action": "commands"]) { continuation.resume(with: $0) }
+    }
+    let menus = try #require(response["menus"] as? [String: [Object]])
+    let grouped = DesktopMenus(menus)
+    let fileCommands = try #require(menus["File"]).map(DesktopCommand.init)
+    #expect(grouped.bookkeepingUndo?.action == "files.undo")
+    let fileTitles = fileCommands.filter { $0.action != "files.undo" }.map(\.title)
+    #expect((FileMenu.opening + FileMenu.documentGroups.flatMap { $0 }).sorted() == fileTitles.sorted())
+    for group in FileMenu.documentGroups {
+        #expect(group == group.sorted(by: menuTitlePrecedes))
+    }
+
+    let groupSizes: [DesktopMenuLayout: [Int]] = [
+        .accounts: [3, 3], .transactions: [2, 5, 2, 7, 3], .reports: [2, 2, 2, 8, 1],
+        .manage: [3, 5, 2, 2, 2], .help: [1]
+    ]
+    for layout in DesktopMenuLayout.allCases {
+        let commands = try #require(menus[layout.rawValue]).map(DesktopCommand.init)
+            .filter { $0.action != "manage.about" }
+        let groups = grouped.groups(for: layout)
+        #expect(groups.map(\.count) == groupSizes[layout])
+        #expect(groups.flatMap { $0 }.map(\.title).sorted() == commands.map(\.title).sorted())
+    }
+
+    let details = [LedgerDetails([:])]
+    let editGroup = try #require(grouped.groups(for: .transactions, details: details)
+        .first { $0.contains { $0.action == "ledger.split" } })
+    #expect(editGroup.last?.displayTitle(for: details) == "Split Transaction…")
+}

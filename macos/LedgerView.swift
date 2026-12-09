@@ -73,7 +73,7 @@ struct LedgerView: View {
         ).frame(minWidth: 960, minHeight: 575).toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Import", systemImage: "square.and.arrow.down") { model.request("imports.file") }
-                    .disabled(actionsDisabled)
+                    .disabled(actionsDisabled).help("Import transactions from a statement file")
             }
         }.sheet(item: $model.workflow, onDismiss: model.workflowDidDismiss) { workflow in
             WorkflowView(model: model, workflow: workflow).id(workflow.id)
@@ -175,13 +175,9 @@ struct LedgerView: View {
         }.toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }
-                    .disabled(actionsDisabled || !model.canTransfer)
+                    .disabled(actionsDisabled || !model.canTransfer).help("Transfer money between accounts")
                 Button("New Transaction", systemImage: "plus", action: model.focusNewTransaction)
-                    .disabled(!model.canStartTransaction).help("New Transaction (⇧⌘N)")
-                Menu("Transaction Options") {
-                    Button("Focus Entry Row", action: model.focusNewTransaction)
-                    newTransactionForm
-                }.disabled(!model.canStartTransaction)
+                    .disabled(!model.canStartTransaction).help("Focus the transaction entry row (⇧⌘N)")
             }
         }
     }
@@ -294,16 +290,15 @@ struct LedgerView: View {
     }
 
     private func moreActions(for details: [LedgerDetails]) -> some View {
-        let commands = (model.menus["Transactions"] ?? []).filter {
-            ["ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"].contains($0.action)
-        }
+        let groups = model.menus.groups(for: .transactions, details: details).map { commands in
+            commands.filter { ["ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"].contains($0.action) }
+        }.filter { !$0.isEmpty }
 
         return Menu("More Actions") {
-            ForEach(commands) { command in
-                Button(
-                    command.action == "ledger.split" && details.count == 1 ? details[0].splitActionTitle : command.title
-                ) { model.invoke(command) }.disabled(!model.commandAvailable(command, for: details))
+            MenuGroups(groups: groups, id: \.id) { command in
+                Button(command.displayTitle(for: details)) { model.invoke(command) }
+                    .disabled(!model.commandAvailable(command, for: details))
             }
-        }.fixedSize().disabled(details.isEmpty)
+        }.menuOrder(.fixed).fixedSize().disabled(details.isEmpty)
     }
 }

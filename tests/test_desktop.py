@@ -46,6 +46,21 @@ def add_account(session, name, opening="0", kind="Checking"):
     return response["account"]
 
 
+def test_user_guide_is_available_before_opening_a_database():
+    session = Session()
+    try:
+        guide = dispatch(session, "manage.manual")
+        assert guide["title"] == "ASterling Finance User Guide"
+        assert [topic["title"] for topic in guide["topics"]] == [
+            "Accounts and the ledger", "Import a statement", "Transfers, splits, and receipts",
+            "Reconcile an account", "Reports and small-business books", "Back up and restore",
+        ]
+        assert "1. Choose File → Import File" in guide["topics"][1]["body"]
+        assert "## " not in guide["detail"]
+    finally:
+        session.shutdown()
+
+
 def test_native_ledger_transfer_and_undo(desktop):
     checking = add_account(desktop, "Checking", "200.00")
     savings = add_account(desktop, "Savings", kind="Savings")

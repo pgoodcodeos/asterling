@@ -1,6 +1,6 @@
-ASterling Finance User Guide
+# ASterling Finance User Guide
 
-Accounts and the ledger
+## Accounts and the ledger
 
 Use the plus button beside Accounts or choose Accounts → New Account. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose Import opening history to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
 
@@ -8,7 +8,7 @@ Pick an account to see up to 250 of its latest entries. Choose Older Transaction
 
 Enter a search term of at least three characters in the ledger filter to search the account's full history. To search a single field, use a prefix such as payee:grocer. The supported prefixes are payee:, category:, label:, and memo:. Choose Transactions → Search All Transactions to search across accounts or filter by date, amount, or status.
 
-Import a statement
+## Import a statement
 
 1. Choose File → Import File and open a QFX, OFX, QBO, or CSV statement. Use one account per CSV file.
 2. Choose the destination account. ASterling compares the file's account details with prior imports and any last four digits saved in the account settings. If the preview asks you to confirm the destination, check it against your statement.
@@ -20,7 +20,7 @@ If you see Choose CSV Date Order, select Month first for March 4 or Day first fo
 
 Choose File → Undo Last Import to remove the latest import for the selected account.
 
-Transfers, splits, and receipts
+## Transfers, splits, and receipts
 
 Use Accounts → Transfer Between Accounts for a single movement between accounts you track, such as a credit card payment. ASterling creates a linked entry in each account.
 
@@ -34,14 +34,14 @@ Check off the original payment when reconciling checking. To change principal or
 
 Use Transactions → Add Attachment to attach a receipt to the selected entry. Use Save Attachment As to export a copy.
 
-Reconcile an account
+## Reconcile an account
 
 1. Select the account and choose Transactions → Reconcile Current Account.
 2. Enter your statement date and ending balance, then choose Review.
 3. Check that the selected entries match the statement. Previously cleared entries are selected for you. Use Select All if every listed entry belongs on the statement, or Clear Selection to start over.
 4. When the difference is zero, choose Reconcile to save. Use Undo Last Reconciliation to reopen the most recent statement for the selected account.
 
-Reports and small-business books
+## Reports and small-business books
 
 Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export ledger activity for all accounts to CSV, or for the current account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
 
@@ -49,7 +49,7 @@ For separate business books, choose File → New Business Database. Use Manage �
 
 Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
 
-Back up and restore
+## Back up and restore
 
 Your books and receipts are stored in the database. The default file is ~/.asterling/finance.db. Use File → Open to switch between books, or Save As to copy the open database and switch to the copy.
 

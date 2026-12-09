@@ -19,7 +19,7 @@ include = ["asterling_finance", "asterling_finance.*", "asterling_gtk"]
 namespaces = false
 
 [tool.setuptools.package-data]
-asterling_finance = ["schema.sql", "ledger_totals.sql", "manual.txt"]
+asterling_finance = ["schema.sql", "ledger_totals.sql", "manual.md"]
 
 [project.gui-scripts]
 asterling-finance = "asterling_gtk.app:main"
