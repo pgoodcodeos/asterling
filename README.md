@@ -45,7 +45,7 @@ sha256sum --check --ignore-missing SHA256SUMS-linux.txt
 Once the check reports `OK` for the `.deb`, install it using the filename you downloaded.
 
 ```sh
-sudo apt install ./asterling-finance_0.1.0_all.deb
+sudo apt install ./asterling-finance_0.1.1_all.deb
 ```
 
 Launch **ASterling Finance** from your application menu. If you use the source archive, check that it is marked `OK` by the same checksum command before extracting it. See the [source installation instructions](CONTRIBUTING.md#install-linux-from-source).
