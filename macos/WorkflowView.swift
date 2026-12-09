@@ -106,7 +106,15 @@ struct WorkflowView: View {
             if !workflow.fields.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(workflow.fields.indices, id: \.self) { index in editor(workflow.fields[index]) }
+                        ForEach(workflow.fields.indices, id: \.self) { index in
+                            let field = workflow.fields[index]
+                            if (field["visible_when"] as? String).map({ values[$0] as? Bool == true }) ?? true {
+                                editor(field)
+                                if let hint = field["hint"] as? String {
+                                    Text(hint).font(.callout).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
                     }.padding(.vertical, 3)
                 }.frame(maxHeight: workflow.fields.count > 6 || workflow.table != nil ? 420 : 350).disabled(model.busy)
             }
@@ -348,7 +356,7 @@ struct WorkflowView: View {
     private func chooseFile(_ key: String, save: Bool) {
         let panel = save ? NSSavePanel() : NSOpenPanel()
         let current = values[key] as? String ?? ""
-        if save { panel.nameFieldStringValue = URL(fileURLWithPath: current).lastPathComponent }
+        if save && !current.isEmpty { panel.nameFieldStringValue = URL(fileURLWithPath: current).lastPathComponent }
 
         if current.hasPrefix("/") { panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent() }
 

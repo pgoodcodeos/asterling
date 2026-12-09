@@ -52,14 +52,17 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Get started
 
-1. **Add an account.** Use the plus button beside **Accounts** or choose **Accounts → New Account**. For separate business books, choose **File → New Business Database** first.
-2. **Add or import transactions.** Enter them in the ledger, or choose **File → Import File** for a [supported statement](#supported-import-formats). Check the destination account, dates, and duplicates in the preview.
-3. **Reconcile your statement.** Select the account and choose **Transactions → Reconcile Current Account**. Enter the statement date and ending balance, choose **Review**, and check the entries that appear on the statement. Choose **Reconcile** when the difference is zero.
-4. **Review your finances.** Open **Reports** to see balances, spending, and cash flow. Export reports as PDF, HTML, or CSV.
+1. **Create or open a database.** On first launch, choose **New Database** and pick a location, or choose **Open Existing Database**. For business books, select **Set up business bookkeeping** when creating the file or use **Manage → Business Setup** later.
+2. **Add an account.** Use the plus button beside **Accounts** or choose **Accounts → New Account**.
+3. **Add or import transactions.** Enter them in the ledger, or choose **File → Import File** for a [supported statement](#supported-import-formats). Check the destination account, dates, and duplicates in the preview.
+4. **Reconcile your statement.** Select the account and choose **Transactions → Reconcile Current Account**. Enter the statement date and ending balance, choose **Review**, and check the entries that appear on the statement. Choose **Reconcile** when the difference is zero.
+5. **Review your finances.** Open **Reports** to see balances, spending, and cash flow. Export reports as PDF, HTML, or CSV.
 
 ## Your data and backups
 
-The default database is `~/.asterling/finance.db`. It stores both transactions and receipts. ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **File → Restore Database**.
+A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
+
+ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **File → Restore Database**.
 
 For help with transfers, split payments, receipts, and business books, open **Help → Usage Manual** or read the [user guide](core/asterling_finance/manual.md).
 

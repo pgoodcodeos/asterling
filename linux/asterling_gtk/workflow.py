@@ -66,10 +66,23 @@ class WorkflowWindow(Gtk.Window):
         fields = response.get("fields", [])
         if fields:
             items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            toggles = {}
             for spec in fields:
                 widget, getter = self._editor(spec)
                 self.inputs[spec["key"]] = getter
+                if spec["kind"] == "toggle":
+                    toggles[spec["key"]] = widget
+
+                if condition := toggles.get(spec.get("visible_when")):
+                    widget.set_visible(condition.get_active())
+                    condition.connect("toggled", lambda toggle, dependent=widget: dependent.set_visible(
+                        toggle.get_active()))
+
                 items.append(widget)
+                if spec.get("hint"):
+                    hint = label(spec["hint"], secondary=True)
+                    hint.set_wrap(True)
+                    items.append(hint)
 
             form_scroll = scroller(items, minimum=min(360, max(85, len(fields) * 53)))
             form_scroll.set_propagate_natural_height(True)

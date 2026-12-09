@@ -45,13 +45,13 @@ Use Transactions → Add Attachment to attach a receipt to the selected entry. U
 
 Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export ledger activity for all accounts to CSV, or for the current account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
 
-For separate business books, choose File → New Business Database. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
+For separate business books, choose File → New Database and select Set up business bookkeeping. To set up an open database, choose Manage → Business Setup. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
 
 Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
 
 ## Back up and restore
 
-Your books and receipts are stored in the database. The default file is ~/.asterling/finance.db. Use File → Open to switch between books, or Save As to copy the open database and switch to the copy.
+Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to switch between books, or Save As to copy the open database and switch to the copy.
 
 Use File → Back Up Database to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose File → Restore Database. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
 

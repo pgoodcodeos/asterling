@@ -17,7 +17,18 @@ from tests.unittest_support import fixture, make_load_tests, raises
 
 
 @fixture
-def desktop(tmp_path):
+def database_settings(tmp_path, monkeypatch):
+    default = tmp_path / ".asterling" / "finance.db"
+    monkeypatch.setattr("asterling_finance.desktop.files.DEFAULT_DATABASE", default)
+    monkeypatch.setattr("asterling_finance.desktop.session.DEFAULT_DATABASE", default)
+    monkeypatch.setattr("asterling_finance.desktop.session.LAST_DATABASE_PATH", default.with_name("last-database.json"))
+    monkeypatch.setattr("asterling_finance.desktop.session.STARTUP_DATABASE_PATH",
+        default.with_name("startup-database.json"))
+    return default
+
+
+@fixture
+def desktop(tmp_path, database_settings):
     session = Session()
     session.open(tmp_path / "books.db", create=True)
     try:
@@ -44,6 +55,158 @@ def submit(session, view, **overrides):
 def add_account(session, name, opening="0", kind="Checking"):
     response = submit(session, open_form(session, "ledger.account"), name=name, balance=opening, type=kind)
     return response["account"]
+
+
+def test_fresh_start_waits_for_database_selection_and_remembers_custom_location(tmp_path, database_settings):
+    default = database_settings
+    settings = default.with_name("last-database.json")
+    path = tmp_path / "Books" / "My Finances #1%.db"
+
+    first = Session()
+    try:
+        assert dispatch(first, "startup") == {"kind": "welcome"}
+        creation = open_form(first, "files.new")
+        fields = {field["key"]: field for field in creation["fields"]}
+        assert fields["path"]["value"] == str(default)
+        assert fields["business"]["value"] is False
+        assert fields["name"]["visible_when"] == "business"
+        assert not default.exists() and not settings.exists() and not path.exists()
+
+        result = submit(first, creation, path=str(path), name="Ignored when business setup is off")
+        assert result["path"] == str(path.resolve())
+        assert first.service.business.name() is None
+        assert not default.exists()
+    finally:
+        first.shutdown()
+
+    next_launch = Session()
+    try:
+        assert dispatch(next_launch, "startup")["path"] == str(path.resolve())
+    finally:
+        next_launch.shutdown()
+
+    path.rename(path.with_name("Moved Finances.db"))
+    after_move = Session()
+    try:
+        assert dispatch(after_move, "startup") == {"kind": "welcome"}
+        assert not path.exists() and not default.exists()
+    finally:
+        after_move.shutdown()
+
+
+def test_startup_preserves_existing_default_and_new_business_setup_is_optional(tmp_path, database_settings):
+    existing = Database(database_settings)
+    try:
+        FinanceService(existing).add_account("Existing Checking", "Checking")
+    finally:
+        existing.close()
+
+    session = Session()
+    try:
+        assert dispatch(session, "startup")["accounts"][0]["name"] == "Existing Checking"
+        creation = open_form(session, "files.new")
+        business_path = tmp_path / "business.db"
+        with raises(ValueError, match="Enter a business name"):
+            submit(session, creation, path=str(business_path), business=True, name=" ")
+
+        assert not business_path.exists()
+        result = submit(session, creation, path=str(business_path), business=True, name=" Sample Studio ")
+        assert result["business"] == "Sample Studio"
+        assert "App Sales" in session.service.list_categories()
+    finally:
+        session.shutdown()
+
+
+def test_startup_preference_persists_and_explicit_open_takes_precedence(tmp_path, database_settings):
+    preferred = tmp_path / "Preferred.db"
+    other = tmp_path / "Other.db"
+    for path in (preferred, other):
+        Database(path).close()
+
+    first = Session()
+    try:
+        setup = open_form(first, "files.startup")
+        with raises(ValueError, match="Choose an existing database"):
+            submit(first, setup, specific=True, path=str(tmp_path / "missing.db"))
+
+        submit(first, setup, specific=True, path=str(preferred))
+        assert first.database is None
+        launch = dispatch(first, "startup", values={"path": str(other)})
+        assert launch["path"] == str(other.resolve())
+    finally:
+        first.shutdown()
+
+    second = Session()
+    try:
+        assert dispatch(second, "startup")["path"] == str(preferred.resolve())
+        dispatch(second, "files.open", values={"path": str(other)})
+        setup = open_form(second, "files.startup")
+        assert {field["key"]: field["value"] for field in setup["fields"]} == {
+            "specific": True, "path": str(preferred.resolve()),
+        }
+        submit(second, setup, specific=False)
+    finally:
+        second.shutdown()
+
+    third = Session()
+    try:
+        assert dispatch(third, "startup")["path"] == str(other.resolve())
+    finally:
+        third.shutdown()
+
+
+def test_empty_file_cannot_be_opened_or_selected_for_startup(tmp_path, database_settings):
+    candidate = tmp_path / "empty.db"
+    candidate.touch()
+    startup = database_settings.with_name("startup-database.json")
+    session = Session()
+    try:
+        with raises(DatabaseVersionError):
+            dispatch(session, "files.open", values={"path": str(candidate)})
+
+        setup = open_form(session, "files.startup")
+        with raises(DatabaseVersionError):
+            submit(session, setup, specific=True, path=str(candidate))
+
+        assert candidate.read_bytes() == b""
+        assert not startup.exists()
+        assert session.database is None
+    finally:
+        session.shutdown()
+
+
+def test_database_creation_preserves_existing_book_and_cleans_up_failures(
+    desktop, tmp_path, database_settings, monkeypatch,
+):
+    settings = database_settings.with_name("last-database.json")
+    active_path = desktop.database.path
+    creation = open_form(desktop, "files.new")
+    path = tmp_path / "new.db"
+    sidecar = tmp_path / "new.db-wal"
+    sidecar.write_bytes(b"existing SQLite companion file")
+    with raises(ValueError, match="existing SQLite companion files"):
+        submit(desktop, creation, path=str(path))
+
+    assert not path.exists()
+    assert sidecar.read_bytes() == b"existing SQLite companion file"
+    sidecar.unlink()
+
+    for workflow in (creation, open_form(desktop, "files.copy", switch=True)):
+        with raises(ValueError, match="ASterling preference file"):
+            submit(desktop, workflow, path=str(settings))
+
+    assert not settings.exists()
+
+    def fail_configuration(*args):
+        raise ValueError("Business setup failed.")
+
+    monkeypatch.setattr("asterling_finance.business.BusinessLedger.configure", fail_configuration)
+    with raises(ValueError, match="Business setup failed"):
+        submit(desktop, creation, path=str(path), business=True, name="Studio")
+
+    assert not path.exists()
+    assert desktop.database.path == active_path
+    assert submit(desktop, creation, path=str(path))["path"] == str(path)
 
 
 def test_user_guide_is_available_before_opening_a_database():

@@ -115,22 +115,20 @@ class FinanceConnection(sqlite3.Connection):
 class Database:
     """Owns the SQLite connection and schema lifecycle."""
 
-    def __init__(self, path: str | Path = DEFAULT_DATABASE):
+    def __init__(self, path: str | Path = DEFAULT_DATABASE, *, initialize: bool = True):
         self.path = Path(path).expanduser().resolve()
         parent_existed = self.path.parent.exists()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if not parent_existed or self.path.parent == DEFAULT_DATA_DIR.expanduser().resolve():
-            _restrict_permissions(self.path.parent, 0o700)
+        if initialize:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.path.exists():
+                self.path.touch(mode=0o600)
 
-        existing_database = self.path.exists() and self.path.stat().st_size > 0
-        if not self.path.exists():
-            self.path.touch(mode=0o600)
-
-        self.connection = sqlite3.connect(self.path, factory=FinanceConnection)
+        initialize_schema = initialize and not self.path.stat().st_size
+        self.connection = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, factory=FinanceConnection)
         self.connection.row_factory = sqlite3.Row
         try:
             self.connection.execute("PRAGMA foreign_keys = ON")
-            if not existing_database and self.schema_version == 0:
+            if initialize_schema and self.schema_version == 0:
                 try:
                     self.connection.executescript(Path(__file__).with_name("schema.sql").read_text("utf-8"))
                 except sqlite3.OperationalError:
@@ -141,12 +139,21 @@ class Database:
                         raise
 
             self._validate_schema(self.connection)
+            if not parent_existed or self.path.parent == DEFAULT_DATA_DIR.expanduser().resolve():
+                _restrict_permissions(self.path.parent, 0o700)
+
             _restrict_permissions(self.path, 0o600)
             self.connection.execute("PRAGMA journal_mode = WAL")
             self._ensure_ledger_totals()
         except Exception:
             self.connection.close()
             raise
+
+    @classmethod
+    def validate_existing(cls, path: Path) -> None:
+        """Check that a file can be opened as an ASterling database without initializing it."""
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
+            cls._validate_schema(connection)
 
     def close(self) -> None:
         self.connection.close()

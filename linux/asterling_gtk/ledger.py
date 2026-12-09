@@ -91,7 +91,12 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.root.append(self.menu)
         self.set_child(self.root)
         panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=250, vexpand=True)
-        self.root.append(panes)
+        self.book_stack = Gtk.Stack(vexpand=True)
+        self.welcome = self._welcome()
+        self.book_stack.add_child(self.welcome)
+        self.book_stack.add_child(panes)
+        self.root.append(self.book_stack)
+        self.book_panes = panes
         self.sidebar = self._sidebar()
         self.ledger_stack = Gtk.Stack()
         self.no_accounts = self._no_accounts()
@@ -127,7 +132,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             self.sidebar.set_visible(self.sidebar_choice)
 
     def _adapt_layout(self, *_):
-        if self.get_mapped() and not self.layout_source:
+        if self.active_path and self.get_mapped() and not self.layout_source:
             self.layout_source = GLib.idle_add(self._fit_layout)
 
     def _fit_layout(self):
@@ -183,6 +188,19 @@ class LedgerWindow(Gtk.ApplicationWindow):
             self.totals[key] = balance
 
         return sidebar
+
+    def _welcome(self):
+        panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER), 16)
+        title = label("Welcome to ASterling Finance")
+        title.add_css_class("title-2")
+        title.set_halign(Gtk.Align.CENTER)
+        panel.append(title)
+        actions = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+        actions.append(button("New Database…", lambda: self.app.request("files.new"), classes=("suggested-action",)))
+        actions.append(button("Open Existing Database…", lambda: self.app.request("files.open")))
+        panel.append(actions)
+        return panel
 
     def _no_accounts(self):
         panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER,
@@ -422,6 +440,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.no_accounts_spinner.set_visible(busy)
         self.no_accounts_spinner.set_spinning(busy)
         available = not busy and self.inline is None
+        book_open = bool(self.active_path)
+        self.welcome.set_sensitive(available)
+        for control in (self.sidebar_toggle, self.import_button, self.transfer, self.new):
+            control.set_visible(book_open)
+
         account = self.has_account_ledger
         details = [self.details[item] for item in self.app.selected if item in self.details]
         single = len(details) == 1
@@ -455,6 +478,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         return bool(details) and not any(item.get("split_allocation", False) for item in details)
 
     def action_available(self, command, details):
+        if not self.active_path:
+            return not command.get("requires_database", True)
+
         action = command["action"]
         context = command.get("context", {})
         if action == "ledger.new_transaction":
@@ -518,6 +544,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                     self.clear_filters(request=False)
                     self.updating = True
                     self.active_path = response["path"]
+                    self.book_stack.set_visible_child(self.book_panes)
                 elif requested.get("after_undo"):
                     remaining = {item["id"] for item in response["accounts"]}
                     for account, row in self.account_rows.items():

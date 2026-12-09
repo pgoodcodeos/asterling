@@ -22,6 +22,7 @@ import Testing
     #expect(grouped.bookkeepingUndo?.action == "files.undo")
     let fileTitles = fileCommands.filter { $0.action != "files.undo" }.map(\.title)
     #expect((FileMenu.opening + FileMenu.documentGroups.flatMap { $0 }).sorted() == fileTitles.sorted())
+    #expect(Set(fileCommands.filter { !$0.requiresDatabase }.map(\.title)) == Set(FileMenu.opening))
     for group in FileMenu.documentGroups {
         #expect(group == group.sorted(by: menuTitlePrecedes))
     }

@@ -11,7 +11,8 @@ ASterling Finance is a desktop ledger for tracking accounts, importing
 statements, reconciling balances, and exporting reports.
 Books and receipts stay in a local SQLite database.
 .PP
-Run without arguments to open the default database.
+Run without arguments to reopen the last database or choose a database on first launch.
+Set a specific file to open at launch under File > Startup Database.
 Pass a database path to open it, or an OFX, QFX, QBO, or CSV statement
 to start an import.
 .SH OPTIONS
@@ -21,7 +22,7 @@ Show command-line usage and exit.
 .SH FILES
 .TP
 .I ~/.asterling/finance.db
-Default database.
+Suggested location for a new database.
 .TP
 .I backups/
 Up to 14 daily backups beside each database, refreshed when the database

@@ -1,11 +1,15 @@
+DATABASE_OPTIONAL_ACTIONS = {"files.new", "files.open", "files.startup", "manage.about", "manage.manual"}
+
+
 def command(title, action, **context):
-    return {"title": title, "action": action, "context": context}
+    return {"title": title, "action": action, "context": context,
+        "requires_database": action not in DATABASE_OPTIONAL_ACTIONS}
 
 
 def menus():
     return {
-        "File": [command("New Database…", "files.new"), command("New Business Database…", "files.new", business=True),
-            command("Open…", "files.open"), command("Save As…", "files.copy", switch=True),
+        "File": [command("New Database…", "files.new"), command("Open…", "files.open"),
+            command("Startup Database…", "files.startup"), command("Save As…", "files.copy", switch=True),
             command("Back Up Database…", "files.copy"), command("Restore Database…", "files.restore"),
             command("Check & Repair Database…", "files.repair"), command("Import File…", "imports.file"),
             command("Undo Last Import…", "imports.undo"), command("Undo Last Ordinary Change", "files.undo"),

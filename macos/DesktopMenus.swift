@@ -89,7 +89,7 @@ struct MenuGroups<Item, ID: Hashable, Content: View>: View {
 
 struct FileMenu: View {
     // SwiftUI installs the File menu before the worker returns its commands.
-    static let opening = ["New Database…", "New Business Database…", "Open…"]
+    static let opening = ["New Database…", "Open…", "Startup Database…"]
     static let documentGroups = [
         ["Save As…"],
         ["Import File…", "Undo Last Import…"],
@@ -106,7 +106,7 @@ struct FileMenu: View {
             let command = model.menus.fileCommands[title]
             Button(title) {
                 if let command { model.invoke(command) }
-            }.keyboardShortcut(Self.shortcuts[title]).disabled(command == nil || !model.canInvokeMenuCommand)
+            }.keyboardShortcut(Self.shortcuts[title]).disabled(command.map(model.canInvoke) != true)
         }
     }
 }
@@ -119,7 +119,7 @@ struct BookkeepingUndo: View {
         Button(command?.title ?? "Undo Last Ordinary Change") {
             if let command { model.invoke(command) }
         }.keyboardShortcut("z", modifiers: [.command, .option])
-            .disabled(command == nil || !model.canInvokeMenuCommand)
+            .disabled(command.map(model.canInvoke) != true)
     }
 }
 
@@ -151,7 +151,7 @@ struct DesktopMenu: View {
     }
 
     private func menuButton(_ command: DesktopCommand, title: String? = nil) -> some View {
-        Button(title ?? command.title) { model.invoke(command) }.disabled(!model.canInvokeMenuCommand)
+        Button(title ?? command.title) { model.invoke(command) }.disabled(!model.canInvoke(command))
     }
 }
 

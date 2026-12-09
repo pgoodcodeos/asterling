@@ -1,3 +1,4 @@
+from ..database import DEFAULT_DATABASE
 from .views import date_fields, dates, destination_path, field, form, notice, private_output
 
 
@@ -5,29 +6,45 @@ def action_open(session, values, context):
     if not values:
         return form("Open Database", "files.open", [field("path", "Database", kind="open")], button="Open")
 
-    session.open(values["path"])
+    session.open(values["path"], remember=True)
     return session.dashboard({})
 
 
 def action_new(session, values, context):
-    business = context.get("business", False)
     if not values:
-        fields = [field("path", "Database", "Finance.db", kind="save")]
-        if business:
-            fields.append(field("name", "Business name"))
+        suggested = "" if DEFAULT_DATABASE.exists() or DEFAULT_DATABASE.is_symlink() else str(DEFAULT_DATABASE)
+        fields = [
+            field("path", "Database location", suggested, kind="save"),
+            field("business", "Set up business bookkeeping", False, kind="toggle",
+                hint="Adds standard business categories. You can also set this up later under Manage → Business Setup."),
+            field("name", "Business name", visible_when="business"),
+        ]
+        return form("New Database", "files.new", fields, button="Create")
 
-        return form("New Business Database" if business else "New Database", "files.new", fields,
-            context={"business": business}, button="Create")
-
-    name = values.get("name", "").strip()
+    business = values.get("business", False)
+    name = values.get("name", "").strip() if business else ""
     if business and not name:
         raise ValueError("Enter a business name.")
 
     if not values["path"]:
         raise ValueError("Choose a database location.")
 
-    session.open(values["path"], create=True, business_name=name)
+    session.open(values["path"], create=True, business_name=name, remember=True)
     return session.dashboard({})
+
+
+def action_startup(session, values, context):
+    if not values:
+        preferred = session.startup_database()
+        fields = [
+            field("specific", "Always open a specific database", preferred is not None, kind="toggle"),
+            field("path", "Database", str(preferred or ""), kind="open", visible_when="specific"),
+        ]
+        return form("Startup Database", "files.startup", fields,
+            detail="ASterling opens the last database you used by default.")
+
+    session.set_startup_database(values.get("path", "") if values.get("specific") else None)
+    return notice("Startup Database", "Your preference will take effect the next time ASterling opens.")
 
 
 def action_copy(session, values, context):
@@ -38,9 +55,11 @@ def action_copy(session, values, context):
         return form(title, "files.copy", [field("path", "Destination", name, kind="save")], context={"switch": switch},
             button="Save")
 
-    target = session.database.backup_to(destination_path(values["path"], session.database.path))
+    target = destination_path(values["path"], session.database.path)
+    session.check_database_destination(target)
+    target = session.database.backup_to(target)
     if switch:
-        session.open(target)
+        session.open(target, remember=True)
         return session.dashboard({})
 
     return notice(title, f"Backup saved to {target}.")

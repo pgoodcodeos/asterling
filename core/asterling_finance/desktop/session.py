@@ -1,6 +1,8 @@
+import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
@@ -9,10 +11,13 @@ from ..error_reporting import report_exception
 from ..models import SYSTEM_CATEGORY_NAMES, cents_to_dollars
 from ..service import FinanceService
 from . import files, imports, ledger, manage, reports
-from .menu import menus
-from .views import LEDGER_HEADERS, STATUSES, ledger_row, table
+from .menu import DATABASE_OPTIONAL_ACTIONS, menus
+from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
 DOMAINS = {"files": files, "imports": imports, "ledger": ledger, "manage": manage, "reports": reports}
+LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
+STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
+MAX_DATABASE_PREFERENCE_BYTES = 64 * 1024
 
 
 class Session:
@@ -30,39 +35,162 @@ class Session:
         self.undo_path = None
         self.ledger_page_size = ledger_page_size
 
-    def open(self, path=DEFAULT_DATABASE, *, create=False, business_name=""):
+    def open(self, path=DEFAULT_DATABASE, *, create=False, business_name="", remember=False):
         path = Path(path).expanduser()
         if self.database and path.resolve() == self.database.path:
             if create:
                 raise FileExistsError("Choose a new database filename.")
 
+            if remember:
+                self._remember_database()
+
             return
 
-        if create:
-            if not path.is_absolute():
-                raise ValueError("Choose a full path for the new database.")
-
-            path.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            except FileExistsError as exc:
-                raise FileExistsError("Choose a new database filename.") from exc
-        elif not path.is_file() and path != DEFAULT_DATABASE:
+        if not create and not path.is_file():
             raise FileNotFoundError(f"Database not found: {path}")
 
-        new = Database(path)
-        service = FinanceService(new)
+        new = None
         try:
-            if business_name:
-                service.business.configure(business_name)
+            if create:
+                new, service = self._create_database(path, business_name)
+            else:
+                new = Database(path, initialize=False)
+                service = FinanceService(new)
 
             self.backup(new)
             self.close()
         except Exception:
-            new.close()
+            if new is not None:
+                new.close()
+
             raise
 
         self.database, self.service = new, service
+        if remember:
+            self._remember_database()
+
+    @staticmethod
+    def check_database_destination(path):
+        if path.resolve() in {LAST_DATABASE_PATH.resolve(), STARTUP_DATABASE_PATH.resolve()}:
+            raise ValueError("Choose a filename other than an ASterling preference file.")
+
+    def _create_database(self, path, business_name):
+        if not path.is_absolute():
+            raise ValueError("Choose a full path for the new database.")
+
+        self.check_database_destination(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise FileExistsError("Choose a new database filename.") from exc
+
+        new = None
+        with os.fdopen(descriptor, "wb") as reserved:
+            created = os.fstat(reserved.fileno())
+            try:
+                for suffix in ("-wal", "-shm", "-journal"):
+                    sidecar = path.with_name(path.name + suffix)
+                    if sidecar.exists() or sidecar.is_symlink():
+                        raise ValueError("Choose a filename without existing SQLite companion files.")
+
+                new = Database(path)
+                service = FinanceService(new)
+                if business_name:
+                    service.business.configure(business_name)
+            except Exception:
+                if new is not None:
+                    new.close()
+
+                try:
+                    if os.path.samestat(created, path.lstat()):
+                        path.unlink()
+                except OSError as exc:
+                    report_exception("Could not remove the incomplete new database", exc)
+
+                raise
+
+        return new, service
+
+    @staticmethod
+    def _read_database_path(settings):
+        if not S_ISREG(settings.lstat().st_mode):
+            raise ValueError("The database preference is not a regular file.")
+
+        with settings.open("rb") as stream:
+            data = stream.read(MAX_DATABASE_PREFERENCE_BYTES + 1)
+
+        if len(data) > MAX_DATABASE_PREFERENCE_BYTES:
+            raise ValueError("The database preference file is too large.")
+
+        record = json.loads(data)
+        if not isinstance(record, dict) or "path" not in record:
+            raise ValueError("Expected an ASterling database preference.")
+
+        value = record["path"]
+        if value is None:
+            return None
+
+        path = Path(value) if isinstance(value, str) else None
+        if path is None or not path.is_absolute():
+            raise ValueError("Expected an absolute database path.")
+
+        return path
+
+    def _save_database_path(self, settings, path):
+        # Preserve any unrelated file at the settings path.
+        try:
+            previous = self._read_database_path(settings)
+        except FileNotFoundError:
+            previous = None
+
+        if path == previous:
+            return
+
+        settings.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with private_output(settings) as temporary:
+            temporary.write_text(json.dumps({"path": str(path) if path is not None else None}), encoding="utf-8")
+
+    def _remember_database(self):
+        try:
+            self._save_database_path(LAST_DATABASE_PATH, self.database.path)
+        except (OSError, ValueError) as exc:
+            report_exception("Could not remember the open database", exc)
+
+    def startup_database(self):
+        try:
+            return self._read_database_path(STARTUP_DATABASE_PATH)
+        except (OSError, ValueError):
+            return None
+
+    def set_startup_database(self, value):
+        path = None
+        if value is not None:
+            path = Path(value).expanduser()
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError("Choose an existing database file.")
+
+            path = path.resolve()
+            Database.validate_existing(path)
+
+        self._save_database_path(STARTUP_DATABASE_PATH, path)
+
+    def _startup(self, path, context):
+        if path is None:
+            path = self.startup_database()
+
+        remember = path is not None
+        if path is None:
+            try:
+                path = self._read_database_path(LAST_DATABASE_PATH) or DEFAULT_DATABASE
+            except (OSError, ValueError):
+                path = DEFAULT_DATABASE
+
+            if not path.is_file():
+                return {"kind": "welcome"}
+
+        self.open(path, remember=remember)
+        return self.dashboard(context)
 
     @staticmethod
     def backup(database):
@@ -229,6 +357,9 @@ class Session:
         action = request["action"]
         values = request.get("values", {})
         context = request.get("context", {})
+        if action == "startup":
+            return self._startup(values.get("path"), context)
+
         if action == "open":
             self.open(values.get("path") or DEFAULT_DATABASE, create=values.get("create", False))
             return self.dashboard(context)
@@ -236,7 +367,7 @@ class Session:
         if action == "commands":
             return {"kind": "commands", "menus": menus()}
 
-        if not self.database and action not in {"files.open", "files.new", "manage.about", "manage.manual"}:
+        if not self.database and action not in DATABASE_OPTIONAL_ACTIONS:
             raise ValueError("Open or create a database first.")
 
         if action in {"dashboard", "ledger"}:

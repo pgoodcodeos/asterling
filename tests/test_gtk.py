@@ -71,6 +71,14 @@ class GtkTests(unittest.TestCase):
         )
         self.app.window.update(response, {})
 
+    def test_explicit_startup_database_takes_precedence_over_queued_statement(self):
+        directory = Path(self.temporary.name)
+        statement, database = directory / "statement.csv", directory / "selected.db"
+        self.app.pending = [statement, database]
+        self.app._receive({"kind": "commands", "menus": {}}, "commands", {})
+        self.app.request.assert_called_once_with("startup", values={"path": str(database)})
+        self.assertEqual(self.app.pending, [statement])
+
     def test_calendar_tracks_typed_dates_and_ignores_incomplete_input(self):
         entry = Gtk.Entry(text="2020-01-10")
         row = date_entry(entry)

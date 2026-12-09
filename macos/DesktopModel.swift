@@ -22,12 +22,14 @@ struct DesktopCommand: Identifiable {
     let title: String
     let action: String
     let context: Object
+    let requiresDatabase: Bool
     var id: String { title }
 
     init(_ object: Object) {
         title = object["title"] as? String ?? ""
         action = object["action"] as? String ?? ""
         context = object["context"] as? Object ?? [:]
+        requiresDatabase = object["requires_database"] as? Bool ?? true
     }
 }
 
@@ -99,7 +101,7 @@ struct Workflow: Identifiable {
     private var ledgerNeedsRefresh = false
     private var ledgerPageContext: Object = [:]
     private var pendingOpen: [URL] = []
-    private var startupURL: URL?
+    private var startupURLs: [URL] = []
     private var smoke = false
     private var inlineEditVersion: Int?
 
@@ -111,7 +113,9 @@ struct Workflow: Identifiable {
         return transactionSave
     }
 
-    var canInvokeMenuCommand: Bool { !busy && workflow == nil && inlineTransaction == nil }
+    func canInvoke(_ command: DesktopCommand) -> Bool {
+        !busy && workflow == nil && inlineTransaction == nil && (!command.requiresDatabase || !path.isEmpty)
+    }
 
     var canStartTransaction: Bool {
         !busy && inlineTransaction == nil && workflow == nil && !ledger.isEmpty && account != nil
@@ -147,32 +151,38 @@ struct Workflow: Identifiable {
             return
         }
 
-        let argument = smoke ? arguments.dropFirst().first : arguments.first { !$0.hasPrefix("-") }
-
-        startupURL = argument.map { URL(fileURLWithPath: $0) }
+        let paths = smoke ? Array(arguments.dropFirst().prefix(1)) : arguments.filter { !$0.hasPrefix("-") }
+        startupURLs = paths.map { URL(fileURLWithPath: $0) }
 
         request("commands")
     }
 
     private func openInitialDatabase() {
-        let first = pendingOpen.isEmpty ? startupURL : pendingOpen.removeFirst()
         if smoke {
-            guard let first else {
+            guard let startupURL = startupURLs.first else {
                 fail("The smoke test requires a new database path.")
                 return
             }
 
-            request("open", values: ["path": first.path, "create": true])
-        } else if let first, isTransactionFile(first) {
-            pendingOpen.insert(first, at: 0)
-            request("open")
+            request("open", values: ["path": startupURL.path, "create": true])
+            return
+        }
+
+        for url in startupURLs where !pendingOpen.contains(url) {
+            pendingOpen.append(url)
+        }
+
+        if let databaseURL = takePendingFile(databaseOnly: true) {
+            request("startup", values: ["path": databaseURL.path])
         } else {
-            request("open", values: first.map { ["path": $0.path] } ?? [:])
+            request("startup")
         }
     }
 
     func open(_ url: URL) {
-        if client == nil || busy || workflow != nil || inlineTransaction != nil {
+        if client == nil || busy || workflow != nil || error != nil || inlineTransaction != nil
+            || (path.isEmpty && isTransactionFile(url))
+        {
             pendingOpen.append(url)
         } else if isTransactionFile(url) {
             request("imports.file", values: ["path": url.path])
@@ -400,6 +410,7 @@ struct Workflow: Identifiable {
         case "commands":
             menus = DesktopMenus(response["menus"] as? [String: [Object]] ?? [:])
             openInitialDatabase()
+        case "welcome": resumeAfterEdit()
         case "error": fail(next.detail)
         case "inline_edit":
             guard let id = response["id"] as? Int else { return }
@@ -568,16 +579,32 @@ struct Workflow: Identifiable {
     }
 
     func workflowDidDismiss() {
-        if workflow == nil, transactionSave?.waitsForSheet == true { transactionSave?.waitsForSheet = false }
+        if workflow == nil {
+            error = nil
+            if transactionSave?.waitsForSheet == true { transactionSave?.waitsForSheet = false }
+        }
 
         resumeAfterEdit()
         reloadLedgerIfNeeded()
     }
 
-    private func resumeAfterEdit() {
-        guard !busy, workflow == nil, inlineTransaction == nil else { return }
+    func dismissError() {
+        guard error != nil else { return }
 
-        if !pendingOpen.isEmpty { open(pendingOpen.removeFirst()) }
+        error = nil
+        resumeAfterEdit()
+    }
+
+    private func resumeAfterEdit() {
+        guard !busy, workflow == nil, error == nil, inlineTransaction == nil else { return }
+
+        if let url = takePendingFile(databaseOnly: path.isEmpty) { open(url) }
+    }
+
+    private func takePendingFile(databaseOnly: Bool) -> URL? {
+        guard let index = pendingOpen.firstIndex(where: { !databaseOnly || !isTransactionFile($0) }) else { return nil }
+
+        return pendingOpen.remove(at: index)
     }
 
     func close() { client?.close() }

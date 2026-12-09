@@ -18,6 +18,43 @@ struct LedgerView: View {
     }
 
     var body: some View {
+        Group {
+            if model.path.isEmpty {
+                welcome
+            } else {
+                ledgerView
+            }
+        }.frame(minWidth: 960, minHeight: 575).sheet(item: $model.workflow, onDismiss: model.workflowDidDismiss) {
+            workflow in WorkflowView(model: model, workflow: workflow).id(workflow.id)
+        }.alert(
+            "ASterling Finance",
+            isPresented: Binding(
+                get: { model.error != nil && model.workflow == nil }, set: { if !$0 { model.dismissError() } })
+        ) {
+            Button("OK", action: model.dismissError)
+        } message: {
+            Text(model.error ?? "")
+        }.task { model.start() }.task(id: model.saveConfirmation?.id) { [confirmation = model.saveConfirmation] in
+            guard let confirmation, !Task.isCancelled else { return }
+
+            AccessibilityNotification.Announcement(Self.saveMessage).post()
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { model.clearSaveConfirmation(confirmation.id) }
+        }
+    }
+
+    private var welcome: some View {
+        ContentUnavailableView {
+            Label("Welcome to ASterling Finance", systemImage: "wallet.bifold")
+        } actions: {
+            HStack(spacing: 10) {
+                Button("New Database…") { model.request("files.new") }.buttonStyle(.borderedProminent)
+                Button("Open Existing Database…") { model.request("files.open") }
+            }.disabled(actionsDisabled)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var ledgerView: some View {
         NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
@@ -69,28 +106,12 @@ struct LedgerView: View {
         } detail: {
             detail
         }.navigationTitle(model.business.isEmpty ? "ASterling Finance" : model.business).navigationSubtitle(
-            model.path.isEmpty ? "" : URL(fileURLWithPath: model.path).lastPathComponent
-        ).frame(minWidth: 960, minHeight: 575).toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
+            URL(fileURLWithPath: model.path).lastPathComponent
+        ).toolbarBackgroundVisibility(.hidden, for: .windowToolbar).toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button("Import", systemImage: "square.and.arrow.down") { model.request("imports.file") }
                     .disabled(actionsDisabled).help("Import transactions from a statement file")
             }
-        }.sheet(item: $model.workflow, onDismiss: model.workflowDidDismiss) { workflow in
-            WorkflowView(model: model, workflow: workflow).id(workflow.id)
-        }.alert(
-            "ASterling Finance",
-            isPresented: Binding(
-                get: { model.error != nil && model.workflow == nil }, set: { if !$0 { model.error = nil } })
-        ) {
-            Button("OK") { model.error = nil }
-        } message: {
-            Text(model.error ?? "")
-        }.task { model.start() }.task(id: model.saveConfirmation?.id) { [confirmation = model.saveConfirmation] in
-            guard let confirmation, !Task.isCancelled else { return }
-
-            AccessibilityNotification.Announcement(Self.saveMessage).post()
-            try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { model.clearSaveConfirmation(confirmation.id) }
         }
     }
 
@@ -105,8 +126,6 @@ struct LedgerView: View {
                 } else {
                     accountLedger(account)
                 }
-            } else if model.busy && model.path.isEmpty {
-                ProgressView("Opening database…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label("No Accounts", systemImage: "wallet.bifold")

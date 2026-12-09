@@ -49,11 +49,6 @@ class FinanceApplication(Gtk.Application):
         self.window = LedgerWindow(self)
         self.workflow = WorkflowWindow(self)
         self.window.present()
-        path = self.smoke_path
-        if self.pending and self.pending[0].suffix.casefold() not in TRANSACTION_FILE_SUFFIXES:
-            path = self.pending.pop(0)
-
-        self.startup_path = path
         self.request("commands")
 
     def do_open(self, files, *_arguments):
@@ -65,16 +60,23 @@ class FinanceApplication(Gtk.Application):
             self.open_pending()
 
     def open_pending(self):
-        if not self.pending or self.busy or self.window.inline or self.workflow.get_visible():
+        if self.busy or self.window.inline or self.workflow.get_visible():
             return False
 
-        path = self.pending.pop(0)
-        if path.suffix.casefold() in TRANSACTION_FILE_SUFFIXES:
-            self.request("imports.file", values={"path": str(path)})
-        else:
-            self.request("files.open", values={"path": str(path)})
+        path = self._take_pending_file(database_only=not self.window.active_path)
+        if path is None:
+            return False
 
+        action = "imports.file" if path.suffix.casefold() in TRANSACTION_FILE_SUFFIXES else "files.open"
+        self.request(action, values={"path": str(path)})
         return True
+
+    def _take_pending_file(self, *, database_only):
+        for index, path in enumerate(self.pending):
+            if not database_only or path.suffix.casefold() not in TRANSACTION_FILE_SUFFIXES:
+                return self.pending.pop(index)
+
+        return None
 
     def do_shutdown(self):
         self.executor.submit(self.session.shutdown).result()
@@ -211,8 +213,13 @@ class FinanceApplication(Gtk.Application):
         kind = response["kind"]
         if kind == "commands":
             self.window.build_menus(response["menus"])
-            path = self.startup_path
-            self.request("open", values={"path": str(path), "create": bool(self.smoke_path)} if path else {})
+            if self.smoke_path:
+                self.request("open", values={"path": str(self.smoke_path), "create": True})
+            else:
+                path = self._take_pending_file(database_only=True)
+                self.request("startup", values={"path": str(path)} if path else {})
+        elif kind == "welcome":
+            self.open_pending()
         elif kind == "dashboard":
             if action == "ledger" and (requested["account"], requested["query"], requested["status"]) != (self.account,
                 self.query, self.status):
