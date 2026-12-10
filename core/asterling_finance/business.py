@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from sqlite3 import Connection, Cursor, Row
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .ledger_queries import validate_date_range
 from .models import SYSTEM_CATEGORY_NAMES, ReportResult, cents_to_dollars
@@ -27,6 +27,7 @@ BUSINESS_CATEGORY_DEFAULTS = {"App Sales": "income", "Service Revenue": "income"
 OPERATING_SECTIONS = {"income": "Gross Receipts", "sales_return": "Returns and Allowances",
     "expense": "Operating Expenses"}
 OWNER_EXPENSE_ROLES = frozenset({"expense", "tax_review"})
+CASH_ACCOUNT_TYPES = ("Checking", "Savings", "Cash")
 
 
 def validate_owner_allocation(amount: int, role: str | None) -> None:
@@ -202,10 +203,17 @@ class BusinessLedger:
         raise ValueError("Assign the Owner Contributions category the Owner Equity role.")
 
     def _period_lines(self, start: date, end: date, *, review_only: bool = False,
-        posted_role: str | None = None) -> Cursor:
+        posted_only: bool = False, posted_role: str | None = None, funds: Literal["cash", "marketplace"] | None = None,
+        account_id: int | None = None,
+        include_detail: bool = True) -> Cursor:
         validate_date_range(start, end)
+        joins = ""
+        detail_fields = ""
+        split_transfer = """EXISTS (
+            SELECT 1 FROM split_transfer_links link
+            WHERE link.counterpart_id = t.id OR (link.transaction_id = t.id AND link.position = s.position)
+        )"""
         if review_only:
-            detail_fields = ""
             period = """
                 t.transaction_date <= ? AND (
                     t.transaction_date >= ? OR t.transaction_state = 'pending'
@@ -215,34 +223,63 @@ class BusinessLedger:
             """
             dates = (end.isoformat(), start.isoformat())
         else:
-            detail_fields = """, t.memo,
-                (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"""
+            if include_detail:
+                detail_fields = """, t.memo,
+                    (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"""
+
             period = "t.transaction_date BETWEEN ? AND ?"
             dates = (start.isoformat(), end.isoformat())
 
-        if posted_role is None:
-            period += " AND t.transaction_state != 'voided'"
-        else:
-            period += " AND t.transaction_state = 'posted' AND c.business_role = ?"
+        period += (" AND t.transaction_state = 'posted'" if posted_only or posted_role or funds
+            else " AND t.transaction_state != 'voided'")
+        if posted_role is not None:
+            period += " AND c.business_role = ?"
             dates += (posted_role,)
+
+        if account_id is not None:
+            period += " AND a.id = ?"
+            dates += (account_id,)
+
+        if funds is not None:
+            if funds == "cash":
+                placeholders = ", ".join("?" for _ in CASH_ACCOUNT_TYPES)
+                period += f" AND a.account_type IN ({placeholders}) AND a.business_role IS NULL"
+                dates += CASH_ACCOUNT_TYPES
+            else:
+                period += " AND a.business_role = 'marketplace'"
+
+            detail_fields += """, other.transaction_date AS counterpart_date,
+                other.transaction_state AS counterpart_state, destination.account_type AS counterpart_type,
+                destination.business_role AS counterpart_role"""
+            split_transfer = "source_link.counterpart_id IS NOT NULL OR counterpart_link.transaction_id IS NOT NULL"
+            joins = """
+               LEFT JOIN split_transfer_links source_link
+                 ON source_link.transaction_id = t.id AND source_link.position = s.position
+               LEFT JOIN split_transfer_links counterpart_link ON counterpart_link.counterpart_id = t.id
+               LEFT JOIN transactions other ON other.id = COALESCE(
+                   source_link.counterpart_id, counterpart_link.transaction_id,
+                   CASE WHEN t.transfer_group IS NOT NULL THEN (
+                       SELECT CASE WHEN COUNT(*) = 1 AND MIN(peer.account_id) != t.account_id
+                                       AND MIN(peer.amount) = -t.amount THEN MIN(peer.id) END
+                       FROM transactions peer
+                       WHERE peer.transfer_group = t.transfer_group AND peer.id != t.id
+                   ) END)
+               LEFT JOIN accounts destination ON destination.id = other.account_id"""
 
         # Visit each account's date range through the ledger's account/date index.
         return self.connection.execute(
-            f"""SELECT t.id, t.transaction_date, a.name AS account, p.name AS payee,
+            f"""SELECT t.id, t.account_id, t.transaction_date, a.name AS account, p.name AS payee,
                       a.business_role AS account_role, t.amount AS entry_amount,
                       COALESCE(s.amount, t.amount) AS amount, c.name AS category,
                       c.business_role, c.is_system,
-                      CASE WHEN EXISTS (
-                          SELECT 1 FROM split_transfer_links link
-                          WHERE link.counterpart_id = t.id
-                             OR (link.transaction_id = t.id AND link.position = s.position)
-                      ) THEN 'split' ELSE t.transfer_group END AS transfer_group,
-                      t.transaction_state
+                      CASE WHEN {split_transfer} THEN 'split' ELSE t.transfer_group END AS transfer_group,
+                      t.transaction_state, t.is_tax_related
                       {detail_fields}
                FROM accounts a CROSS JOIN transactions t
                JOIN payees p ON p.id = t.payee_id
                LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
+               {joins}
                WHERE t.account_id = a.id AND {period}
                ORDER BY t.transaction_date, t.id, s.position""",
             dates,
@@ -292,7 +329,7 @@ class BusinessLedger:
                 tax_review[line["category"]] += line["amount"]
 
             is_transfer = line["transfer_group"] is not None
-            if not reason and not is_transfer and role in OPERATING_SECTIONS:
+            if self._operating_line(line, reason):
                 totals[role][line["category"]] += line["amount"]
                 operating_ids.add(line["id"])
 
@@ -322,6 +359,10 @@ class BusinessLedger:
             ("Transaction ID", "Date", "Account", "Payee", "Category", "Amount", "Treatment", "Receipts", "Memo"),
             tuple(details), len({row[0] for row in details}), revenue, -expenses, net)
         return ProfitAndLoss(report, detail, len(review_ids))
+
+    @staticmethod
+    def _operating_line(line: Row, reason: str | None) -> bool:
+        return reason is None and line["transfer_group"] is None and line["business_role"] in OPERATING_SECTIONS
 
     def owner_equity(self, start: date, end: date) -> tuple[ReportResult, ReportResult]:
         totals = {"Direct Contributions": 0, "Owner-Funded Expenses": 0, "Owner Draws": 0}

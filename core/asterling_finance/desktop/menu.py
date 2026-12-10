@@ -1,3 +1,6 @@
+from ..business_reports import REPORT_TITLES
+
+
 DATABASE_OPTIONAL_ACTIONS = {"files.new", "files.open", "files.startup", "manage.about", "manage.manual"}
 
 
@@ -44,6 +47,8 @@ def menus():
             command("Business Profit & Loss…", "reports.run", mode="profit"),
             command("Month-End Review…", "reports.run", mode="month_end"),
             command("Owner Equity…", "reports.run", mode="owner_equity", requires_business=True),
+            *(command(f"{title}…", "reports.run", mode=mode, requires_business=True)
+                for mode, title in REPORT_TITLES.items()),
             command("Current Account Balance History", "reports.run", mode="balance"),
             command("Net Worth History", "reports.run", mode="balance", all=True),
             *(

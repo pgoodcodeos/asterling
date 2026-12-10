@@ -51,6 +51,14 @@ Choose Reports → Owner Equity for direct contributions, owner-funded expenses,
 
 Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
 
+Business databases also offer these reports:
+
+- Monthly Profit & Loss charts revenue, expenses, and profit. Compare with the preceding block of calendar months or the same months last year.
+- Financial Position shows posted balances, tracked assets and liabilities, and net tracked assets as of a date.
+- Business Cash Flow reconciles posted checking, savings, and cash balances. It shows marketplace settlements, card and reimbursement payments, equipment purchases, debt, and owner financing separately. Transfers between cash accounts cancel when both sides are posted in the period.
+- Marketplace Settlement reconciles opening and remaining balances using sales, refunds, fees and expenses, linked payouts, and other activity. Select a marketplace or plot the combined clearing activity.
+- Year-End Tax Review shows category totals and transaction detail with receipt counts and review reasons. Flagged transfers appear separately from category amounts. Export either view for your bookkeeper.
+
 ## Back up and restore
 
 Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to switch between books, or Save As to copy the open database and switch to the copy.

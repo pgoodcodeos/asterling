@@ -117,6 +117,21 @@ class GtkTests(unittest.TestCase):
         self.app.dismiss.assert_called_once_with()
         self.assertFalse(self.app.workflow._key_pressed(None, Gdk.KEY_a))
 
+    def test_report_reveals_one_transaction_from_multiple_allocations(self):
+        self.app.workflow.show_workflow({
+            "kind": "table", "title": "Tax Review Detail",
+            "table": {"headers": ["Category"], "rows": [["Expense"], ["Supplies"]], "ids": [1, 1],
+                "action": "ledger.reveal"},
+        })
+        widgets = list(descendants(self.app.workflow))
+        table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
+        show_result = next(widget for widget in widgets
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Show in Ledger")
+        table.get_model().select_all()
+        self.assertTrue(show_result.get_sensitive())
+        show_result.emit("clicked")
+        self.app.request.assert_called_once_with("ledger.reveal", context={"transaction": 1})
+
     def test_reconciliation_submit_requires_balanced_selection(self):
         self.app.workflow.show_workflow(
             {

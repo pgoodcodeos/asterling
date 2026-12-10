@@ -20,7 +20,11 @@ enum DesktopMenuLayout: String, CaseIterable {
                 ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["ledger.attachment"]
             ]
         case .reports:
-            return [["profit", "month_end", "owner_equity"], ["balance"], ["cash", "trend"], ["breakdown"], ["custom"]]
+            return [
+                ["profit", "month_end", "owner_equity"],
+                ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review"],
+                ["balance"], ["cash", "trend"], ["breakdown"], ["custom"]
+            ]
         case .manage:
             return [
                 ["manage.business", "manage.roles", "manage.marketplace"],

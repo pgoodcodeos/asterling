@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 from datetime import date
 
+from asterling_finance import business_reports
 from asterling_finance.database import Database
 from asterling_finance.models import TransactionSplit
 from asterling_finance.service import FinanceService
@@ -265,6 +266,154 @@ def test_month_end_detects_edited_reconciliation_and_rejects_pending_entries(fin
     following_day = date(2026, 12, 1)
     assert ("Reconciliation mismatch", "Checking", day.isoformat(), "Reconciled entries differ from the statement",
         "-$1.00", "") in finance.business.month_end_review(following_day, following_day).rows
+
+
+def test_monthly_profit_reuses_business_roles_and_aligns_comparison_months(finance):
+    ledger = finance.business
+    ledger.configure("Studio")
+    account = finance.add_account("Checking", "Checking")
+    start, end = date(2024, 2, 1), date(2024, 3, 31)
+    finance.add_transaction(account, date(2024, 2, 29), "Customer", 10_000, "App Sales")
+    finance.add_transaction(account, end, "Customer Refund", -1_400, "Sales Returns")
+    finance.add_transaction(account, end, "Hosting", -1_600, "Hosting and Domains")
+    finance.add_transaction(account, end, "Owner", 5_000, "Owner Contributions")
+    pending = finance.add_transaction(account, end, "Pending Customer", 9_000, "App Sales")
+    finance.update_transaction_flags((pending,), state="pending")
+    finance.add_transaction(account, date(2023, 2, 28), "Customer", 7_000, "App Sales")
+    finance.add_transaction(account, date(2024, 1, 31), "January Customer", 2_000, "App Sales")
+
+    result, datasets, comparison = business_reports.profit_trend(ledger, start, end, "year")
+    assert result.net == ledger.profit_and_loss(start, end).summary.net == 7_000
+    assert result.rows == (
+        ("2024-02", "$100.00", "$0.00", "$100.00", "2023-02", "$70.00", "$0.00", "$70.00"),
+        ("2024-03", "-$14.00", "$16.00", "-$30.00", "2023-03", "$0.00", "$0.00", "$0.00"),
+    )
+    assert datasets["Comparison Profit"] == [("2024-02", 7_000), ("2024-03", 0)]
+    assert comparison == (date(2023, 2, 1), date(2023, 3, 31))
+    previous, _, _ = business_reports.profit_trend(ledger, start, end, "previous")
+    assert previous.rows[-1][4:] == ("2024-01", "$20.00", "$0.00", "$20.00")
+
+    finance.add_transaction(account, date(2024, 1, 29), "Earlier January Sale", 5_000, "App Sales")
+    leap_day = date(2024, 2, 29)
+    previous, _, period = business_reports.profit_trend(ledger, leap_day, leap_day, "previous")
+    assert period == (date(2024, 1, 31), date(2024, 1, 31))
+    assert previous.rows[0][4:] == ("2024-01", "$20.00", "$0.00", "$20.00")
+
+
+def test_cash_flow_position_and_marketplace_reconcile_posted_ledger_balances(finance):
+    ledger = finance.business
+    ledger.configure("Studio")
+    checking = finance.add_account("Checking", "Checking", 10_000)
+    savings = finance.add_account("Savings", "Savings", 2_000)
+    card = finance.add_account("Business Card", "Credit Card")
+    loan = finance.add_account("Loan", "Loan", 10_000)
+    market = ledger.add_marketplace_account("App Store")
+    start, end = date(2026, 1, 1), date(2026, 1, 31)
+
+    finance.add_transaction(market, date(2025, 12, 31), "Earlier Sale", 1_000, "App Sales")
+    finance.add_transaction(checking, start, "Customer", 40_000, "App Sales")
+    finance.add_transaction(checking, start, "Equipment", -5_000, "Equipment Purchases")
+    finance.add_transaction(checking, start, "Owner", 10_000, "Owner Contributions")
+    finance.create_transfer(checking, savings, start, 1_000)
+    sale = finance.add_transaction(market, start, "Marketplace Batch", 7_500, "App Sales")
+    finance.set_transaction_splits(sale, (TransactionSplit("App Sales", 10_000),
+        TransactionSplit("Sales Returns", -2_000), TransactionSplit("Processing Fees", -500)))
+    finance.create_transfer(market, checking, end, 4_000)
+    finance.add_transaction(card, end, "Vendor", -7_000, "Hosting and Domains")
+    finance.create_transfer(checking, card, end, 2_000)
+    expense_category = next(key for key, name, _ in ledger.category_roles() if name == "Professional Fees")
+    ledger.record_owner_paid_expense(end, "Vendor", 1_500, expense_category, reimburse=True)
+    owner = next(account.id for account in finance.list_accounts() if account.name == "Owner Reimbursements")
+    finance.create_transfer(checking, owner, end, 500)
+    payment = finance.add_transaction(checking, end, "Lender", -3_500, "Professional Fees")
+    finance.set_transaction_splits(payment, (TransactionSplit("Transfer", -3_000, loan),
+        TransactionSplit("Professional Fees", -500)))
+    pending = finance.add_transaction(checking, end, "Pending", 8_000, "App Sales")
+    finance.update_transaction_flags((pending,), state="pending")
+    finance.set_account_archived(savings, True)
+
+    cash = business_reports.business_cash_flow(ledger, start, end)
+    assert dict(cash.series) == {
+        "Opening Cash": 12_000, "Operating Cash Activity": 39_500, "Marketplace Settlements": 4_000,
+        "Card & Owner Reimbursement Payments": -2_500, "Equipment Purchases": -5_000, "Debt Financing": -3_000,
+        "Owner Financing": 10_000, "Cash Transfers in Transit": 0, "Other Cash Activity": 0, "Closing Cash": 55_000,
+    }
+    settlement = business_reports.marketplace_settlement(ledger, start, end, market)
+    assert settlement.rows == (("App Store", "$10.00", "$100.00", "-$20.00", "-$5.00", "-$40.00", "$0.00",
+        "$45.00", "$0.00"),)
+    position = business_reports.financial_position(ledger, end)
+    assert position.net == 46_500
+    assert ("Liabilities", "Due to Owner", "Owner Reimbursements", "-$10.00") in position.rows
+    assert ("Assets", "Cash & Bank Accounts", "Savings", "$30.00") in position.rows
+
+    other_market = ledger.add_marketplace_account("Other Store")
+    finance.add_transaction(other_market, end, "Other Sale", 2_000, "App Sales")
+    assert business_reports.marketplace_settlement(ledger, start, end, market) == settlement
+    combined = business_reports.marketplace_settlement(ledger, start, end, None)
+    assert [row[0] for row in combined.rows] == ["App Store", "Other Store"]
+    assert dict(combined.series)["Remaining Balance"] == 6_500
+
+
+def test_tax_review_shows_category_totals_flags_and_receipt_status(finance, tmp_path):
+    ledger = finance.business
+    ledger.configure("Studio")
+    account = finance.add_account("Checking", "Checking")
+    day = date(2026, 12, 1)
+    vendor = finance.add_transaction(account, day, "Hosting", -2_500, "Hosting and Domains")
+    equipment = finance.add_transaction(account, day, "Equipment Vendor", -10_000, "Equipment Purchases")
+    finance.add_transaction(account, day, "Owner", 4_000, "Owner Contributions")
+    finance.update_transaction_flags((vendor,), tax_related=True)
+    receipt = tmp_path / "receipt.txt"
+    receipt.write_text("Equipment receipt", encoding="utf-8")
+    finance.add_attachment(equipment, receipt)
+    savings = finance.add_account("Savings", "Savings")
+    transfer = finance.create_transfer(account, savings, day, 300)
+    finance.update_transaction_flags((finance.transfer_entry_id(transfer, account),), tax_related=True)
+
+    summary, detail = business_reports.tax_review(ledger, day, day)
+    assert summary.rows == (
+        ("Equipment Purchases", "Tax Review", "-$100.00", "1", "0"),
+        ("Hosting and Domains", "Operating Expense", "-$25.00", "1", "1"),
+        ("Flagged Transfers", "Transfer", "", "1", "0"),
+    )
+    assert [row[6:8] for row in detail.rows] == [
+        ("0", "Tax-related flag, No receipt"), ("1", "Tax review"), ("0", "Tax-related flag"),
+    ]
+
+
+def test_cash_flow_keeps_ambiguous_transfer_legs_in_other_cash_activity(finance):
+    ledger = finance.business
+    ledger.configure("Studio")
+    checking = finance.add_account("Checking", "Checking")
+    savings = finance.add_account("Savings", "Savings")
+    day = date(2026, 2, 1)
+    group = finance.create_transfer(checking, savings, day, 100)
+    third_leg = finance.add_transaction(checking, day, "Legacy entry", 500, "App Sales")
+    with finance.db.connection:
+        finance.db.connection.execute("UPDATE transactions SET transfer_group = ? WHERE id = ?", (group, third_leg))
+
+    result = business_reports.business_cash_flow(ledger, day, day)
+    totals = dict(result.series)
+    assert totals["Operating Cash Activity"] == 0
+    assert totals["Other Cash Activity"] == totals["Closing Cash"] == 500
+    assert "Unexplained Balance Difference" not in totals
+
+
+def test_cash_flow_shows_linked_cash_transfer_straddling_period(finance):
+    ledger = finance.business
+    ledger.configure("Studio")
+    checking = finance.add_account("Checking", "Checking")
+    savings = finance.add_account("Savings", "Savings")
+    outgoing, incoming = date(2026, 1, 31), date(2026, 2, 1)
+    group = finance.create_transfer(checking, savings, outgoing, 100)
+    with finance.db.connection:
+        finance.db.connection.execute(
+            "UPDATE transactions SET transaction_date = ? WHERE transfer_group = ? AND account_id = ?",
+            (incoming.isoformat(), group, savings))
+
+    for start, end, expected in ((outgoing, outgoing, -100), (incoming, incoming, 100), (outgoing, incoming, 0)):
+        result = business_reports.business_cash_flow(ledger, start, end)
+        assert dict(result.series)["Cash Transfers in Transit"] == expected
 
 
 load_tests = make_load_tests(globals())

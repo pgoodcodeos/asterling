@@ -51,8 +51,8 @@ class WorkflowWindow(Gtk.Window):
                 show_result.set_sensitive(False)
 
             def select_result(ids):
-                selected_result[:] = ids
-                show_result.set_sensitive(len(ids) == 1)
+                selected_result[:] = dict.fromkeys(ids)
+                show_result.set_sensitive(len(selected_result) == 1)
 
             rows = NativeTable(
                 table,

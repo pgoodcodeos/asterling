@@ -726,6 +726,58 @@ def test_owner_equity_chart_renders_literal_title_and_cent_ticks(desktop, tmp_pa
     assert dispatch(desktop, chart["buttons"][0]["action"]) == summary
 
 
+def test_additional_business_reports_use_standard_detail_export_and_chart_workflows(desktop, tmp_path, monkeypatch):
+    service = desktop.service
+    service.business.configure("Studio")
+    checking = add_account(desktop, "Checking")
+    marketplace = service.business.add_marketplace_account("Store")
+    when = date(2026, 1, 2)
+    income = service.add_transaction(marketplace, when, "Customer", 10_000, "App Sales")
+    service.create_transfer(marketplace, checking, when, 5_000)
+    reports = {}
+    for mode, expected in (
+        ("profit_trend", "Monthly Profit & Loss"), ("financial_position", "Financial Position"),
+        ("business_cash", "Business Cash Flow"), ("marketplace_settlement", "Marketplace Settlement"),
+        ("tax_review", "Year-End Tax Review"),
+    ):
+        setup = open_form(desktop, "reports.run", mode=mode)
+        result = submit(desktop, setup, start="2026-01-01", end="2026-01-31")
+        assert result["title"] == f"Studio · {expected}"
+        assert result["kind"] == "table" and result["table"]["rows"]
+        reports[mode] = setup
+
+    tax_detail = dispatch(desktop, "reports.business_detail")
+    assert tax_detail["table"]["ids"] == [income]
+    assert tax_detail["table"]["action"] == "ledger.reveal"
+    output = tmp_path / "tax-detail.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    tax_rows = output.read_text("utf-8").splitlines()
+    assert tax_rows[0].endswith(",From,Through")
+    assert tax_rows[1].endswith(",2026-01-01,2026-01-31")
+
+    submit(desktop, reports["marketplace_settlement"], start="2026-01-01", end="2026-01-31",
+        marketplace=str(marketplace))
+    output = tmp_path / "settlement.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    assert output.read_text("utf-8").splitlines()[1] == (
+        "Store,0.00,100.00,0.00,0.00,-50.00,0.00,50.00,0.00,2026-01-01,2026-01-31")
+
+    submit(desktop, reports["financial_position"], end="2026-01-31")
+    output = tmp_path / "position.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    position_rows = output.read_text("utf-8").splitlines()
+    assert position_rows[0].endswith(",As of") and position_rows[-1].endswith(",2026-01-31")
+
+    if find_spec("matplotlib") is not None:
+        monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+        for mode in ("profit_trend", "financial_position", "business_cash", "marketplace_settlement"):
+            summary = submit(desktop, reports[mode], start="2026-01-01", end="2026-01-31")
+            chart = dispatch(desktop, "reports.chart")
+            assert chart["kind"] == "image" and chart["detail"] == summary["detail"]
+            assert Path(chart["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            assert dispatch(desktop, "reports.return") == summary
+
+
 def test_older_schema_rejected_on_open_and_restore(desktop, tmp_path):
     path = tmp_path / "old.db"
     database = Database(path)
