@@ -17,6 +17,7 @@ permissions:
 env:
     RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     G_DEBUG: fatal-criticals
+    GTK_A11Y: none
 
 concurrency:
     group: linux-release-${{ inputs.release_tag || github.ref }}
@@ -73,7 +74,7 @@ jobs:
             - name: Run tests
               run: |
                   PYTHONPATH=core:linux /usr/bin/python3 -m unittest discover -s tests -t .
-                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=core:linux /usr/bin/python3 -m unittest tests.test_gtk
+                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=core:linux /usr/bin/python3 -m unittest -v tests.test_gtk
             - name: Compare three years of ledger activity with hledger
               id: hledger
               run: PYTHONPATH=core /usr/bin/python3 -m scripts.check_hledger "$RUNNER_TEMP/hledger-check"
@@ -140,7 +141,7 @@ jobs:
                   test -d /usr/share/asterling-finance/asterling_gtk/__pycache__
             - name: Test installed GTK interactions
               run: |
-                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest tests.test_gtk
+                  xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest -v tests.test_gtk
             - name: Verify installed launcher and extracted package workflows
               run: |
                   cd "$RUNNER_TEMP"
@@ -179,7 +180,7 @@ jobs:
                   apt-get install -y ./asterling-finance_*_all.deb python3-venv desktop-file-utils xvfb xauth dbus-x11 fonts-dejavu-core
                   /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk; assert (Gtk.get_major_version(), Gtk.get_minor_version()) == (4, 8)'
             - name: Test installed GTK interactions
-              run: xvfb-run -a env GDK_BACKEND=x11 GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest tests.test_gtk
+              run: xvfb-run -a env GDK_BACKEND=x11 GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest -v tests.test_gtk
             - name: Verify installed launcher and packaged workflows
               run: |
                   cd "$RUNNER_TEMP"

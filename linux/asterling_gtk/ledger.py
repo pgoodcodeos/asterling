@@ -744,11 +744,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if not self.menus_loaded:
             self.build_menus(response["menus"])
 
-        profit_shortcut_enabled = bool(response["business_default"])
-        if self.profit_action_name and profit_shortcut_enabled != self.profit_shortcut_enabled:
-            self.app.set_accels_for_action(self.profit_action_name,
-                ["<Primary><Shift>r"] if profit_shortcut_enabled else [])
-            self.profit_shortcut_enabled = profit_shortcut_enabled
+        self._update_profit_shortcut(bool(response["business_default"]))
 
         if self.statuses != response["statuses"]:
             self.statuses = response["statuses"]
@@ -757,6 +753,25 @@ class LedgerWindow(Gtk.ApplicationWindow):
             )
 
         self.status.set_selected(self.statuses.index(self.app.status) if self.app.status in self.statuses else 0)
+
+    def _update_profit_shortcut(self, enabled):
+        if not self.profit_action_name or enabled == self.profit_shortcut_enabled:
+            return
+
+        if enabled:
+            self.app.set_accels_for_action(self.profit_action_name, ["<Primary><Shift>r"])
+        else:
+            # GTK 4.8 can unref a menu item's shortcut controller twice when an
+            # accelerator is removed. Recreate the widgets around the removal;
+            # preserve the model and actions. Adding an accelerator is safe.
+            menu = self.menu.get_menu_model()
+            self.menu.set_menu_model(Gio.Menu())
+            try:
+                self.app.set_accels_for_action(self.profit_action_name, [])
+            finally:
+                self.menu.set_menu_model(menu)
+
+        self.profit_shortcut_enabled = enabled
 
     def build_menus(self, menus):
         if self.menus_loaded:
