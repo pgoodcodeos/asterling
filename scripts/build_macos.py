@@ -42,7 +42,7 @@ def plist(version):
     }
 
 
-def build(output: Path, identity: str, dmg: bool) -> None:
+def build(output: Path, identity: str, dmg: bool, *, unsigned_dmg: bool = False) -> None:
     from asterling_finance import __version__
 
     architecture = platform.machine()
@@ -109,8 +109,10 @@ def build(output: Path, identity: str, dmg: bool) -> None:
                     str(staging), str(staged_image)],
                 check=True,
             )
-            subprocess.run([*sign, timestamp, "--identifier", f"{BUNDLE_ID}.dmg", str(staged_image)], check=True)
-            subprocess.run(["codesign", "--verify", "--strict", str(staged_image)], check=True)
+            if not unsigned_dmg:
+                subprocess.run([*sign, timestamp, "--identifier", f"{BUNDLE_ID}.dmg", str(staged_image)], check=True)
+                subprocess.run(["codesign", "--verify", "--strict", str(staged_image)], check=True)
+
             subprocess.run(["hdiutil", "verify", str(staged_image)], check=True)
 
         staged.rename(bundle)
@@ -130,8 +132,12 @@ def main():
     parser.add_argument("--output", type=Path, default=ROOT / "dist")
     parser.add_argument("--identity", default="-", help="Signing identity (default: ad hoc)")
     parser.add_argument("--dmg", action="store_true", help="Also create a drag-to-Applications disk image")
+    parser.add_argument("--unsigned-dmg", action="store_true", help="Leave the disk image unsigned (requires --dmg)")
     args = parser.parse_args()
-    build(args.output.expanduser().resolve(), args.identity, args.dmg)
+    if args.unsigned_dmg and not args.dmg:
+        parser.error("--unsigned-dmg requires --dmg")
+
+    build(args.output.expanduser().resolve(), args.identity, args.dmg, unsigned_dmg=args.unsigned_dmg)
 
 
 if __name__ == "__main__":

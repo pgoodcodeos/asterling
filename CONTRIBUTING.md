@@ -74,6 +74,8 @@ python3.13 -m venv .venv-release
 
 The app and DMG go to `dist/`. For repeat builds, pass `--output` with a fresh directory so you can keep the previous artifacts. The builder signs ad hoc by default. For distribution with Developer ID, pass `--identity` and follow Apple’s notarization instructions. [Apple’s distribution guide](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution)
 
+For a local installation test, use `--dmg --unsigned-dmg --output dist/unsigned-dmg-test`. This leaves the disk image unsigned and still signs and verifies the app bundle inside it.
+
 Mount the image and smoke-test the mounted app from the project root. The test checks startup, a sample transaction, and PDF export from the bundled worker.
 
 ```sh
@@ -84,7 +86,7 @@ codesign --verify --deep --strict "/Volumes/ASterling Finance/ASterling Finance.
 To prepare the local Apple silicon DMG for upload, generate and check its checksum from the output directory. For Intel, use `x86_64` in both filenames.
 
 ```sh
-shasum -a 256 ASterling-Finance-0.1.1-arm64.dmg > SHA256SUMS-macos-arm64.txt
+shasum -a 256 ASterling-Finance-0.2.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
 shasum -a 256 --check SHA256SUMS-macos-arm64.txt
 ```
 
