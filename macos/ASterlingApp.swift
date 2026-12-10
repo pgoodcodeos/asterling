@@ -52,8 +52,15 @@ import SwiftUI
 
     private var aboutButton: some View {
         Button("About ASterling Finance") {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
             var options: [NSApplication.AboutPanelOptionKey: Any] = [
-                .credits: NSAttributedString(string: "Licensed under the Apache License 2.0.")
+                .credits: NSAttributedString(string: """
+                    Licensed under the Apache License 2.0.
+
+                    This program is provided “as is,”
+                    without any warranty.
+                    """, attributes: [.paragraphStyle: paragraph])
             ]
             let bundle = Bundle.main
             let releaseVersion = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
