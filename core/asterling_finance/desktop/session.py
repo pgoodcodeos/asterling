@@ -26,8 +26,7 @@ class Session:
         self.service = None
         self.import_plan = None
         self.report = None
-        self.report_detail = None
-        self.report_summary = None
+        self.business_report = None
         self.report_view = None
         self._temporary = TemporaryDirectory(prefix="asterling-")
         self.temporary = Path(self._temporary.name)
@@ -206,7 +205,7 @@ class Session:
 
         self.discard_undo()
         self.database = self.service = self.import_plan = None
-        self.report = self.report_detail = self.report_summary = self.report_view = None
+        self.report = self.business_report = self.report_view = None
 
     def shutdown(self):
         try:

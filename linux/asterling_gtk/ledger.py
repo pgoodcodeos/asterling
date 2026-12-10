@@ -43,6 +43,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.app = app
         self.account_rows = {}
         self.active_path = None
+        self.business = ""
         self.displayed_account = None
         self.displayed_filter = ("", "All")
         self.displayed_page = (None, None)
@@ -481,6 +482,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if not self.active_path:
             return not command.get("requires_database", True)
 
+        if command.get("requires_business") and not self.business:
+            return False
+
         action = command["action"]
         context = command.get("context", {})
         if action == "ledger.new_transaction":
@@ -635,7 +639,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         for key, widget in self.totals.items():
             widget.set_text(response[key])
 
-        title = response.get("business") or "ASterling Finance"
+        self.business = response.get("business", "")
+        title = self.business or "ASterling Finance"
         self.title.set_text(title)
         self.set_title(f"{title} — {response['path'].rsplit('/', 1)[-1]}")
         if not self.menus_loaded:

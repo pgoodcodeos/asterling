@@ -28,7 +28,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [3, 3], .transactions: [2, 5, 2, 7, 3], .reports: [2, 2, 2, 8, 1],
+        .accounts: [3, 3], .transactions: [2, 5, 2, 7, 3], .reports: [3, 2, 2, 8, 1],
         .manage: [3, 5, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
@@ -38,6 +38,13 @@ import Testing
         #expect(groups.map(\.count) == groupSizes[layout])
         #expect(groups.flatMap { $0 }.map(\.title).sorted() == commands.map(\.title).sorted())
     }
+
+    let ownerEquity = try #require(grouped.groups(for: .reports).first?.first { $0.title == "Owner Equity…" })
+    let model = DesktopModel()
+    model.path = "/tmp/finance.db"
+    #expect(!model.canInvoke(ownerEquity))
+    model.business = "Sample Business"
+    #expect(model.canInvoke(ownerEquity))
 
     let details = [LedgerDetails([:])]
     let editGroup = try #require(grouped.groups(for: .transactions, details: details)

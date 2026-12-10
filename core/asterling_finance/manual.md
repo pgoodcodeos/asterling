@@ -47,6 +47,8 @@ Use the Reports menu to review balances, spending, and cash flow. In the report,
 
 For separate business books, choose File → New Database and select Set up business bookkeeping. To set up an open database, choose Manage → Business Setup. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
 
+Choose Reports → Owner Equity for direct contributions, owner-funded expenses, draws, and net owner equity activity for a date range. The report uses posted amounts from categories assigned the Owner Equity role. Positive amounts count as contributions and negative amounts count as draws. Expenses the owner funds without reimbursement appear separately. Choose View Chart to plot the totals or Transaction Detail to review the entries behind them.
+
 Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
 
 ## Back up and restore

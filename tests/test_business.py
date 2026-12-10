@@ -92,6 +92,49 @@ def test_payout_and_owner_expenses_keep_profit_separate_from_bank_balances(finan
     assert ("Account", "Checking", "", end.isoformat(), "$780.00", "") in review.rows
     assert ("Marketplace Clearing", "App Marketplace", "", "No statement reconciled", "$87.00", "") in review.rows
 
+    equity, detail = business.owner_equity(start, end)
+    assert equity.rows == (
+        ("Direct Contributions", "$1,000.00"), ("Owner-Funded Expenses", "$99.00"), ("Owner Draws", "-$200.00"),
+        ("Net Owner Equity Activity", "$899.00"),
+    )
+    assert equity.series == (
+        ("Direct Contributions", 100_000), ("Owner-Funded Expenses", 9_900), ("Owner Draws", -20_000),
+        ("Net Owner Equity Activity", 89_900),
+    )
+    assert len(detail.rows) == 3
+    assert detail.rows[-1][0] == str(funded) and detail.rows[-1][7] == "1"
+    assert business.owner_equity(next_month, next_month)[0].transaction_count == 0
+
+
+def test_owner_equity_reports_posted_equity_allocations_from_all_accounts(finance):
+    business = finance.business
+    business.configure("Example Business")
+    primary = finance.add_account("Checking", "Checking")
+    old_account = finance.add_account("Old Account", "Savings")
+    finance.add_category("Capital")
+    capital = next(identity for identity, name, _ in business.category_roles() if name == "Capital")
+    business.set_category_roles({capital: "owner_equity"})
+    day = date(2026, 11, 30)
+
+    deposit = finance.add_transaction(primary, day, "Split Deposit", 1_000, "App Sales")
+    finance.set_transaction_splits(deposit, (
+        TransactionSplit("Capital", 500), TransactionSplit("App Sales", 400),
+        TransactionSplit("Transfer", 100, old_account),
+    ))
+    finance.add_transaction(old_account, day, "Old Account Draw", -200, "Owner Draws")
+    finance.add_transaction(primary, date(2026, 11, 29), "Earlier Contribution", 100, "Capital")
+    finance.set_account_archived(old_account, True)
+    for state in ("pending", "voided"):
+        withdrawal = finance.add_transaction(primary, day, state, -300, "Owner Draws")
+        finance.update_transaction_flags((withdrawal,), state=state)
+
+    summary, detail = business.owner_equity(day, day)
+    assert (summary.transaction_count, summary.net) == (2, 300)
+    assert [row[3:7] for row in detail.rows] == [
+        ("Split Deposit", "Capital", "Direct Contributions", "$5.00"),
+        ("Old Account Draw", "Owner Draws", "Owner Draws", "-$2.00"),
+    ]
+
 
 def test_business_reviews_pending_adjustments_unlinked_transfers_and_tax_items(finance):
     business = finance.business

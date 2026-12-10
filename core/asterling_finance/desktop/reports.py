@@ -1,6 +1,7 @@
 import csv
 import html
 import re
+from dataclasses import dataclass
 from datetime import date
 
 from ..models import ReportRequest, ReportResult, cents_to_dollars
@@ -14,6 +15,18 @@ REPORT_FIELDS = {"account": "Account", "date": "Date", "month": "Month", "payee"
     "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
 MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending", "Net", "Balance"}
 CHART_TYPES = ("line", "bar", "pie")
+BUSINESS_REPORT_MODES = {"profit", "owner_equity", "month_end"}
+
+
+@dataclass(frozen=True)
+class BusinessReport:
+    business: str
+    title: str
+    detail_title: str
+    period: str
+    summary: ReportResult
+    detail: ReportResult
+    show_totals: bool
 
 
 def action_run(session, values, context):
@@ -21,13 +34,14 @@ def action_run(session, values, context):
     mode = context["mode"]
     current = context.get("account")
     scoped = mode in {"balance", "breakdown"} and not context.get("all", False)
-    business = service.business.name()
-    if mode in {"profit", "month_end"} and not business:
+    business_report = mode in BUSINESS_REPORT_MODES
+    business = (service.business.name() or "") if business_report else ""
+    if business_report and not business:
         raise ValueError("Configure a business in Manage → Business Setup first.")
 
     titles = {"balance": "Balance History" if scoped else "Net Worth History", "profit": "Profit & Loss",
-        "month_end": "Month-End Review", "cash": "Monthly Income and Spending", "trend": "Category Spending Trends",
-        "custom": "Custom Report"}
+        "owner_equity": "Owner Equity", "month_end": "Month-End Review", "cash": "Monthly Income and Spending",
+        "trend": "Category Spending Trends", "custom": "Custom Report"}
     dimension = context.get("dimension", "category")
     income = context.get("income", False)
     title = titles.get(mode, f"{'Income' if income else 'Spending'} by {dimension.title()}")
@@ -80,13 +94,18 @@ def action_run(session, values, context):
 
     start, end = dates(values) if mode != "breakdown" or values.get("use_dates") else (None, None)
     period = f"{start} to {end}" if start else "All dates"
-    if mode == "profit":
-        result = service.business.profit_and_loss(start, end)
-        response = display(session, f"{business} · {title}", result.summary, detail=period)
-        session.report_detail = (f"{business} · Transaction Detail", result.detail, period)
-        session.report_summary = (f"{business} · {title}", result.summary, period)
-        response["buttons"].insert(0, {"title": "Transaction Detail", "action": "reports.business_detail"})
-        return response
+    if mode in {"profit", "owner_equity"}:
+        is_profit = mode == "profit"
+        if is_profit:
+            result = service.business.profit_and_loss(start, end)
+            summary, detail = result.summary, result.detail
+            detail_title = "Transaction Detail"
+        else:
+            summary, detail = service.business.owner_equity(start, end)
+            detail_title = "Owner Equity Detail"
+
+        report = BusinessReport(business, title, detail_title, period, summary, detail, is_profit)
+        return display_business_report(session, report)
 
     if mode == "month_end":
         result = service.business.month_end_review(start, end)
@@ -132,12 +151,14 @@ def money_rows(rows, money_after):
     )
 
 
-def display(session, title, result, *, chart="", charts=(), detail="", summary=True, review=False, datasets=None):
+def display(session, title, result, *, chart="", charts=(), detail="", summary=True, review=False, datasets=None,
+    business_report=None):
     if summary:
         totals = f"Income {cents_to_dollars(result.income)} · Spending {cents_to_dollars(result.spending)}"
         detail = " · ".join(filter(None, (detail, totals, f"Net {cents_to_dollars(result.net)}")))
 
     session.report = (title, result, detail, datasets, chart, charts)
+    session.business_report = business_report
     buttons = [{"title": "Export…", "action": "reports.export"}]
     if chart and (result.series or datasets):
         buttons.insert(0, {"title": "View Chart", "action": "reports.chart"})
@@ -269,31 +290,32 @@ def export_pdf(title, result, detail, destination):
 
 
 def action_chart(session, values, context):
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib.figure import Figure
-
     if not session.report:
         raise ValueError("Open a report first.")
 
-    title, result, _, datasets, chart, chart_options = session.report
+    title, result, detail, datasets, chart, chart_options = session.report
     if chart_options and not values:
         return form("View Chart", "reports.chart",
             [field("chart", "Chart type", chart, kind="choice", options=chart_options)], button="View Chart",
             context={"cancel_action": "reports.return"})
 
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import FuncFormatter, MaxNLocator
+
     kind = values.get("chart", chart)
     datasets = datasets or {"": result.series}
     figure = Figure(figsize=(10.5, 6), dpi=125, layout="constrained")
     axes = figure.subplots()
-    axes.set_title(title, loc="left", fontsize=16, pad=14)
-    unit = 100 if result.series_is_currency else 1
+    axes.set_title(title, loc="left", fontsize=16, pad=14, parse_math=False)
     if kind == "pie":
         series = next(iter(datasets.values()))
         positive = [(label, value) for label, value in series if value > 0]
         if not positive:
             raise ValueError("A pie chart requires positive amounts.")
 
-        axes.pie([value for _, value in positive], labels=[name for name, _ in positive], startangle=90)
+        axes.pie([value for _, value in positive], labels=[name for name, _ in positive], startangle=90,
+            textprops={"parse_math": False})
     else:
         locations = list(dict.fromkeys(label for data in datasets.values() for label, _ in data))
         if len(datasets) > 1:
@@ -303,7 +325,7 @@ def action_chart(session, values, context):
         bar_width = 0.8 / len(datasets)
         for series_index, (name, rows) in enumerate(datasets.items()):
             x = [indexes[label] for label, _ in rows]
-            y = [value / unit for _, value in rows]
+            y = [value for _, value in rows]
             if kind == "bar":
                 shift = (series_index - (len(datasets) - 1) / 2) * bar_width
                 axes.bar([index + shift for index in x], y, bar_width, label=name)
@@ -311,33 +333,45 @@ def action_chart(session, values, context):
                 axes.plot(x, y, marker="." if len(x) < 25 else None, label=name)
 
         step = max(1, (len(locations) + 11) // 12)
-        axes.set_xticks(range(0, len(locations), step), locations[::step], rotation=30, ha="right")
+        axes.set_xticks(range(0, len(locations), step), locations[::step], rotation=30, ha="right", parse_math=False)
         axes.grid(axis="y", alpha=0.25)
         if result.series_is_currency:
-            from matplotlib.ticker import StrMethodFormatter
-
-            axes.yaxis.set_major_formatter(StrMethodFormatter("${x:,.0f}"))
+            axes.yaxis.set_major_locator(MaxNLocator(integer=True, min_n_ticks=1))
+            axes.yaxis.set_major_formatter(FuncFormatter(lambda value, _: cents_to_dollars(round(value))))
 
         if any(datasets):
-            axes.legend()
+            for label in axes.legend().get_texts():
+                label.set_parse_math(False)
 
     path = session.temporary / "report-chart.png"
     FigureCanvasAgg(figure).print_png(path)
-    return {"kind": "image", "title": title, "path": str(path), "buttons": [back_to_report()]}
+    return {"kind": "image", "title": title, "detail": detail, "path": str(path), "buttons": [back_to_report()]}
+
+
+def display_business_report(session, report: BusinessReport | None, *, show_detail=False):
+    if report is None:
+        raise ValueError("Open a business report first.")
+
+    if show_detail:
+        response = display(session, f"{report.business} · {report.detail_title}", report.detail,
+            detail=report.period, summary=False, review=True, business_report=report)
+        button = {"title": report.title, "action": "reports.business_summary"}
+    else:
+        response = display(session, f"{report.business} · {report.title}", report.summary,
+            chart="bar" if report.summary.series else "", detail=report.period, summary=report.show_totals,
+            business_report=report)
+        button = {"title": "Transaction Detail", "action": "reports.business_detail"}
+
+    response["buttons"].insert(0, button)
+    return response
 
 
 def action_business_detail(session, values, context):
-    title, result, period = session.report_detail
-    response = display(session, title, result, detail=period, summary=False, review=True)
-    response["buttons"].insert(0, {"title": "Profit & Loss", "action": "reports.business_summary"})
-    return response
+    return display_business_report(session, session.business_report, show_detail=True)
 
 
 def action_business_summary(session, values, context):
-    title, result, period = session.report_summary
-    response = display(session, title, result, detail=period)
-    response["buttons"].insert(0, {"title": "Transaction Detail", "action": "reports.business_detail"})
-    return response
+    return display_business_report(session, session.business_report)
 
 
 def back_to_report():

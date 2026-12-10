@@ -23,6 +23,7 @@ struct DesktopCommand: Identifiable {
     let action: String
     let context: Object
     let requiresDatabase: Bool
+    let requiresBusiness: Bool
     var id: String { title }
 
     init(_ object: Object) {
@@ -30,6 +31,7 @@ struct DesktopCommand: Identifiable {
         action = object["action"] as? String ?? ""
         context = object["context"] as? Object ?? [:]
         requiresDatabase = object["requires_database"] as? Bool ?? true
+        requiresBusiness = object["requires_business"] as? Bool ?? false
     }
 }
 
@@ -114,7 +116,9 @@ struct Workflow: Identifiable {
     }
 
     func canInvoke(_ command: DesktopCommand) -> Bool {
-        !busy && workflow == nil && inlineTransaction == nil && (!command.requiresDatabase || !path.isEmpty)
+        !busy && workflow == nil && inlineTransaction == nil
+            && (!command.requiresDatabase || !path.isEmpty)
+            && (!command.requiresBusiness || !business.isEmpty)
     }
 
     var canStartTransaction: Bool {

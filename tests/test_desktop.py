@@ -4,6 +4,7 @@ import subprocess
 import sys
 import unittest
 from datetime import date
+from importlib.util import find_spec
 from pathlib import Path
 
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
@@ -650,12 +651,79 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
     assert result["table"]["rows"][-1] == ["Result", "Net Profit / Loss", "$117.25"]
     detail = dispatch(desktop, "reports.business_detail")
     assert detail["table"]["ids"] == [1]
+    assert detail["buttons"][0]["title"] == "Profit & Loss"
+    assert dispatch(desktop, detail["buttons"][0]["action"]) == result
     flow = open_form(desktop, "reports.run", mode="cash")
     result = submit(desktop, flow, start="2026-02-01", end="2026-02-28")
     assert result["table"]["rows"] == [["2026-02", "$117.25", "$0.00", "$117.25"]]
+    with raises(ValueError, match="Open a business report"):
+        dispatch(desktop, "reports.business_summary")
+
     output = tmp_path / "cash.csv"
     submit(desktop, open_form(desktop, "reports.export"), path=str(output))
     assert output.read_text("utf-8").splitlines() == ["Month,Income,Spending,Net", "2026-02,117.25,0.00,117.25"]
+
+
+def test_owner_equity_report_can_export_and_reveal_entries(desktop, tmp_path):
+    with raises(ValueError, match="Configure a business"):
+        open_form(desktop, "reports.run", mode="owner_equity")
+
+    checking = add_account(desktop, "Checking")
+    submit(desktop, open_form(desktop, "manage.business"), name="Demo Studio", seed=True)
+    when = date(2026, 2, 1)
+    contribution = desktop.service.add_transaction(checking, when, "Owner", 10_000, "Owner Contributions")
+    draw = desktop.service.add_transaction(checking, when, "Owner", -1_000, "Owner Draws")
+    setup = open_form(desktop, "reports.run", mode="owner_equity")
+    summary = submit(desktop, setup, start="2026-02-01", end="2026-02-28")
+    assert summary["title"] == "Demo Studio · Owner Equity"
+    assert summary["detail"] == "2026-02-01 to 2026-02-28"
+    assert summary["table"]["rows"][-1] == ["Net Owner Equity Activity", "$90.00"]
+    assert {"title": "View Chart", "action": "reports.chart"} in summary["buttons"]
+    detail = dispatch(desktop, summary["buttons"][0]["action"])
+    assert detail["table"]["action"] == "ledger.reveal"
+    assert detail["table"]["ids"] == [contribution, draw]
+    assert detail["buttons"][0]["title"] == "Owner Equity"
+    assert dispatch(desktop, detail["buttons"][0]["action"]) == summary
+
+    output = tmp_path / "owner-equity.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    assert output.read_text("utf-8").splitlines() == [
+        "Activity,Amount", "Direct Contributions,100.00", "Owner-Funded Expenses,0.00", "Owner Draws,-10.00",
+        "Net Owner Equity Activity,90.00",
+    ]
+
+
+def test_owner_equity_chart_renders_literal_title_and_cent_ticks(desktop, tmp_path, monkeypatch):
+    if find_spec("matplotlib") is None:
+        raise unittest.SkipTest("Matplotlib is required to render charts.")
+
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    desktop.service.business.configure(r"Example $\company$ LLC")
+    checking = add_account(desktop, "Checking")
+    when = date(2026, 2, 1)
+    desktop.service.add_transaction(checking, when, "Owner", 3, "Owner Contributions")
+    desktop.service.add_transaction(checking, when, "Owner", -1, "Owner Draws")
+    summary = submit(desktop, open_form(desktop, "reports.run", mode="owner_equity"),
+        start="2026-02-01", end="2026-02-28")
+
+    print_png = FigureCanvasAgg.print_png
+
+    def inspect_plot(canvas, path):
+        axes = canvas.figure.axes[0]
+        assert [bar.get_height() for bar in axes.patches] == [3, 0, -1, 2]
+        labels = [tick.get_text() for tick in axes.get_yticklabels()]
+        assert "-$0.01" in labels and "$0.03" in labels
+        assert len(labels) == len(set(labels))
+        return print_png(canvas, path)
+
+    monkeypatch.setattr(FigureCanvasAgg, "print_png", inspect_plot)
+    chart = dispatch(desktop, "reports.chart")
+    assert chart["kind"] == "image" and chart["title"] == summary["title"]
+    assert chart["detail"] == "2026-02-01 to 2026-02-28"
+    assert Path(chart["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert dispatch(desktop, chart["buttons"][0]["action"]) == summary
 
 
 def test_older_schema_rejected_on_open_and_restore(desktop, tmp_path):

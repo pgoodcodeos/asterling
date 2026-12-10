@@ -1,9 +1,9 @@
 DATABASE_OPTIONAL_ACTIONS = {"files.new", "files.open", "files.startup", "manage.about", "manage.manual"}
 
 
-def command(title, action, **context):
+def command(title, action, *, requires_business=False, **context):
     return {"title": title, "action": action, "context": context,
-        "requires_database": action not in DATABASE_OPTIONAL_ACTIONS}
+        "requires_database": action not in DATABASE_OPTIONAL_ACTIONS, "requires_business": requires_business}
 
 
 def menus():
@@ -43,6 +43,7 @@ def menus():
         "Reports": [
             command("Business Profit & Loss…", "reports.run", mode="profit"),
             command("Month-End Review…", "reports.run", mode="month_end"),
+            command("Owner Equity…", "reports.run", mode="owner_equity", requires_business=True),
             command("Current Account Balance History", "reports.run", mode="balance"),
             command("Net Worth History", "reports.run", mode="balance", all=True),
             *(

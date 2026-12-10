@@ -201,7 +201,8 @@ class BusinessLedger:
 
         raise ValueError("Assign the Owner Contributions category the Owner Equity role.")
 
-    def _period_lines(self, start: date, end: date, *, review_only: bool = False) -> Cursor:
+    def _period_lines(self, start: date, end: date, *, review_only: bool = False,
+        posted_role: str | None = None) -> Cursor:
         validate_date_range(start, end)
         if review_only:
             detail_fields = ""
@@ -218,6 +219,12 @@ class BusinessLedger:
                 (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"""
             period = "t.transaction_date BETWEEN ? AND ?"
             dates = (start.isoformat(), end.isoformat())
+
+        if posted_role is None:
+            period += " AND t.transaction_state != 'voided'"
+        else:
+            period += " AND t.transaction_state = 'posted' AND c.business_role = ?"
+            dates += (posted_role,)
 
         # Visit each account's date range through the ledger's account/date index.
         return self.connection.execute(
@@ -236,8 +243,7 @@ class BusinessLedger:
                JOIN payees p ON p.id = t.payee_id
                LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
-               WHERE t.account_id = a.id AND t.transaction_state != 'voided'
-                 AND {period}
+               WHERE t.account_id = a.id AND {period}
                ORDER BY t.transaction_date, t.id, s.position""",
             dates,
         )
@@ -316,6 +322,40 @@ class BusinessLedger:
             ("Transaction ID", "Date", "Account", "Payee", "Category", "Amount", "Treatment", "Receipts", "Memo"),
             tuple(details), len({row[0] for row in details}), revenue, -expenses, net)
         return ProfitAndLoss(report, detail, len(review_ids))
+
+    def owner_equity(self, start: date, end: date) -> tuple[ReportResult, ReportResult]:
+        totals = {"Direct Contributions": 0, "Owner-Funded Expenses": 0, "Owner Draws": 0}
+        details = []
+        transaction_ids = set()
+        for line in self._period_lines(start, end, posted_role="owner_equity"):
+            if line["transfer_group"] is not None or self._review_reason(line):
+                continue
+
+            amount = line["amount"]
+            if amount < 0:
+                activity = "Owner Draws"
+            elif line["account_role"] == "owner_reimbursements" and line["entry_amount"] == 0:
+                activity = "Owner-Funded Expenses"
+            else:
+                activity = "Direct Contributions"
+
+            totals[activity] += amount
+            transaction_ids.add(line["id"])
+            details.append((str(line["id"]), line["transaction_date"], line["account"], line["payee"], line["category"],
+                activity, cents_to_dollars(amount), str(line["receipts"]), line["memo"]))
+
+        contributions = totals["Direct Contributions"] + totals["Owner-Funded Expenses"]
+        draws = -totals["Owner Draws"]
+        net = contributions - draws
+        activity_totals = (*totals.items(), ("Net Owner Equity Activity", net))
+        transaction_count = len(transaction_ids)
+        rows = tuple((activity, cents_to_dollars(amount)) for activity, amount in activity_totals)
+        summary = ReportResult(("Activity", "Amount"), rows, transaction_count, contributions, draws, net,
+            series=activity_totals if transaction_count else ())
+        detail = ReportResult(
+            ("Transaction ID", "Date", "Account", "Payee", "Category", "Activity", "Amount", "Receipts", "Memo"),
+            tuple(details), transaction_count, contributions, draws, net)
+        return summary, detail
 
     def month_end_review(self, start: date, end: date) -> ReportResult:
         validate_date_range(start, end)
