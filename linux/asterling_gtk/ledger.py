@@ -1,6 +1,11 @@
+from importlib.resources import files
+
 from gi.repository import Gdk, Gio, GLib, Gtk
 
+from asterling_finance import __version__
+
 from .ledger_table import LedgerTable
+from .menus import command_groups, display_title, split_title, transaction_context_groups
 from .quick_entry import QuickEntry
 from .widgets import button, inset, label, scroller
 
@@ -13,6 +18,8 @@ LEDGER_CSS = """
     .ledger-secondary { background-color: alpha(currentColor, 0.035); }
     .ledger-record { border-bottom: 1px solid alpha(currentColor, 0.15); }
     .ledger-header { border-bottom: 1px solid alpha(currentColor, 0.22); }
+    .ledger-saved { background-color: alpha(@theme_selected_bg_color, 0.18);
+                    box-shadow: inset 3px 0 @theme_selected_bg_color; }
     .ledger-list > row { padding: 0; margin: 0; }
     .navigation-sidebar { background-color: transparent; }
     .quick-entry { background-color: alpha(@theme_selected_bg_color, 0.08);
@@ -58,6 +65,15 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.older = None
         self.historical = False
         self.action_items = []
+        self.transaction_commands = []
+        self.transaction_menu_model = None
+        self.split_menu_title = None
+        self.profit_action_name = None
+        self.profit_shortcut_enabled = False
+        self.saved_transaction_id = None
+        self.save_source = 0
+        self.about = None
+        self.connect("unmap", lambda *_: self.clear_save_confirmation())
         css = Gtk.CssProvider()
         if hasattr(css, "load_from_string"):
             css.load_from_string(LEDGER_CSS)
@@ -81,7 +97,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.title.add_css_class("title")
         header.set_title_widget(self.title)
         self.import_button = button("Import…", lambda: app.request("imports.file"))
-        self.transfer = Gtk.Button(label="Transfer…")
+        self.import_button.set_tooltip_text("Import transactions from a statement file")
+        self.transfer = Gtk.Button(label="Transfer…", tooltip_text="Transfer money between accounts")
         header.pack_start(self.import_button)
         header.pack_start(self.transfer)
         self.new = Gtk.Button(label="New Transaction", tooltip_text="Focus the new transaction row (Ctrl+Shift+N)")
@@ -246,7 +263,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.filter_hint.set_visible(False)
         self.filters.append(self.filter_hint)
         panel.append(self.filters)
-        self.table = LedgerTable(on_activate=self.edit_transaction, on_select=self._transactions_selected)
+        self.table = LedgerTable(on_activate=self.edit_transaction, on_select=self._transactions_selected,
+            on_context=self.transaction_menu)
         self.empty = inset(
             Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
                 vexpand=True, visible=False),
@@ -265,6 +283,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.pagination.append(self.older_button)
         actions.append(self.pagination)
         actions.append(Gtk.Box(hexpand=True))
+        self.save_status = Gtk.Box(accessible_role=Gtk.AccessibleRole.STATUS, visible=False)
+        self.save_message = label("")
+        self.save_message.add_css_class("dim-label")
+        self.save_status.append(self.save_message)
+        actions.append(self.save_status)
         self.spinner = Gtk.Spinner()
         actions.append(self.spinner)
         self.row_actions = Gtk.Box(spacing=8, visible=False)
@@ -301,6 +324,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if self.updating or self.app.busy or self.inline or row is None or self.app.account == row.account_id:
             return
 
+        self.clear_save_confirmation()
         self.app.account = row.account_id
         self.app.page_context = {}
         self.displayed_account = None
@@ -443,8 +467,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         available = not busy and self.inline is None
         book_open = bool(self.active_path)
         self.welcome.set_sensitive(available)
-        for control in (self.sidebar_toggle, self.import_button, self.transfer, self.new):
+        for control in (self.sidebar_toggle, self.import_button):
             control.set_visible(book_open)
+
+        for control in (self.transfer, self.new):
+            control.set_visible(book_open and self.app.account in self.account_rows)
 
         account = self.has_account_ledger
         details = [self.details[item] for item in self.app.selected if item in self.details]
@@ -474,9 +501,77 @@ class LedgerWindow(Gtk.ApplicationWindow):
         for action, command in self.action_items:
             action.set_enabled(available and self.action_available(command, details))
 
-    @staticmethod
-    def _can_delete(details):
-        return bool(details) and not any(item.get("split_allocation", False) for item in details)
+        self._refresh_transaction_menus(details)
+
+    def show_about(self):
+        if self.about is None:
+            logo = files("asterling_gtk").joinpath("asterling.png").read_bytes()
+            self.about = Gtk.AboutDialog(transient_for=self, modal=True, hide_on_close=True, destroy_with_parent=True,
+                program_name="ASterling Finance", version=__version__,
+                comments="Personal finance and small-business bookkeeping.",
+                logo=Gdk.Texture.new_from_bytes(GLib.Bytes.new(logo)), license_type=Gtk.License.APACHE_2_0)
+
+        self.about.present()
+
+    def confirm_transaction(self, identity, *, wait=False):
+        self.clear_save_confirmation()
+        self.saved_transaction_id = identity
+        if not wait:
+            self.resume_save_confirmation()
+
+    def resume_save_confirmation(self):
+        if self.saved_transaction_id is None or self.save_source or self.app.workflow.get_visible():
+            return
+
+        self.save_message.set_text("Transaction saved")
+        self.save_status.set_visible(True)
+        self.table.set_saved_transaction(self.saved_transaction_id)
+        # GTK 4.14 adds explicit announcements. Older GTK uses the status role.
+        if hasattr(self.save_status, "announce"):
+            self.save_status.announce("Transaction saved", Gtk.AccessibleAnnouncementPriority.MEDIUM)
+
+        self.save_source = GLib.timeout_add(2000, self._expire_save_confirmation)
+
+    def _expire_save_confirmation(self):
+        self.save_source = 0
+        self.clear_save_confirmation()
+        return GLib.SOURCE_REMOVE
+
+    def clear_save_confirmation(self):
+        if self.saved_transaction_id is None:
+            return
+
+        if self.save_source:
+            GLib.source_remove(self.save_source)
+            self.save_source = 0
+
+        self.saved_transaction_id = None
+        self.save_message.set_text("")
+        self.save_status.set_visible(False)
+        self.table.set_saved_transaction(None)
+
+    def transaction_menu(self, identity):
+        if self.app.busy or self.inline or self.app.workflow.get_visible() or identity not in self.details:
+            return None
+
+        selected = [item for item in self.app.selected if item in self.details]
+        details = [self.details[item] for item in selected]
+        menu, actions = Gio.Menu(), Gio.SimpleActionGroup()
+        groups = transaction_context_groups(identity, self.details[identity], len(details))
+        for group_index, commands in enumerate(groups):
+            section = Gio.Menu()
+            for index, command in enumerate(commands):
+                command = {**command, "context": {**command["context"], "selected": selected}}
+                key = f"item-{group_index}-{index}"
+                action = Gio.SimpleAction.new(key, None)
+                action.set_enabled(self.action_available(command, details))
+                action.connect("activate", lambda _, __, item=command: self.app.invoke(item))
+                actions.add_action(action)
+                section.append(command["title"], f"transaction.{key}")
+
+            menu.append_section(None, section)
+
+        return menu, actions
 
     def action_available(self, command, details):
         if not self.active_path:
@@ -500,7 +595,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             return len(details) == 1 and not details[0]["transfer"]
 
         if action == "ledger.delete_transactions":
-            return self._can_delete(details)
+            return bool(details) and not any(item.get("split_allocation", False) for item in details)
 
         if action in MORE_ACTIONS:
             if not details:
@@ -556,6 +651,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
                             self.drop_draft(account)
 
                 self._update_accounts(response)
+
+            if previous_path != self.active_path or self.app.account != response.get("account"):
+                self.clear_save_confirmation()
 
             self.app.account = response.get("account")
             row = self.account_rows.get(self.app.account)
@@ -646,22 +744,32 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if not self.menus_loaded:
             self.build_menus(response["menus"])
 
-        self.app.set_accels_for_action("win.reports-0", ["<Primary><Shift>r"] if response["business_default"] else [])
-        self.statuses = response["statuses"]
-        self.status.set_model(
-            Gtk.StringList.new(["All statuses" if status == "All" else status for status in self.statuses])
-        )
+        profit_shortcut_enabled = bool(response["business_default"])
+        if self.profit_action_name and profit_shortcut_enabled != self.profit_shortcut_enabled:
+            self.app.set_accels_for_action(self.profit_action_name,
+                ["<Primary><Shift>r"] if profit_shortcut_enabled else [])
+            self.profit_shortcut_enabled = profit_shortcut_enabled
+
+        if self.statuses != response["statuses"]:
+            self.statuses = response["statuses"]
+            self.status.set_model(
+                Gtk.StringList.new(["All statuses" if status == "All" else status for status in self.statuses])
+            )
+
         self.status.set_selected(self.statuses.index(self.app.status) if self.app.status in self.statuses else 0)
 
     def build_menus(self, menus):
-        root, more = Gio.Menu(), Gio.Menu()
+        if self.menus_loaded:
+            return
+
+        root = Gio.Menu()
         ledger_buttons = {"ledger.transfer": self.transfer, "ledger.reconcile": self.reconcile,
             "ledger.new_transaction": self.new, "ledger.edit_transaction": self.edit,
             "ledger.delete_transactions": self.delete}
         shortcuts = {"New Database…": "<Primary>n", "Open…": "<Primary>o", "Search All Transactions…": "<Primary>f",
             "Undo Last Ordinary Change": "<Primary><Alt>z", "New Transaction…": "<Primary><Shift>n"}
         for name in ("File", "Accounts", "Transactions", "Reports", "Manage", "Help"):
-            menu = Gio.Menu()
+            entries = []
             for index, item in enumerate(menus.get(name, [])):
                 key = f"{name.lower()}-{index}"
                 action = Gio.SimpleAction.new(key, None)
@@ -669,22 +777,56 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 self.add_action(action)
                 self.action_items.append((action, item))
                 action_name = f"win.{key}"
-                menu.append(item["title"], action_name)
+                entries.append({**item, "action_name": action_name})
                 if control := ledger_buttons.get(item["action"]):
                     control.set_action_name(action_name)
-
-                if item["action"] == "ledger.new_transaction":
-                    menu.append("New Transaction in Form…", "win.new-transaction-form")
 
                 if item["title"] in shortcuts:
                     self.app.set_accels_for_action(action_name, [shortcuts[item["title"]]])
 
-                if item["action"] in MORE_ACTIONS:
-                    more.append(item["title"], action_name)
+                if item["action"] == "reports.run" and item.get("context", {}).get("mode") == "profit":
+                    self.profit_action_name = action_name
+
+            menu = Gio.Menu()
+            if name == "Transactions":
+                self.transaction_commands = entries
+                self.transaction_menu_model = menu
+            else:
+                self._populate_menu(menu, command_groups(name, entries))
 
             root.append_submenu(name, menu)
 
-        self.more.set_menu_model(more)
         self.menu.set_menu_model(root)
         self.menus_loaded = True
         self.set_busy(self.app.busy)
+
+    @staticmethod
+    def _populate_menu(menu, groups, details=()):
+        menu.remove_all()
+        for group in groups:
+            if not group:
+                continue
+
+            section = Gio.Menu()
+            for item in group:
+                section.append(display_title(item, details), item["action_name"])
+                if item["action"] == "ledger.new_transaction":
+                    section.append("New Transaction in Form…", "win.new-transaction-form")
+
+            menu.append_section(None, section)
+
+    def _refresh_transaction_menus(self, details):
+        if not self.menus_loaded:
+            return
+
+        title = split_title(details[0]) if len(details) == 1 else "Edit Transaction Split…"
+        if title == self.split_menu_title:
+            return
+
+        self.split_menu_title = title
+        groups = command_groups("Transactions", self.transaction_commands, details)
+        self._populate_menu(self.transaction_menu_model, groups, details)
+        more = Gio.Menu()
+        self._populate_menu(more, [[item for item in group if item["action"] in MORE_ACTIONS] for group in groups],
+            details)
+        self.more.set_menu_model(more)

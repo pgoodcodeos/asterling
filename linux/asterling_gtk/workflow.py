@@ -2,6 +2,7 @@ from gi.repository import Gdk, Gio, Gtk
 
 from asterling_finance.models import cents_to_dollars
 
+from .user_guide import UserGuide
 from .widgets import NativeTable, button, date_entry, inset, label, scroller
 
 
@@ -95,7 +96,10 @@ class WorkflowWindow(Gtk.Window):
             picture.set_vexpand(True)
             view.append(picture)
 
-        if kind == "text":
+        topics = response.get("topics", [])
+        if topics:
+            view.append(UserGuide(topics))
+        elif kind == "text":
             text = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD)
             text.get_buffer().set_text(response["detail"])
             view.append(scroller(text, minimum=420))
@@ -124,7 +128,7 @@ class WorkflowWindow(Gtk.Window):
             footer.append(button("Done", self.app.dismiss, classes=("suggested-action",)))
 
         view.append(footer)
-        self.set_default_size(920 if response.get("table") or kind == "image" else 560,
+        self.set_default_size(920 if topics or response.get("table") or kind == "image" else 560,
             565 if response.get("table") or kind in {"image", "text"} else -1)
         self.present()
 

@@ -73,3 +73,5 @@ See [Contributing](CONTRIBUTING.md) for source builds, tests, and release packag
 ## License
 
 [Apache License 2.0](LICENSE)
+
+Provided “as is,” without warranties or conditions of any kind. See [LICENSE](LICENSE) for the full terms.

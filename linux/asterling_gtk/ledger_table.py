@@ -2,7 +2,7 @@
 
 import weakref
 
-from gi.repository import Gio, GLib, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from .widgets import TableRow, label, scroller
 
@@ -25,9 +25,11 @@ class LedgerLayout:
         self.on_resize = None
         self._sizing = None
         self._font_serial = None
+        self._configured_font = None
         self._width_cache = {}
         self._text_layout = None
         self._font_source = 0
+        self._resize_source = 0
         self._text_attributes = []
         for heading in (False, True):
             attributes = Pango.AttrList()
@@ -63,6 +65,7 @@ class LedgerLayout:
             self._font_serial = serial
             self._width_cache.clear()
             self._text_layout = self.reference.create_pango_layout("")
+            self._text_layout.set_font_description(self._configured_font)
 
         key = (text, heading)
         if key not in self._width_cache:
@@ -76,7 +79,18 @@ class LedgerLayout:
         return self._width_cache[key]
 
     def measure(self):
-        height = self.reference.create_pango_layout("Ag").get_pixel_size()[1]
+        settings = Gtk.Settings.get_default()
+        font = Pango.FontDescription.from_string(settings.get_property("gtk-font-name"))
+
+        # GTK can animate the widget's font through intermediate sizes. Reserve
+        # the configured size immediately; the widget's Pango context supplies DPI.
+        if self._configured_font is None or not self._configured_font.equal(font):
+            self._configured_font = font
+            self._font_serial = None
+
+        sample = self.reference.create_pango_layout("Ag")
+        sample.set_font_description(font)
+        height = sample.get_pixel_size()[1]
         self.line_height = max(26, height + 8)
 
         # Reserve the calendar chevron and the compact text actions on the second line.
@@ -144,8 +158,20 @@ class LedgerLayout:
             cell.set_size_request(-1, self.line_height)
 
     def resize(self, width):
-        self.viewport_width = int(width)
+        width = int(width)
+        if width == self.viewport_width:
+            return
+
+        self.viewport_width = width
+        # Adjustment changes can arrive during allocation. Resize the grids once
+        # that allocation has finished, including the header on GTK 4.8.
+        if not self._resize_source:
+            self._resize_source = GLib.idle_add(self._resize_grids)
+
+    def _resize_grids(self):
+        self._resize_source = 0
         self._refresh_grids()
+        return GLib.SOURCE_REMOVE
 
     def _refresh_grids(self):
         sizing = (tuple(self.widths), self.line_height, self.viewport_width)
@@ -257,7 +283,7 @@ class LedgerEntry(Gtk.Grid):
 
 
 class LedgerTable(Gtk.Box):
-    def __init__(self, on_activate, on_select):
+    def __init__(self, on_activate, on_select, on_context=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.quick = self.inline = None
         self.header_labels = []
@@ -266,6 +292,9 @@ class LedgerTable(Gtk.Box):
         self.selection = Gtk.MultiSelection.new(self.rows)
         self.selection.connect("selection-changed", self._selected)
         self.on_activate, self.on_select = on_activate, on_select
+        self.on_context = on_context
+        self.bound_items = {}
+        self.saved_transaction_id = None
         self.updating = False
         self.data = {"rows": [], "details": [], "ids": []}
         self.busy = False
@@ -301,16 +330,31 @@ class LedgerTable(Gtk.Box):
         self.view.connect("activate", self._activate)
         self.view.connect("map", lambda *_: self._schedule_scroll())
         self.view.connect("unmap", lambda *_: self._cancel_navigation())
+        self.view.connect("unmap", lambda *_: self._close_context())
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._context_key)
+        self.view.add_controller(keys)
         self.scroll = scroller(self.view)
         self.scroll.get_vadjustment().connect("notify::page-size", lambda *_: self._schedule_scroll())
         self.header_scroll.set_hadjustment(self.scroll.get_hadjustment())
         self.scroll.get_hadjustment().connect("changed",
             lambda adjustment: self.layout.resize(adjustment.get_page_size()))
         self.append(self.scroll)
+        # Keep the native surface alive for GTK's pending tooltip queries.
+        self.context_popover = Gtk.PopoverMenu()
+        self.append(self.context_popover)
 
-    @staticmethod
-    def _setup(_factory, item):
-        item.set_child(Gtk.Box(orientation=Gtk.Orientation.VERTICAL))
+    def _setup(self, _factory, item):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        item.set_child(box)
+        click = Gtk.GestureClick(button=3)
+
+        def pressed(gesture, _count, x, y):
+            if self._popup_context(item, x, y):
+                gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+        click.connect("pressed", pressed)
+        box.add_controller(click)
 
     def _bind(self, _factory, item):
         record = item.get_item()
@@ -322,16 +366,97 @@ class LedgerTable(Gtk.Box):
 
         item.get_child().append(widget)
         saved = editor is None
+        if saved:
+            self.bound_items[record.identity] = item
+            if self.saved_transaction_id is not None and record.identity == self.saved_transaction_id:
+                widget.add_css_class("ledger-saved")
+
         item.set_selectable(saved and self.inline is None)
         item.set_activatable(saved and self.inline is None)
         item.get_child().set_sensitive(True)
         widget.set_sensitive(not self.busy and (editor is self.inline or self.inline is None))
 
-    @staticmethod
-    def _unbind(_factory, item):
+    def _unbind(self, _factory, item):
+        self._close_context()
+
+        record = item.get_item()
+        if record and self.bound_items.get(record.identity) is item:
+            self.bound_items.pop(record.identity, None)
+
         box = item.get_child()
         if child := box.get_first_child():
             box.remove(child)
+
+    def set_saved_transaction(self, identity):
+        previous = self.saved_transaction_id
+        if previous == identity:
+            return
+
+        self.saved_transaction_id = identity
+        for saved_id in (previous, identity):
+            if item := self.bound_items.get(saved_id):
+                widget = item.get_child().get_first_child()
+                if saved_id == identity:
+                    widget.add_css_class("ledger-saved")
+                else:
+                    widget.remove_css_class("ledger-saved")
+
+    def _context_key(self, _controller, key, _code, modifiers):
+        if key != Gdk.KEY_Menu and not (key == Gdk.KEY_F10 and modifiers & Gdk.ModifierType.SHIFT_MASK):
+            return False
+
+        root = self.get_root()
+        focus = root.get_focus() if isinstance(root, Gtk.Window) else None
+        if isinstance(focus, (Gtk.Text, Gtk.Entry)) or (
+            self.quick and focus and (focus is self.quick or focus.is_ancestor(self.quick))
+        ):
+            return False
+
+        if focus is not None:
+            for item in self.bound_items.values():
+                row = item.get_child().get_parent()
+                if focus is row or focus.is_ancestor(row):
+                    return self._popup_context(item, 20, 15)
+
+        for identity in self.selected_ids():
+            if item := self.bound_items.get(identity):
+                return self._popup_context(item, 20, 15)
+
+        return False
+
+    def _popup_context(self, item, x, y):
+        record = item.get_item()
+        if not self.on_context or not record or record.identity is None or self.busy or self.inline:
+            return False
+
+        position = item.get_position()
+        if not self.selection.is_selected(position):
+            self.selection.select_item(position, True)
+
+        result = self.on_context(record.identity)
+        if result is None:
+            return False
+
+        positioned, bounds = item.get_child().compute_bounds(self)
+        if not positioned:
+            return False
+
+        self._cancel_navigation()
+        self._close_context()
+        model, actions = result
+        popover = self.context_popover
+        popover.set_menu_model(model)
+        popover.insert_action_group("transaction", actions)
+        rectangle = Gdk.Rectangle()
+        rectangle.x, rectangle.y = int(bounds.get_x() + x), int(bounds.get_y() + y)
+        rectangle.width, rectangle.height = 1, 1
+        popover.set_pointing_to(rectangle)
+        popover.popup()
+        return True
+
+    def _close_context(self):
+        if self.context_popover.get_visible():
+            self.context_popover.popdown()
 
     def load_ledger(self, data, selected, account_type, *, quick, inline):
         self.data = data
@@ -351,6 +476,7 @@ class LedgerTable(Gtk.Box):
             self._reload()
 
     def _reload(self, selected=None):
+        self._close_context()
         position = self.scroll.get_vadjustment().get_value()
         self._cancel_navigation()
         selected = set(self.selected_ids() if selected is None else selected)
@@ -381,6 +507,9 @@ class LedgerTable(Gtk.Box):
 
     def set_busy(self, busy):
         self.busy = busy
+        if busy:
+            self._close_context()
+
         self.view.set_sensitive(not busy)
         if self.quick:
             self.quick.set_sensitive(not busy and self.inline is None)

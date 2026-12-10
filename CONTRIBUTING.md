@@ -44,7 +44,7 @@ PYTHONPATH=core .venv/bin/python -m scripts.create_demo_database --business /tmp
 On macOS, run `ASTERLING_PYTHON="$PWD/.venv/bin/python" swift test --package-path macos` for the Swift integration test. On Linux, run the GTK tests with a display.
 
 ```sh
-GSK_RENDERER=cairo PYTHONPATH=core:linux .venv/bin/python -m unittest tests.test_gtk
+G_DEBUG=fatal-criticals GSK_RENDERER=cairo PYTHONPATH=core:linux .venv/bin/python -m unittest tests.test_gtk
 ```
 
 On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK command with `xvfb-run -a env`.
@@ -114,9 +114,11 @@ The smoke script extracts the `.deb` or runs the source installer into a tempora
 
 On a headless machine, install `xvfb` and `xauth` and prefix the smoke commands with `xvfb-run -a`. The **Linux release packages** workflow compares three years of synthetic activity with hledger before building and saves the comparison evidence as a separate artifact. It checks `.deb` installation, reinstallation, GTK interactions, and removal on Ubuntu 24.04 on x86-64 and ARM64. It also tests the source installer on x86-64.
 
+The release workflow also installs the package in Debian 12 and runs the GTK interactions and package smoke checks against GTK 4.8. GTK critical messages fail the Linux checks. Before publishing, review the installed ledger, row menu, About dialog, and user guide on X11 and Wayland, including dark mode and large text.
+
 ## GitHub release checklist
 
-1. From the repository checkout, match the version in [the Python package](core/asterling_finance/__init__.py) and [project metadata](pyproject.toml). The first prerelease uses `0.1.0`, tag `v0.1.0`, and the [0.1.0 release notes](release-notes/v0.1.0.md). Database schema version 1 is the first supported baseline.
+1. From the repository checkout, match the version in [the Python package](core/asterling_finance/__init__.py) and [project metadata](pyproject.toml), and add `release-notes/v<version>.md` for the matching tag. Database schema version 1 is the first supported baseline.
 2. Smoke-test the packages you plan to ship. In a disposable book, import and reconcile a synthetic statement, export a report, and restore a backup. Copy the backup to the other platform, open it there, and compare balances and report totals.
 3. Confirm the destination is the GitHub repository for the release. Push the release commit and an annotated `v<version>` tag pointing to it. The **Prepare release draft** workflow builds and verifies both platforms on a tag push. For an existing tag, run **Prepare release draft** from the default branch in Actions and enter the tag. The standalone Linux and macOS workflows can still build test packages before tagging.
 4. After Linux and both macOS architectures pass verification, the workflow attaches the packages, source archive, and checksums to one draft release. It uses `release-notes/<tag>.md` when creating the draft if that file exists.

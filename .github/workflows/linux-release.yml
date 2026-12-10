@@ -16,6 +16,7 @@ permissions:
 
 env:
     RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+    G_DEBUG: fatal-criticals
 
 concurrency:
     group: linux-release-${{ inputs.release_tag || github.ref }}
@@ -155,3 +156,32 @@ jobs:
                   test ! -e /usr/share/python3/runtime.d/asterling-finance.rtupdate
                   test ! -e /usr/bin/asterling-finance
                   test -f "$RUNNER_TEMP/installed.db"
+
+    gtk48:
+        name: Verify minimum GTK version (Debian 12)
+        needs: build
+        runs-on: ubuntu-24.04
+        container: debian:12-slim
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.source_commit || github.sha }}
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-Linux
+                  path: dist/linux
+            - name: Install the package on Debian 12
+              run: |
+                  cd dist/linux
+                  sha256sum --check SHA256SUMS-linux.txt
+                  apt-get update
+                  apt-get install -y ./asterling-finance_*_all.deb python3-venv desktop-file-utils xvfb xauth dbus-x11 fonts-dejavu-core
+                  /usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk; assert (Gtk.get_major_version(), Gtk.get_minor_version()) == (4, 8)'
+            - name: Test installed GTK interactions
+              run: xvfb-run -a env GDK_BACKEND=x11 GSK_RENDERER=cairo PYTHONPATH=/usr/share/asterling-finance /usr/bin/python3 -m unittest tests.test_gtk
+            - name: Verify installed launcher and packaged workflows
+              run: |
+                  cd "$RUNNER_TEMP"
+                  xvfb-run -a env GDK_BACKEND=x11 GSK_RENDERER=cairo /usr/bin/asterling-finance --smoke-test "$RUNNER_TEMP/gtk48.db"
+                  xvfb-run -a /usr/bin/python3 "$GITHUB_WORKSPACE/scripts/smoke_linux_release.py" "$GITHUB_WORKSPACE"/dist/linux/asterling-finance_*_all.deb

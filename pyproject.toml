@@ -20,6 +20,7 @@ namespaces = false
 
 [tool.setuptools.package-data]
 asterling_finance = ["schema.sql", "ledger_totals.sql", "manual.md"]
+asterling_gtk = ["asterling.png"]
 
 [project.gui-scripts]
 asterling-finance = "asterling_gtk.app:main"

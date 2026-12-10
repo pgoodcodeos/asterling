@@ -88,7 +88,9 @@ class FinanceApplication(Gtk.Application):
         if action == "ledger.new_transaction":
             self.window.focus_quick()
         elif action == "ledger.edit_transaction":
-            self.window.edit_transaction()
+            self.window.edit_transaction(command.get("context", {}).get("transaction"))
+        elif action == "manage.about":
+            self.window.show_about()
         else:
             self.request(action, context=command.get("context", {}))
 
@@ -241,21 +243,34 @@ class FinanceApplication(Gtk.Application):
             if action != "ledger":
                 self.workflow.set_visible(False)
 
+            saved = response.get("saved_transaction_id", requested.get("saved_transaction_id"))
+            if saved is not None:
+                self.window.confirm_transaction(saved, wait=bool(response.get("followup")))
+
             if followup := response.get("followup"):
                 self.workflow.show_workflow(followup)
             else:
+                self.window.resume_save_confirmation()
                 self.open_pending()
         elif kind == "inline_edit":
             self.workflow.set_visible(False)
             self.window.start_edit(response)
         elif kind == "refresh":
+            if action == "files.undo":
+                self.window.clear_save_confirmation()
+
             if action == "ledger.delete_account":
                 self.window.drop_draft(requested["account"])
 
             self.workflow.set_visible(False)
-            self.request("dashboard", context={"after_undo": action == "files.undo"})
+            context = {"after_undo": action == "files.undo"}
+            if "saved_transaction_id" in response:
+                context["saved_transaction_id"] = response["saved_transaction_id"]
+
+            self.request("dashboard", context=context)
         else:
             if action == "files.restore" and kind == "notice":
+                self.window.clear_save_confirmation()
                 self.window.clear_drafts()
                 self.window.clear_filters(request=False)
                 self.selected = []
@@ -278,6 +293,7 @@ class FinanceApplication(Gtk.Application):
     def dismiss(self):
         response = self.workflow.response
         self.workflow.set_visible(False)
+        self.window.resume_save_confirmation()
         if response.get("refresh"):
             context = {"account": response["account"]} if "account" in response else {}
             self.request("dashboard", context=context)

@@ -1,0 +1,50 @@
+"""Menu layout checks that do not require GTK or a display."""
+
+import unittest
+from importlib.util import find_spec
+
+from asterling_finance.desktop.menu import menus
+
+if find_spec("asterling_gtk") is not None:
+    from asterling_gtk.menus import command_groups, display_title, title_key, transaction_context_groups
+
+
+@unittest.skipIf(find_spec("asterling_gtk") is None, "The Linux frontend is required")
+class GtkMenuTests(unittest.TestCase):
+    def test_grouping_preserves_every_command_and_sorts_each_section(self):
+        expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [3, 3],
+            "Transactions": [2, 5, 2, 7, 3], "Reports": [3, 5, 2, 2, 8, 1],
+            "Manage": [3, 5, 2, 2, 2], "Help": [1, 1]}
+        for name, commands in menus().items():
+            with self.subTest(menu=name):
+                groups = command_groups(name, commands)
+                self.assertEqual([len(group) for group in groups], expected_sizes[name])
+                self.assertCountEqual([id(item) for group in groups for item in group], [id(item) for item in commands])
+                for group in groups:
+                    titles = [display_title(item) for item in group]
+                    self.assertEqual(titles, sorted(titles, key=title_key))
+
+    def test_split_labels_follow_the_selection(self):
+        command = next(item for item in menus()["Transactions"] if item["action"] == "ledger.split")
+        self.assertEqual(display_title(command), "Edit Transaction Split…")
+        self.assertEqual(display_title(command, [{}]), "Split Transaction…")
+        self.assertEqual(display_title(command, [{"split": True}]), "Edit Split…")
+        self.assertEqual(display_title(command, [{"split_allocation": True}]), "Edit Original Split…")
+        self.assertEqual(display_title(command, [{}, {}]), "Edit Transaction Split…")
+
+    def test_context_menu_offers_state_transitions_and_separates_destructive_actions(self):
+        expected = {"posted": [("Mark Pending", "pending")], "pending": [("Mark Posted", "posted")],
+            "voided": [("Mark Pending", "pending"), ("Mark Posted", "posted")]}
+        for state, transitions in expected.items():
+            with self.subTest(state=state):
+                detail = {"clearance": "", "reviewed": False, "tax": False, "state": state}
+                groups = transaction_context_groups(42, detail, 2)
+                state_commands = [(item["title"], item["context"]["flags"]["state"]) for item in groups[1]
+                    if "state" in item["context"]["flags"]]
+                self.assertEqual(state_commands, transitions)
+                self.assertIn("Edit Selected Transactions…", [item["title"] for item in groups[0]])
+                destructive_titles = [item["title"] for item in groups[-1]]
+                self.assertIn("Delete Selected Transactions…", destructive_titles)
+                self.assertEqual("Void…" in destructive_titles, state != "voided")
+                for group in groups[:-1]:
+                    self.assertFalse(any(item["title"].startswith(("Delete", "Void")) for item in group))

@@ -22,9 +22,10 @@ if gi is not None and find_spec("asterling_gtk") is not None:
     from asterling_gtk.app import FinanceApplication
     from asterling_gtk.ledger import LedgerWindow
     from asterling_gtk.ledger_table import LedgerEntry
+    from asterling_gtk.user_guide import UserGuide, guide_blocks, inline_markup
     from asterling_gtk.widgets import date_entry
     from asterling_gtk.workflow import WorkflowWindow
-    from gi.repository import Gdk, Gio, GLib, Gtk
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 
 def descendants(widget):
@@ -33,6 +34,18 @@ def descendants(widget):
     while child:
         yield from descendants(child)
         child = child.get_next_sibling()
+
+
+def menu_leaves(model):
+    for index in range(model.get_n_items()):
+        section = model.get_item_link(index, "section")
+        if section is not None:
+            yield from menu_leaves(section)
+        else:
+            title = model.get_item_attribute_value(index, "label", None)
+            action = model.get_item_attribute_value(index, "action", None)
+            if title and action:
+                yield title.get_string(), action.get_string()
 
 
 @unittest.skipIf(Gtk is None, "GTK 4 and the Linux frontend are required")
@@ -379,14 +392,324 @@ class GtkTests(unittest.TestCase):
             for index in range(menu.get_n_items())
             if menu.get_item_attribute_value(index, "label", None).get_string() == "Transactions"
         )
-        menu_actions = {
-            transactions.get_item_attribute_value(index, "action", None).get_string()
-            for index in range(transactions.get_n_items())
-        }
+        menu_actions = {action for _title, action in menu_leaves(transactions)}
         self.assertIn("win.new-transaction-form", menu_actions)
         self.assertTrue(window.transaction_form.get_enabled())
         window.transaction_form.activate(None)
         self.app.request.assert_called_once_with("ledger.new_transaction")
+
+    def test_dashboard_refresh_reuses_status_choices_and_preserves_the_active_filter(self):
+        window = self.app.window
+        choices = window.status.get_model()
+        with patch.object(self.app, "filter") as refresh:
+            for status in ("Pending", "Reviewed", "All"):
+                with self.subTest(status=status):
+                    self.app.status = status
+                    response = self.app.session.dashboard({"account": self.app.account, "status": status})
+                    window.update(response, {})
+                    self.assertIs(window.status.get_model(), choices)
+                    self.assertEqual(window.status_text(), status)
+
+            refresh.assert_not_called()
+
+    def test_profit_shortcut_tracks_the_business_preference_without_rebinding_on_refresh(self):
+        window = self.app.window
+        business = self.app.session.service.business
+        expected_bindings = 0
+        with patch.object(self.app, "set_accels_for_action", wraps=self.app.set_accels_for_action) as bind:
+            for enabled in (False, True, True, False, False, True):
+                with self.subTest(enabled=enabled, bindings=expected_bindings):
+                    business.configure("Test Business", seed_categories=False, default_report=enabled)
+                    before = bool(self.app.get_accels_for_action(window.profit_action_name))
+                    window.update(self.app.session.dashboard({"account": self.app.account}), {})
+                    expected_bindings += before != enabled
+                    self.assertEqual(bind.call_count, expected_bindings)
+                    shortcuts = self.app.get_accels_for_action(window.profit_action_name)
+                    self.assertEqual(bool(shortcuts), enabled)
+                    if enabled:
+                        self.assertEqual(Gtk.accelerator_parse(shortcuts[0]),
+                            Gtk.accelerator_parse("<Primary><Shift>r"))
+
+    def test_user_guide_switches_topics_and_formats_lists(self):
+        response = self.app.session.dispatch({"action": "manage.manual"})
+        self.app.workflow.show_workflow(response)
+        guide = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, UserGuide))
+        self.assertEqual(guide.navigation.get_selected_row().get_index(), 0)
+        guide.navigation.select_row(guide.navigation.get_row_at_index(1))
+        texts = [widget.get_text() for widget in descendants(guide.content) if isinstance(widget, Gtk.Label)]
+        self.assertEqual(texts[0], "Import a statement")
+        self.assertIn("1.", texts)
+        self.assertIn("3.", texts)
+        self.assertFalse(any(text.startswith("1. Choose") for text in texts))
+        self.assertTrue(all(widget.get_selectable() for widget in descendants(guide.content)
+            if isinstance(widget, Gtk.Label) and widget.get_text() not in {"1.", "2.", "3."}))
+        guide.navigation.select_row(guide.navigation.get_row_at_index(2))
+        self.assertIn("•", [widget.get_text() for widget in descendants(guide.content) if isinstance(widget, Gtk.Label)])
+        self.assertEqual(guide_blocks("A paragraph\ncontinued.\n\n- One\n- Two"),
+            [("", "A paragraph continued."), ("•", "One"), ("•", "Two")])
+        self.assertEqual(inline_markup("**Bold** *italic* `<tag>` & text"),
+            "<b>Bold</b> <i>italic</i> <tt>&lt;tag&gt;</tt> &amp; text")
+
+    def test_native_about_has_version_and_license_and_is_reused(self):
+        from asterling_finance import __version__
+
+        self.app.invoke({"action": "manage.about"})
+        about = self.app.window.about
+        self.assertIsInstance(about, Gtk.AboutDialog)
+        self.assertEqual(about.get_program_name(), "ASterling Finance")
+        self.assertEqual(about.get_version(), __version__)
+        self.assertEqual(about.get_license_type(), Gtk.License.APACHE_2_0)
+        self.assertIsInstance(about.get_logo(), Gdk.Texture)
+        self.assertEqual((about.get_logo().get_width(), about.get_logo().get_height()), (128, 128))
+        self.assertIs(about.get_transient_for(), self.app.window)
+        about.set_visible(False)
+        self.app.invoke({"action": "manage.about"})
+        self.assertIs(self.app.window.about, about)
+        self.app.request.assert_not_called()
+
+    def test_guide_accessibility_roles_are_local_to_headings(self):
+        guide = UserGuide([{"title": "A topic", "body": "A paragraph."}])
+        heading = guide.content.get_first_child()
+        self.assertEqual(heading.get_accessible_role(), Gtk.AccessibleRole.HEADING)
+        self.assertEqual(heading.get_next_sibling().get_accessible_role(), Gtk.AccessibleRole.LABEL)
+        self.assertEqual(Gtk.Label(label="Unrelated label").get_accessible_role(), Gtk.AccessibleRole.LABEL)
+
+    def test_keyboard_context_menu_targets_focused_unselected_row(self):
+        first, second = self.populate_ledger()
+        table = self.app.window.table
+        table.selection.select_item(0, True)
+        table.bound_items[second].get_child().get_parent().grab_focus()
+        self.assertTrue(table._context_key(None, Gdk.KEY_Menu, 0, Gdk.ModifierType(0)))
+        self.assertEqual(self.app.selected, [second])
+        table._close_context()
+
+    def test_context_menu_cancels_delayed_draft_focus(self):
+        first, _ = self.populate_ledger()
+        table = self.app.window.table
+        with patch.object(self.app.window.quick, "focus_payee") as focus:
+            table.focus_editor(self.app.window.quick)
+            self.assertTrue(table._popup_context(table.bound_items[first], 10, 10))
+            self.settle()
+            focus.assert_not_called()
+
+        table._close_context()
+
+    def test_context_action_uses_selection_captured_when_opened(self):
+        first, second = self.populate_ledger()
+        window = self.app.window
+        window._transactions_selected([first])
+        model, actions = window.transaction_menu(first)
+        command = dict(menu_leaves(model))["Mark Reviewed"].split(".", 1)[1]
+        window._transactions_selected([second])
+        self.app.request.side_effect = lambda action, values=None, context=None: self.app.session.dispatch({
+            "action": action, "values": values or {}, "context": context or {}})
+        actions.lookup_action(command).activate(None)
+        self.app.request.assert_called_once_with("ledger.flags",
+            context={"flags": {"reviewed": True}, "selected": [first]})
+        self.assertTrue(self.app.session.service.get_transaction(first).is_reviewed)
+        self.assertFalse(self.app.session.service.get_transaction(second).is_reviewed)
+
+    def test_busy_ledger_dismisses_its_context_menu(self):
+        first, _ = self.populate_ledger()
+        table = self.app.window.table
+        self.assertTrue(table._popup_context(table.bound_items[first], 10, 10))
+        table.set_busy(True)
+        self.assertFalse(table.context_popover.get_visible())
+
+    def test_context_action_completes_after_busy_dismisses_the_popover(self):
+        first, _ = self.populate_ledger()
+        # The regular fixture opens SQLite on this thread; the real app owns it
+        # on its worker. Reopen it there before exercising an asynchronous action.
+        path = self.app.session.database.path
+        self.app.session.close()
+        self.app.executor.submit(self.app.session.open, path).result()
+        self.addCleanup(lambda: self.app.executor.submit(self.app.session.close).result())
+        table = self.app.window.table
+        self.assertTrue(table._popup_context(table.bound_items[first], 10, 10))
+        popover = table.context_popover
+        action = dict(menu_leaves(popover.get_menu_model()))["Mark Reviewed"]
+        with patch.object(self.app, "request", FinanceApplication.request.__get__(self.app)):
+            self.assertTrue(popover.activate_action(action, None))
+            self.assertFalse(table.context_popover.get_visible())
+            for _attempt in range(10):
+                self.settle(100)
+                if not self.app.busy:
+                    break
+
+            self.assertFalse(self.app.busy)
+            self.assertTrue(self.app.window.details[first]["reviewed"])
+
+        self.assertTrue(self.app.executor.submit(
+            lambda: self.app.session.service.get_transaction(first).is_reviewed).result())
+
+    def test_save_feedback_fits_a_narrow_window_with_pagination_and_large_text(self):
+        settings = Gtk.Settings.get_default()
+        original = settings.get_property("gtk-font-name")
+        self.addCleanup(settings.set_property, "gtk-font-name", original)
+        settings.set_property("gtk-font-name", "Sans 18")
+        self.app.session.ledger_page_size = 2
+        identities = self.long_ledger()
+        window = self.app.window
+        window.set_default_size(900, 600)
+        window.update(self.app.session.dashboard({"account": self.app.account,
+            "ledger_before": ("2026-11-01", identities[-2])}), {})
+        self.settle()
+        before = window.get_width()
+        window.confirm_transaction(window.table.data["ids"][0])
+        self.settle()
+        self.assertLessEqual(window.get_width(), before)
+        success, bounds = window.save_status.compute_bounds(window)
+        self.assertTrue(success)
+        self.assertGreaterEqual(bounds.get_x(), 0)
+        self.assertLessEqual(bounds.get_x() + bounds.get_width(), window.get_width())
+
+    def test_split_labels_update_in_both_menus_without_changing_action_shortcuts(self):
+        first, _ = self.populate_ledger()
+        window = self.app.window
+        root = window.menu.get_menu_model()
+        transactions = root.get_item_link(2, "submenu")
+        window._transactions_selected([first])
+        self.assertIn("Split Transaction…", dict(menu_leaves(window.more.get_menu_model())))
+        service = self.app.session.service
+        service.set_transaction_splits(first,
+            (TransactionSplit("Groceries", -4000), TransactionSplit("Household", -3832)))
+        window.update(self.app.session.dashboard({"account": self.app.account}), {})
+        self.assertIn("Edit Split…", dict(menu_leaves(window.more.get_menu_model())))
+        self.assertIs(window.menu.get_menu_model(), root)
+        self.assertIs(root.get_item_link(2, "submenu"), transactions)
+        self.assertIn("Edit Split…", dict(menu_leaves(transactions)))
+        self.assertEqual(Gtk.accelerator_parse(self.app.get_accels_for_action("win.transactions-0")[0]),
+            Gtk.accelerator_parse("<Primary><Shift>n"))
+
+    def test_save_confirmation_highlights_only_the_saved_row_and_expires(self):
+        first, second = self.populate_ledger()
+        window = self.app.window
+        window.confirm_transaction(first)
+        self.assertTrue(window.save_status.get_visible())
+        self.assertEqual(window.save_message.get_text(), "Transaction saved")
+        entry = window.table.bound_items[first].get_child().get_first_child()
+        other = window.table.bound_items[second].get_child().get_first_child()
+        self.assertTrue(entry.has_css_class("ledger-saved"))
+        self.assertFalse(other.has_css_class("ledger-saved"))
+        window.confirm_transaction(second)
+        self.assertFalse(entry.has_css_class("ledger-saved"))
+        self.assertTrue(other.has_css_class("ledger-saved"))
+        self.settle(2100)
+        self.assertIsNone(window.saved_transaction_id)
+        self.assertFalse(window.save_status.get_visible())
+        self.assertFalse(other.has_css_class("ledger-saved"))
+
+    def test_save_confirmation_waits_for_followup_and_survives_refresh(self):
+        first, _ = self.populate_ledger()
+        response = self.app.session.dashboard({"account": self.app.account})
+        response.update(saved_transaction_id=first, followup={"kind": "notice", "title": "Classify entries"})
+        self.app._receive(response, "ledger.new_transaction", {})
+        window = self.app.window
+        self.assertFalse(window.save_status.get_visible())
+        self.assertEqual(window.save_source, 0)
+        self.app.dismiss()
+        self.assertTrue(window.save_status.get_visible())
+        self.assertEqual(window.saved_transaction_id, first)
+        self.assertGreater(window.save_source, 0)
+        response = self.app.session.dashboard({"account": self.app.account})
+        self.app._receive(response, "dashboard", {})
+        self.assertTrue(window.save_status.get_visible())
+
+    def test_transfer_refresh_passes_saved_identity_and_undo_clears_confirmation(self):
+        first, _ = self.populate_ledger()
+        self.app._receive({"kind": "refresh", "saved_transaction_id": first}, "ledger.transfer", {})
+        self.app.request.assert_called_once_with("dashboard", context={"after_undo": False,
+            "saved_transaction_id": first})
+        response = self.app.session.dashboard({"account": self.app.account})
+        self.app._receive(response, "dashboard", {"saved_transaction_id": first})
+        self.assertEqual(self.app.window.saved_transaction_id, first)
+        self.assertTrue(self.app.window.save_status.get_visible())
+        self.app._receive({"kind": "refresh"}, "files.undo", {})
+        self.assertIsNone(self.app.window.saved_transaction_id)
+        self.assertFalse(self.app.window.save_status.get_visible())
+
+    def test_context_menu_preserves_multiselection_and_selects_an_unselected_row(self):
+        first, second = self.populate_ledger()
+        table = self.app.window.table
+        table.selection.select_all()
+        self.assertTrue(table._popup_context(table.bound_items[first], 10, 10))
+        self.assertEqual(self.app.selected, [first, second])
+        self.assertIn("Edit Selected Transactions…", dict(menu_leaves(table.context_popover.get_menu_model())))
+        table._close_context()
+        table.selection.select_item(0, True)
+        self.assertTrue(table._popup_context(table.bound_items[second], 10, 10))
+        self.assertEqual(self.app.selected, [second])
+        actions = dict(menu_leaves(table.context_popover.get_menu_model()))
+        table.context_popover.activate_action(actions["Mark Reviewed"], None)
+        self.app.request.assert_called_once_with("ledger.flags",
+            context={"flags": {"reviewed": True}, "selected": [second]})
+        table._close_context()
+        table.view.grab_focus()
+        self.assertTrue(table._context_key(None, Gdk.KEY_F10, 0, Gdk.ModifierType.SHIFT_MASK))
+        table._close_context()
+        self.assertTrue(table._context_key(None, Gdk.KEY_Menu, 0, Gdk.ModifierType(0)))
+        table._close_context()
+        table.set_busy(True)
+        self.assertFalse(table._context_key(None, Gdk.KEY_Menu, 0, Gdk.ModifierType(0)))
+
+    def test_new_and_edited_entries_confirm_but_unchanged_edits_do_not(self):
+        window = self.app.window
+        values = {"date": "2026-11-01", "payee": "Shop", "debit": "1.00", "category": "Supplies"}
+        context = {"account": self.app.account, "quick": True}
+        window.quick.fields["payee"].set_text("Shop")
+        response = self.app.session.dispatch({"action": "ledger.new_transaction", "values": values,
+            "context": context})
+        self.app._receive(response, "ledger.new_transaction", context)
+        identity = response["saved_transaction_id"]
+        self.assertEqual(window.saved_transaction_id, identity)
+        self.assertEqual(window.quick.fields["payee"].get_text(), "")
+        window.clear_save_confirmation()
+        context = {"account": self.app.account, "transaction": identity}
+        response = self.app.session.dispatch({"action": "ledger.edit_transaction", "values": values,
+            "context": context})
+        self.app._receive(response, "ledger.edit_transaction", context)
+        self.assertIsNone(window.saved_transaction_id)
+        values["memo"] = "Corrected"
+        response = self.app.session.dispatch({"action": "ledger.edit_transaction", "values": values,
+            "context": context})
+        self.app._receive(response, "ledger.edit_transaction", context)
+        self.assertEqual(window.saved_transaction_id, identity)
+
+    def test_context_menu_keeps_reconciled_entries_and_split_allocations_protected(self):
+        first, _ = self.populate_ledger()
+        window = self.app.window
+        window._transactions_selected([first])
+        window.details[first].update(clearance="reconciled", attachments=0)
+        model, actions = window.transaction_menu(first)
+        commands = dict(menu_leaves(model))
+        for title in ("Mark Cleared", "Mark Pending", "Void…", "Save Attachment As…", "Delete Attachment…"):
+            action = commands[title].split(".", 1)[1]
+            self.assertFalse(actions.lookup_action(action).get_enabled(), title)
+
+        window.details[first].update(clearance="", split_allocation=True, can_split=True)
+        model, actions = window.transaction_menu(first)
+        commands = dict(menu_leaves(model))
+        self.assertNotIn("Edit Transaction", commands)
+        self.assertTrue(actions.lookup_action(commands["Edit Original Split…"].split(".", 1)[1]).get_enabled())
+        for title in ("Delete Selected Transactions…", "Mark Pending", "Void…"):
+            self.assertFalse(actions.lookup_action(commands[title].split(".", 1)[1]).get_enabled(), title)
+
+    def test_changing_books_or_accounts_and_restoring_clears_saved_feedback(self):
+        first, _ = self.populate_ledger()
+        window = self.app.window
+        window.confirm_transaction(first)
+        response = self.app.session.dispatch({"action": "ledger.account", "values": {
+            "name": "Savings", "type": "Savings", "balance": "0"}})
+        window.update(response, {})
+        self.assertIsNone(window.saved_transaction_id)
+        window.confirm_transaction(first)
+        response = self.app.session.dispatch({"action": "open", "values": {
+            "path": str(Path(self.temporary.name) / "another.db"), "create": True}})
+        window.update(response, {})
+        self.assertIsNone(window.saved_transaction_id)
+        window.confirm_transaction(first)
+        self.app._receive({"kind": "notice", "title": "Database Restored", "refresh": True}, "files.restore", {})
+        self.assertIsNone(window.saved_transaction_id)
 
     def test_compact_empty_ledgers_keep_entry_and_message_visible(self):
         window = self.app.window
@@ -490,6 +813,22 @@ class GtkTests(unittest.TestCase):
                         success, bounds = control.compute_bounds(table)
                         self.assertTrue(success)
                         self.assertAlmostEqual(bounds.get_width(), reference.get_width(), delta=1)
+
+    def test_font_metrics_reserve_configured_size_during_font_animation(self):
+        settings = Gtk.Settings.get_default()
+        self.addCleanup(settings.set_property, "gtk-font-name", settings.get_property("gtk-font-name"))
+        settings.set_property("gtk-font-name", "Sans 18")
+        table = self.app.window.table
+        context = table.get_pango_context()
+        self.addCleanup(context.set_font_description, context.get_font_description().copy())
+        context.set_font_description(Pango.FontDescription.from_string("Sans 10"))
+        table.layout.measure()
+
+        sample = table.create_pango_layout("-$123,456.78")
+        sample.set_font_description(Pango.FontDescription.from_string("Sans 18"))
+        self.assertGreaterEqual(table.layout.text_width("-$123,456.78"), sample.get_pixel_size()[0])
+        sample.set_text("Ag", -1)
+        self.assertGreaterEqual(table.layout.line_height, sample.get_pixel_size()[1] + 8)
 
     def test_columns_align_and_preserve_dates_and_money_at_large_text_and_narrow_sizes(self):
         self.populate_ledger()
@@ -798,7 +1137,7 @@ class GtkTests(unittest.TestCase):
     def test_scroll_fallback_does_not_need_the_new_gtk_scroll_api(self):
         self.long_ledger()
         table = self.app.window.table
-        with patch.object(table.view, "scroll_to", None):
+        with patch.object(table.view, "scroll_to", None, create=True):
             table.focus_row(0)
             self.settle()
 

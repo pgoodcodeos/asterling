@@ -50,6 +50,8 @@ class LinuxPackageTests(unittest.TestCase):
             self.assertEqual((root / "usr/bin/asterling-finance").stat().st_mode & 0o777, 0o755)
             self.assertTrue((root / "usr/share/man/man1/asterling-finance.1.gz").is_file())
             self.assertTrue((root / "usr/share/doc/asterling-finance/changelog.gz").is_file())
+            self.assertEqual((root / "usr/share/asterling-finance/asterling_gtk/asterling.png").read_bytes(),
+                (ROOT / "assets/asterling.png").read_bytes())
             for name in ("DEBIAN/postinst", "DEBIAN/prerm", "usr/share/python3/runtime.d/asterling-finance.rtupdate"):
                 self.assertEqual((root / name).stat().st_mode & 0o777, 0o755)
 

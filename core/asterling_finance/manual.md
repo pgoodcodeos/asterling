@@ -6,6 +6,8 @@ Use the plus button beside Accounts or choose Accounts → New Account. Enter a 
 
 Pick an account to see up to 250 of its latest entries. Choose Older Transactions to open an earlier page. Use the entry row to add a transaction, or double-click a saved row to edit it. The balance includes pending transactions. Voided transactions stay visible and have no effect on the balance. To keep an account's history while removing it from active totals, choose Accounts → Archive Current Account.
 
+A brief “Transaction saved” message confirms a saved entry, edit, or transfer. Right-click a saved row for transaction, status, and attachment actions. On Linux, you can also select a row and press Shift+F10 or the Menu key to open these actions.
+
 Enter a search term of at least three characters in the ledger filter to search the account's full history. To search a single field, use a prefix such as payee:grocer. The supported prefixes are payee:, category:, label:, and memo:. Choose Transactions → Search All Transactions to search across accounts or filter by date, amount, or status.
 
 ## Import a statement
