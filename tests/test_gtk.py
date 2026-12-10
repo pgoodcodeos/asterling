@@ -414,21 +414,43 @@ class GtkTests(unittest.TestCase):
 
     def test_profit_shortcut_tracks_the_business_preference_without_rebinding_on_refresh(self):
         window = self.app.window
+        menu = window.menu.get_menu_model()
+        window.present()
+        self.settle()
         business = self.app.session.service.business
         expected_bindings = 0
+        expected_shortcut = Gtk.accelerator_parse("<Primary><Shift>r")
+
+        def check_report_menu(enabled):
+            # Check the displayed shortcut and dispatch through the menu item.
+            item = next(widget for widget in descendants(window.menu)
+                if widget.find_property("text") and widget.get_property("text") == "Business Profit & Loss…")
+            accelerator = item.get_property("accel")
+            self.assertEqual(Gtk.accelerator_parse(accelerator) if accelerator else None,
+                expected_shortcut if enabled else None)
+
+            self.app.request.reset_mock()
+            item.emit("clicked")
+            self.app.request.assert_called_once_with("reports.run", context={"mode": "profit"})
+
         with patch.object(self.app, "set_accels_for_action", wraps=self.app.set_accels_for_action) as bind:
             for enabled in (False, True, True, False, False, True):
                 with self.subTest(enabled=enabled, bindings=expected_bindings):
                     business.configure("Test Business", seed_categories=False, default_report=enabled)
                     before = bool(self.app.get_accels_for_action(window.profit_action_name))
+                    first_menu_item = window.menu.get_first_child()
                     window.update(self.app.session.dashboard({"account": self.app.account}), {})
+                    self.assertIs(window.menu.get_menu_model(), menu)
+                    if enabled or not before:
+                        self.assertIs(window.menu.get_first_child(), first_menu_item)
+
                     expected_bindings += before != enabled
                     self.assertEqual(bind.call_count, expected_bindings)
                     shortcuts = self.app.get_accels_for_action(window.profit_action_name)
-                    self.assertEqual(bool(shortcuts), enabled)
-                    if enabled:
-                        self.assertEqual(Gtk.accelerator_parse(shortcuts[0]),
-                            Gtk.accelerator_parse("<Primary><Shift>r"))
+                    self.assertEqual([Gtk.accelerator_parse(shortcut) for shortcut in shortcuts],
+                        [expected_shortcut] if enabled else [])
+
+                    check_report_menu(enabled)
 
     def test_user_guide_switches_topics_and_formats_lists(self):
         response = self.app.session.dispatch({"action": "manage.manual"})

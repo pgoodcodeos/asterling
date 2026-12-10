@@ -12,6 +12,7 @@ jobs:
         runs-on: ubuntu-24.04
         env:
             G_DEBUG: fatal-criticals
+            GTK_A11Y: none
         steps:
             - uses: actions/checkout@v4
             - name: Install GTK
@@ -25,7 +26,7 @@ jobs:
             - name: Run core tests
               run: .venv/bin/python -m unittest discover -s tests -t .
             - name: Run GTK interaction tests
-              run: xvfb-run -a env GSK_RENDERER=cairo .venv/bin/python -m unittest tests.test_gtk
+              run: xvfb-run -a env GSK_RENDERER=cairo .venv/bin/python -m unittest -v tests.test_gtk
             - name: Start the GTK application
               run: |
                   cd "$RUNNER_TEMP"
