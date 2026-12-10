@@ -1,6 +1,7 @@
 import json
 import os
 from contextlib import contextmanager
+from fcntl import LOCK_EX, flock
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
@@ -17,7 +18,38 @@ from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 DOMAINS = {"files": files, "imports": imports, "ledger": ledger, "manage": manage, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
+DATABASE_HISTORY_PATH = DEFAULT_DATABASE.with_name("database-history.json")
 MAX_DATABASE_PREFERENCE_BYTES = 64 * 1024
+
+
+def _read_database_preference(settings, *, max_bytes=None):
+    descriptor = os.open(settings, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("The database preference is not a regular file.")
+
+        data = stream.read(max_bytes + 1 if max_bytes is not None else -1)
+
+    if max_bytes is not None and len(data) > max_bytes:
+        raise ValueError("The database preference file is too large.")
+
+    try:
+        return json.loads(data)
+    except RecursionError as exc:
+        raise ValueError("The database preference is nested too deeply.") from exc
+
+
+def _write_database_preference(settings, record):
+    with private_output(settings) as temporary:
+        temporary.write_text(json.dumps(record), encoding="utf-8")
+
+
+def _absolute_database_path(value):
+    if not isinstance(value, str) or "\x00" in value:
+        return None
+
+    path = Path(value)
+    return path if path.is_absolute() else None
 
 
 class Session:
@@ -36,6 +68,9 @@ class Session:
 
     def open(self, path=DEFAULT_DATABASE, *, create=False, business_name="", remember=False):
         path = Path(path).expanduser()
+        if not create and not path.is_file():
+            raise FileNotFoundError(f"Database not found: {path}")
+
         if self.database and path.resolve() == self.database.path:
             if create:
                 raise FileExistsError("Choose a new database filename.")
@@ -44,9 +79,6 @@ class Session:
                 self._remember_database()
 
             return
-
-        if not create and not path.is_file():
-            raise FileNotFoundError(f"Database not found: {path}")
 
         new = None
         try:
@@ -70,7 +102,9 @@ class Session:
 
     @staticmethod
     def check_database_destination(path):
-        if path.resolve() in {LAST_DATABASE_PATH.resolve(), STARTUP_DATABASE_PATH.resolve()}:
+        preferences = (LAST_DATABASE_PATH, STARTUP_DATABASE_PATH, DATABASE_HISTORY_PATH,
+            DATABASE_HISTORY_PATH.with_suffix(".lock"))
+        if path.resolve() in {settings.resolve() for settings in preferences}:
             raise ValueError("Choose a filename other than an ASterling preference file.")
 
     def _create_database(self, path, business_name):
@@ -113,48 +147,98 @@ class Session:
 
     @staticmethod
     def _read_database_path(settings):
-        if not S_ISREG(settings.lstat().st_mode):
-            raise ValueError("The database preference is not a regular file.")
+        try:
+            record = _read_database_preference(settings, max_bytes=MAX_DATABASE_PREFERENCE_BYTES)
+        except FileNotFoundError:
+            return None
 
-        with settings.open("rb") as stream:
-            data = stream.read(MAX_DATABASE_PREFERENCE_BYTES + 1)
-
-        if len(data) > MAX_DATABASE_PREFERENCE_BYTES:
-            raise ValueError("The database preference file is too large.")
-
-        record = json.loads(data)
         if not isinstance(record, dict) or "path" not in record:
             raise ValueError("Expected an ASterling database preference.")
 
-        value = record["path"]
-        if value is None:
+        if record["path"] is None:
             return None
 
-        path = Path(value) if isinstance(value, str) else None
-        if path is None or not path.is_absolute():
+        path = _absolute_database_path(record["path"])
+        if path is None:
             raise ValueError("Expected an absolute database path.")
 
         return path
 
     def _save_database_path(self, settings, path):
         # Preserve any unrelated file at the settings path.
+        if path != self._read_database_path(settings):
+            settings.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write_database_preference(settings, {"path": str(path) if path is not None else None})
+
+    def _last_database(self):
         try:
-            previous = self._read_database_path(settings)
-        except FileNotFoundError:
-            previous = None
-
-        if path == previous:
-            return
-
-        settings.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with private_output(settings) as temporary:
-            temporary.write_text(json.dumps({"path": str(path) if path is not None else None}), encoding="utf-8")
+            return self._read_database_path(LAST_DATABASE_PATH)
+        except (OSError, ValueError):
+            return None
 
     def _remember_database(self):
+        path = self.database.path
+        self._remember_database_history(path)
         try:
-            self._save_database_path(LAST_DATABASE_PATH, self.database.path)
+            self._save_database_path(LAST_DATABASE_PATH, path)
         except (OSError, ValueError) as exc:
             report_exception("Could not remember the open database", exc)
+
+    def _remember_database_history(self, path):
+        lock = DATABASE_HISTORY_PATH.with_suffix(".lock")
+        try:
+            DATABASE_HISTORY_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(descriptor, "wb") as stream:
+                if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("The database history lock is not a regular file.")
+
+                # Merge updates from other app instances before publishing a complete list.
+                flock(stream, LOCK_EX)
+                records = self._read_database_history()
+                paths = [path, self._last_database(), *self._database_history_paths(records)]
+                updated = list(dict.fromkeys(str(item) for item in paths if item is not None))
+                if updated != records:
+                    _write_database_preference(DATABASE_HISTORY_PATH, {"paths": updated})
+        except (OSError, ValueError) as exc:
+            report_exception("Could not update database history", exc)
+
+    @staticmethod
+    def _read_database_history():
+        try:
+            record = _read_database_preference(DATABASE_HISTORY_PATH)
+        except FileNotFoundError:
+            return []
+
+        paths = record.get("paths") if isinstance(record, dict) else None
+        if not isinstance(paths, list):
+            raise ValueError("Expected an ASterling database history.")
+
+        return paths
+
+    @staticmethod
+    def _database_history_paths(records):
+        for record in records:
+            if path := _absolute_database_path(record):
+                yield path
+
+    def known_databases(self):
+        current = self.database.path if self.database else None
+        paths = [current, self._last_database()]
+        try:
+            paths.extend(self._database_history_paths(self._read_database_history()))
+        except (OSError, ValueError) as exc:
+            report_exception("Could not read database history", exc)
+
+        available = []
+        for path in dict.fromkeys(paths):
+            try:
+                if path is not None and path.is_file():
+                    available.append(path)
+            except OSError:
+                continue
+
+        return available
 
     def startup_database(self):
         try:
@@ -178,17 +262,12 @@ class Session:
         if path is None:
             path = self.startup_database()
 
-        remember = path is not None
         if path is None:
-            try:
-                path = self._read_database_path(LAST_DATABASE_PATH) or DEFAULT_DATABASE
-            except (OSError, ValueError):
-                path = DEFAULT_DATABASE
-
+            path = self._last_database() or DEFAULT_DATABASE
             if not path.is_file():
                 return {"kind": "welcome"}
 
-        self.open(path, remember=remember)
+        self.open(path, remember=True)
         return self.dashboard(context)
 
     @staticmethod

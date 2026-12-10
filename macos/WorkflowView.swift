@@ -108,7 +108,7 @@ struct WorkflowView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(workflow.fields.indices, id: \.self) { index in
                             let field = workflow.fields[index]
-                            if (field["visible_when"] as? String).map({ values[$0] as? Bool == true }) ?? true {
+                            if isVisible(field) {
                                 editor(field)
                                 if let hint = field["hint"] as? String {
                                     Text(hint).font(.callout).foregroundStyle(.secondary)
@@ -147,6 +147,16 @@ struct WorkflowView: View {
                 footer(difference: difference)
             }.disabled(model.busy)
         }.padding(22).frame(width: width).interactiveDismissDisabled(model.busy)
+    }
+
+    private func isVisible(_ field: Object) -> Bool {
+        guard let key = field["visible_when"] as? String else { return true }
+
+        if let expected = field["visible_value"] as? String {
+            return values[key] as? String == expected
+        }
+
+        return values[key] as? Bool == true
     }
 
     @ViewBuilder private func footer(difference: Decimal?) -> some View {
