@@ -119,6 +119,26 @@ class GtkTests(unittest.TestCase):
         self.assertTrue(self.app.workflow._close())
         self.app.request.assert_called_once_with("reports.return")
 
+    def test_open_database_reveals_file_picker_only_for_other(self):
+        view = self.app.session.dispatch({"action": "files.open"})
+        self.app.workflow.show_workflow(view)
+        widgets = list(descendants(self.app.workflow))
+        selection = next(widget for widget in widgets if isinstance(widget, Gtk.DropDown))
+        entry = next(widget for widget in widgets if isinstance(widget, Gtk.Entry) and widget.get_activates_default())
+        file_field = entry.get_parent().get_parent()
+        saved_index = selection.get_selected()
+        self.assertFalse(file_field.get_visible())
+
+        selection.set_selected(len(view["fields"][0]["options"]) - 1)
+        self.assertTrue(file_field.get_visible())
+        entry.set_text("/tmp/Other.db")
+        self.app.workflow._submit()
+        self.app.request.assert_called_once_with(
+            "files.open", {"database": "", "path": "/tmp/Other.db", "_confirmed": True}, {})
+
+        selection.set_selected(saved_index)
+        self.assertFalse(file_field.get_visible())
+
     def test_escape_dismisses_workflow_but_waits_for_busy_action(self):
         self.app.dismiss = Mock()
         self.app.workflow.show_workflow({"kind": "notice", "title": "Done"})

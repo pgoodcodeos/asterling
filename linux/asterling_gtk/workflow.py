@@ -67,18 +67,11 @@ class WorkflowWindow(Gtk.Window):
         fields = response.get("fields", [])
         if fields:
             items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            toggles = {}
+            selectors = {}
             for spec in fields:
-                widget, getter = self._editor(spec)
+                widget, getter = self._editor(spec, selectors)
                 self.inputs[spec["key"]] = getter
-                if spec["kind"] == "toggle":
-                    toggles[spec["key"]] = widget
-
-                if condition := toggles.get(spec.get("visible_when")):
-                    widget.set_visible(condition.get_active())
-                    condition.connect("toggled", lambda toggle, dependent=widget: dependent.set_visible(
-                        toggle.get_active()))
-
+                self._bind_visibility(widget, spec, selectors)
                 items.append(widget)
                 if spec.get("hint"):
                     hint = label(spec["hint"], secondary=True)
@@ -163,21 +156,40 @@ class WorkflowWindow(Gtk.Window):
         values["_confirmed"] = True
         self.app.request(self.response["action"], values, self.response["context"])
 
-    def _editor(self, spec):
+    def _bind_visibility(self, widget, spec, selectors):
+        key = spec.get("visible_when")
+        if key not in selectors:
+            return
+
+        control, signal = selectors[key]
+        read_value = self.inputs[key]
+        expected = spec.get("visible_value", True)
+
+        def update_visibility(*_):
+            widget.set_visible(read_value() == expected)
+
+        update_visibility()
+        control.connect(signal, update_visibility)
+
+    def _editor(self, spec, selectors):
         kind, value, title = spec["kind"], spec["value"], spec["label"]
         options = spec.get("options", [])
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         if kind == "toggle":
             switch = Gtk.CheckButton(label=title, active=value)
+            selectors[spec["key"]] = (switch, "toggled")
             return switch, switch.get_active
 
         caption = label(title, secondary=True)
         container.append(caption)
         if kind == "choice":
             widget = Gtk.DropDown.new_from_strings([item["label"] for item in options])
+            selectors[spec["key"]] = (widget, "notify::selected")
             values = [item["value"] for item in options]
-            if value in values:
+            try:
                 widget.set_selected(values.index(value))
+            except ValueError:
+                pass
 
             if (
                 spec["key"] == "attachment"
@@ -186,8 +198,12 @@ class WorkflowWindow(Gtk.Window):
             ):
                 self.attachment_choices = widget
 
+            def selected_value():
+                index = widget.get_selected()
+                return values[index] if index < len(values) else ""
+
             container.append(widget)
-            return container, lambda: values[widget.get_selected()] if widget.get_selected() < len(values) else ""
+            return container, selected_value
 
         if kind == "checks":
             choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)

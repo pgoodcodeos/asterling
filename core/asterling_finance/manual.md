@@ -63,7 +63,7 @@ Business databases also offer these reports:
 
 ## Back up and restore
 
-Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to switch between books, or Save As to copy the open database and switch to the copy.
+Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to pick a database you previously created or opened. Choose Other… to browse for a file. Use File → Save As to copy the open database and switch to the copy.
 
 Use File → Back Up Database to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose File → Restore Database. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
 

@@ -25,6 +25,8 @@ def database_settings(tmp_path, monkeypatch):
     monkeypatch.setattr("asterling_finance.desktop.session.LAST_DATABASE_PATH", default.with_name("last-database.json"))
     monkeypatch.setattr("asterling_finance.desktop.session.STARTUP_DATABASE_PATH",
         default.with_name("startup-database.json"))
+    monkeypatch.setattr("asterling_finance.desktop.session.DATABASE_HISTORY_PATH",
+        default.with_name("database-history.json"))
     return default
 
 
@@ -114,6 +116,108 @@ def test_startup_preserves_existing_default_and_new_business_setup_is_optional(t
         result = submit(session, creation, path=str(business_path), business=True, name=" Sample Studio ")
         assert result["business"] == "Sample Studio"
         assert "App Sales" in session.service.list_categories()
+    finally:
+        session.shutdown()
+
+
+def test_open_offers_saved_databases_and_accepts_other_paths(tmp_path, database_settings):
+    personal = tmp_path / "Personal" / "Books.db"
+    business = tmp_path / "Business" / "Books.db"
+    external = tmp_path / "External.db"
+    backup = tmp_path / "Backup.db"
+    Database(external).close()
+    session = Session()
+    try:
+        assert [field["kind"] for field in open_form(session, "files.open")["fields"]] == ["open"]
+        submit(session, open_form(session, "files.new"), path=str(personal))
+        submit(session, open_form(session, "files.copy", switch=True), path=str(business))
+        submit(session, open_form(session, "files.copy"), path=str(backup))
+    finally:
+        session.shutdown()
+
+    session = Session()
+    try:
+        assert dispatch(session, "startup")["path"] == str(business)
+        view = open_form(session, "files.open")
+        saved, browse = view["fields"]
+        assert saved["value"] == str(business)
+        assert saved["options"] == [
+            {"value": str(business), "label": str(business)},
+            {"value": str(personal), "label": str(personal)},
+            {"value": "", "label": "Other…"},
+        ]
+        assert browse["visible_when"] == "database" and browse["visible_value"] == ""
+        assert submit(session, view, database=str(personal), path=str(external))["path"] == str(personal)
+        moved = personal.rename(personal.with_name("Moved.db"))
+        try:
+            with raises(FileNotFoundError, match="Database not found"):
+                submit(session, view, database=str(personal))
+
+            assert open_form(session, "files.open")["fields"][0]["value"] == ""
+        finally:
+            moved.rename(personal)
+
+        assert session.database.path == personal
+        with raises(ValueError, match="Choose a database file"):
+            submit(session, view, database="")
+
+        assert submit(session, view, database="", path=str(external))["path"] == str(external)
+        personal.rename(personal.with_name("Moved.db"))
+        saved = open_form(session, "files.open")["fields"][0]
+        assert saved["options"] == [
+            {"value": str(external), "label": "External"},
+            {"value": str(business), "label": "Books"},
+            {"value": "", "label": "Other…"},
+        ]
+    finally:
+        session.shutdown()
+
+
+def test_open_history_skips_bad_entries_and_distinguishes_the_browse_option(tmp_path, database_settings):
+    first = tmp_path / "Work" / "Books.db"
+    second = tmp_path / "Personal" / "books.db"
+    other = tmp_path / "Other….db"
+    for path in (first, second, other):
+        Database(path).close()
+
+    history = database_settings.with_name("database-history.json")
+    history.parent.mkdir()
+    history.write_text(json.dumps({"paths": [str(first), None, str(second), "relative.db", str(first), "/bad\x00.db",
+        str(other)]}), encoding="utf-8")
+    session = Session()
+    try:
+        view = open_form(session, "files.open")
+        assert view["fields"][0]["options"] == [
+            {"value": str(first), "label": str(first)},
+            {"value": str(second), "label": str(second)},
+            {"value": str(other), "label": str(other)},
+            {"value": "", "label": "Other…"},
+        ]
+        assert submit(session, view, database=str(other))["path"] == str(other)
+        assert json.loads(history.read_text(encoding="utf-8")) == {"paths": [str(other), str(first), str(second)]}
+    finally:
+        session.shutdown()
+
+
+def test_invalid_database_history_and_legacy_preference_do_not_block_opening(tmp_path, database_settings, monkeypatch):
+    history = database_settings.with_name("database-history.json")
+    last = database_settings.with_name("last-database.json")
+    history.parent.mkdir()
+    nested = "[" * 2000 + "]" * 2000
+    history.write_text(nested, encoding="utf-8")
+    last.write_text(nested, encoding="utf-8")
+    path = tmp_path / "Books.db"
+    Database(path).close()
+    reported = []
+    monkeypatch.setattr("asterling_finance.desktop.session.report_exception", lambda _, exc: reported.append(str(exc)))
+    session = Session()
+    try:
+        assert dispatch(session, "startup") == {"kind": "welcome"}
+        assert dispatch(session, "files.open", values={"path": str(path)})["path"] == str(path)
+        assert open_form(session, "files.open")["fields"][0]["value"] == str(path)
+        assert history.read_text(encoding="utf-8") == nested
+        assert last.read_text(encoding="utf-8") == nested
+        assert len(reported) == 3 and all("nested too deeply" in error for error in reported)
     finally:
         session.shutdown()
 

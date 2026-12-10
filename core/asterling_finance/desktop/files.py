@@ -1,12 +1,38 @@
+from collections import Counter
+from unicodedata import normalize
+
 from ..database import DEFAULT_DATABASE
-from .views import date_fields, dates, destination_path, field, form, notice, private_output
+from .views import choice, date_fields, dates, destination_path, field, form, notice, private_output
+
+OTHER_DATABASE_LABEL = "Other…"
+
+
+def _database_label_key(label):
+    return normalize("NFKC", label).strip().casefold()
 
 
 def action_open(session, values, context):
     if not values:
-        return form("Open Database", "files.open", [field("path", "Database", kind="open")], button="Open")
+        paths = session.known_databases()
+        fields = [field("path", "Database", kind="open")]
+        if paths:
+            keys = [_database_label_key(path.stem) for path in paths]
+            names = Counter([*keys, "", _database_label_key(OTHER_DATABASE_LABEL)])
+            options = [choice(path, path.stem if names[key] == 1 else str(path)) for path, key in zip(paths, keys)]
+            options.append(choice("", OTHER_DATABASE_LABEL))
+            selected = "" if session.database and session.database.path not in paths else str(paths[0])
+            fields = [
+                field("database", "Database", selected, kind="choice", options=options),
+                field("path", "Database file", kind="open", visible_when="database", visible_value=""),
+            ]
 
-    session.open(values["path"], remember=True)
+        return form("Open Database", "files.open", fields, button="Open")
+
+    path = values.get("database") or values.get("path")
+    if not path:
+        raise ValueError("Choose a database file.")
+
+    session.open(path, remember=True)
     return session.dashboard({})
 
 
