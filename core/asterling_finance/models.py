@@ -5,7 +5,11 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Iterable
 
-ACCOUNT_TYPES = ("Checking", "Savings", "Credit Card", "Loan", "Cash", "Other")
+CASH_ACCOUNT_TYPES = ("Checking", "Savings", "Cash")
+TANGIBLE_ASSET_TYPES = ("Equipment", "Vehicle", "Real Estate", "Other Tangible Asset")
+INTANGIBLE_ASSET_TYPES = ("Domain Name", "Other Intangible Asset")
+ASSET_ACCOUNT_TYPES = (*TANGIBLE_ASSET_TYPES, *INTANGIBLE_ASSET_TYPES)
+ACCOUNT_TYPES = ("Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", *ASSET_ACCOUNT_TYPES)
 LIABILITY_ACCOUNT_TYPES = frozenset({"credit card", "loan"})
 SYSTEM_CATEGORY_NAMES = frozenset({"transfer", "balance adjustment"})
 
@@ -88,6 +92,7 @@ class Account:
     balance: int
     account_last_four: str | None = None
     is_archived: bool = False
+    business_role: str | None = None
 
     @property
     def is_liability(self) -> bool:

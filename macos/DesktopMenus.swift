@@ -15,14 +15,15 @@ enum DesktopMenuLayout: String, CaseIterable {
             return [["ledger.account", "ledger.transfer"], ["ledger.archive", "ledger.delete_account"]]
         case .transactions:
             return [
-                ["ledger.new_transaction", "manage.owner_expense"],
+                ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record"],
                 ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
-                ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["ledger.attachment"]
+                ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
+                ["assets.details", "ledger.attachment"]
             ]
         case .reports:
             return [
                 ["profit", "month_end", "owner_equity"],
-                ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review"],
+                ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
                 ["balance"], ["cash", "trend"], ["breakdown"], ["custom"]
             ]
         case .manage:

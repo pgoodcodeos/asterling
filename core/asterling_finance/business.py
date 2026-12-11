@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+from enum import Enum
 from pathlib import Path
 from sqlite3 import Connection, Cursor, Row
 from typing import TYPE_CHECKING, Literal
 
-from .ledger_queries import validate_date_range
-from .models import SYSTEM_CATEGORY_NAMES, ReportResult, cents_to_dollars
+from .journal import BusinessJournal
+from .ledger_queries import REPORT_AMOUNT, REPORT_CATEGORY_ID, _amount_sum, _amount_sum_sql, validate_date_range
+from .models import CASH_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, ReportResult, cents_to_dollars
 
 if TYPE_CHECKING:
     from .service import FinanceService
@@ -27,7 +29,45 @@ BUSINESS_CATEGORY_DEFAULTS = {"App Sales": "income", "Service Revenue": "income"
 OPERATING_SECTIONS = {"income": "Gross Receipts", "sales_return": "Returns and Allowances",
     "expense": "Operating Expenses"}
 OWNER_EXPENSE_ROLES = frozenset({"expense", "tax_review"})
-CASH_ACCOUNT_TYPES = ("Checking", "Savings", "Cash")
+ASSET_ACTIVITY_ROLES = {"contribution": "owner_equity", "owner_draw": "owner_equity", "depreciation": "expense",
+    "amortization": "expense", "sale": "non_operating", "write_off": "non_operating"}
+ASSET_ROLE_CASES = " ".join(f"WHEN '{activity}' THEN '{role}'" for activity, role in ASSET_ACTIVITY_ROLES.items())
+BUSINESS_ROLE = (
+    f"COALESCE(CASE WHEN c.is_system = 0 THEN CASE asset.activity {ASSET_ROLE_CASES} END END, c.business_role)"
+)
+OWNER_ASSET_ACTIVITIES = ", ".join(f"'{activity}'" for activity, role in ASSET_ACTIVITY_ROLES.items()
+    if role == "owner_equity")
+
+# Keep the asset and allocation lookups anchored on candidates, which can be sparse in large books.
+OWNER_CAPITAL_ALLOCATIONS = f"""
+    WITH candidates AS (
+        SELECT t.id FROM accounts a CROSS JOIN transactions t
+        WHERE t.account_id = a.id AND t.transaction_state = 'posted'
+          AND t.transaction_date BETWEEN :start AND :end
+          AND t.category_id IN (SELECT id FROM categories WHERE business_role = 'owner_equity')
+        UNION
+        SELECT t.id FROM categories c CROSS JOIN transaction_splits s JOIN transactions t ON t.id = s.transaction_id
+        WHERE s.category_id = c.id AND c.business_role = 'owner_equity'
+          AND t.transaction_state = 'posted' AND t.transaction_date BETWEEN :start AND :end
+        UNION
+        SELECT t.id FROM asset_transactions asset CROSS JOIN transactions t
+        WHERE asset.activity IN ({OWNER_ASSET_ACTIVITIES}) AND t.id = asset.transaction_id
+          AND t.transaction_state = 'posted' AND t.transaction_date BETWEEN :start AND :end
+    ),
+    owner_allocations AS (
+        SELECT t.id, {REPORT_AMOUNT} AS amount, c.name AS category, s.position, asset.activity AS asset_activity
+        FROM candidates CROSS JOIN transactions t JOIN accounts a ON a.id = t.account_id
+        LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+        JOIN categories c ON c.id = {REPORT_CATEGORY_ID}
+        LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
+        WHERE t.id = candidates.id AND {BUSINESS_ROLE} = 'owner_equity'
+          AND c.is_system = 0 AND c.name COLLATE NOCASE NOT IN ('Transfer', 'Balance Adjustment')
+          AND (a.business_role IS NOT 'owner_reimbursements' OR t.amount != 0 OR {REPORT_AMOUNT} > 0)
+          AND t.transfer_group IS NULL
+          AND NOT EXISTS (SELECT 1 FROM split_transfer_links WHERE counterpart_id = t.id)
+          AND NOT EXISTS (SELECT 1 FROM split_transfer_links WHERE transaction_id = t.id AND position = s.position)
+    )
+"""
 
 
 def validate_owner_allocation(amount: int, role: str | None) -> None:
@@ -46,11 +86,47 @@ class ProfitAndLoss:
     review_count: int
 
 
+class OwnerEquityActivity(Enum):
+    DIRECT = "Direct Contributions"
+    NON_CASH_CONTRIBUTION = "Non-Cash Contributions"
+    FUNDED_EXPENSE = "Owner-Funded Expenses"
+    DRAW = "Owner Draws"
+    NON_CASH_DRAW = "Non-Cash Owner Draws"
+
+    @classmethod
+    def for_line(cls, line: Row) -> OwnerEquityActivity:
+        if line["asset_activity"] == "contribution":
+            return cls.NON_CASH_CONTRIBUTION
+
+        if line["asset_activity"] == "owner_draw":
+            return cls.NON_CASH_DRAW
+
+        if line["amount"] < 0:
+            return cls.DRAW
+
+        if line["account_role"] == "owner_reimbursements" and line["entry_amount"] == 0:
+            return cls.FUNDED_EXPENSE
+
+        return cls.DIRECT
+
+
+@dataclass(frozen=True)
+class OwnerCapitalReport:
+    opening: int
+    summary: ReportResult
+    detail: ReportResult
+
+    @property
+    def closing(self) -> int:
+        return self.opening + self.summary.net
+
+
 class BusinessLedger:
     """Business settings, bookkeeping entries, and reports for one finance database."""
 
     def __init__(self, finance: FinanceService):
         self.finance = finance
+        self.journal = BusinessJournal(self)
 
     @property
     def connection(self) -> Connection:
@@ -203,9 +279,9 @@ class BusinessLedger:
         raise ValueError("Assign the Owner Contributions category the Owner Equity role.")
 
     def _period_lines(self, start: date, end: date, *, review_only: bool = False,
-        posted_only: bool = False, posted_role: str | None = None, funds: Literal["cash", "marketplace"] | None = None,
+        posted_only: bool = False, funds: Literal["cash", "marketplace"] | None = None,
         account_id: int | None = None,
-        include_detail: bool = True) -> Cursor:
+        include_detail: bool = True, journal: bool = False) -> Cursor:
         validate_date_range(start, end)
         joins = ""
         detail_fields = ""
@@ -224,18 +300,15 @@ class BusinessLedger:
             dates = (end.isoformat(), start.isoformat())
         else:
             if include_detail:
-                detail_fields = """, t.memo,
-                    (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"""
+                detail_fields = ", t.memo"
+                if not journal:
+                    detail_fields += ", (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts"
 
             period = "t.transaction_date BETWEEN ? AND ?"
             dates = (start.isoformat(), end.isoformat())
 
-        period += (" AND t.transaction_state = 'posted'" if posted_only or posted_role or funds
+        period += (" AND t.transaction_state = 'posted'" if posted_only or funds
             else " AND t.transaction_state != 'voided'")
-        if posted_role is not None:
-            period += " AND c.business_role = ?"
-            dates += (posted_role,)
-
         if account_id is not None:
             period += " AND a.id = ?"
             dates += (account_id,)
@@ -248,6 +321,7 @@ class BusinessLedger:
             else:
                 period += " AND a.business_role = 'marketplace'"
 
+        if funds is not None or journal:
             detail_fields += """, other.transaction_date AS counterpart_date,
                 other.transaction_state AS counterpart_state, destination.account_type AS counterpart_type,
                 destination.business_role AS counterpart_role"""
@@ -266,12 +340,34 @@ class BusinessLedger:
                    ) END)
                LEFT JOIN accounts destination ON destination.id = other.account_id"""
 
+        if funds == "cash":
+            detail_fields += ", other_asset.activity AS counterpart_asset_activity"
+            joins += " LEFT JOIN asset_transactions other_asset ON other_asset.transaction_id = other.id"
+
+        if journal:
+            detail_fields += """, a.account_type, c.id AS category_id, destination.id AS counterpart_account_id,
+                destination.name AS counterpart_account, other.id AS counterpart_id,
+                t.transfer_group IS NOT NULL AS has_transfer_group, s.position IS NOT NULL AS has_splits,
+                other.transfer_group IS NOT NULL AS counterpart_has_transfer_group,
+                other.id IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM transaction_splits peer_split WHERE peer_split.transaction_id = other.id)
+                    AS counterpart_has_splits,
+                other.id IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM split_transfer_links peer_link WHERE peer_link.counterpart_id = other.id)
+                    AS counterpart_is_split_child,
+                source_link.counterpart_id IS NOT NULL AS is_split_source,
+                counterpart_link.transaction_id IS NOT NULL AS is_split_counterpart,
+                COALESCE(other_split.amount, other.amount) AS counterpart_amount"""
+            joins += """
+               LEFT JOIN transaction_splits other_split ON other_split.transaction_id = counterpart_link.transaction_id
+                   AND other_split.position = counterpart_link.position"""
+
         # Visit each account's date range through the ledger's account/date index.
         return self.connection.execute(
             f"""SELECT t.id, t.account_id, t.transaction_date, a.name AS account, p.name AS payee,
                       a.business_role AS account_role, t.amount AS entry_amount,
                       COALESCE(s.amount, t.amount) AS amount, c.name AS category,
-                      c.business_role, c.is_system,
+                      {BUSINESS_ROLE} AS business_role, c.is_system, asset.activity AS asset_activity,
                       CASE WHEN {split_transfer} THEN 'split' ELSE t.transfer_group END AS transfer_group,
                       t.transaction_state, t.is_tax_related
                       {detail_fields}
@@ -279,6 +375,7 @@ class BusinessLedger:
                JOIN payees p ON p.id = t.payee_id
                LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
+               LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
                {joins}
                WHERE t.account_id = a.id AND {period}
                ORDER BY t.transaction_date, t.id, s.position""",
@@ -316,6 +413,7 @@ class BusinessLedger:
     def profit_and_loss(self, start: date, end: date) -> ProfitAndLoss:
         totals: dict[str, dict[str, int]] = {role: defaultdict(int) for role in OPERATING_SECTIONS}
         tax_review: dict[str, int] = defaultdict(int)
+        non_operating_assets: dict[str, int] = defaultdict(int)
         details = []
         operating_ids = set()
         review_ids = set()
@@ -332,11 +430,17 @@ class BusinessLedger:
             if self._operating_line(line, reason):
                 totals[role][line["category"]] += line["amount"]
                 operating_ids.add(line["id"])
+            elif not reason and not is_transfer and line["asset_activity"] in {"sale", "write_off"}:
+                non_operating_assets[line["category"]] += line["amount"]
+
+            treatment = reason
+            if not treatment and is_transfer:
+                treatment = {"purchase": "Capitalized Asset Purchase", "sale": "Asset Sale Proceeds"}.get(
+                    line["asset_activity"], "Internal Transfer")
 
             details.append(
                 (str(line["id"]), line["transaction_date"], line["account"], line["payee"], line["category"],
-                    cents_to_dollars(line["amount"]),
-                    reason or ("Internal Transfer" if is_transfer else BUSINESS_CATEGORY_ROLES[role]),
+                    cents_to_dollars(line["amount"]), treatment or BUSINESS_CATEGORY_ROLES[role],
                     str(line["receipts"]), line["memo"])
             )
 
@@ -350,7 +454,9 @@ class BusinessLedger:
                 amount in sorted(totals[role].items(), key=lambda item: item[0].casefold()))
             rows.append((section, "Subtotal", cents_to_dollars(section_totals[role])))
 
-        rows.append(("Result", "Net Profit / Loss", cents_to_dollars(net)))
+        rows.append(("Result", "Operating Profit / Loss", cents_to_dollars(net)))
+        rows.extend(("Non-Operating Asset Activity", category, cents_to_dollars(amount)) for category,
+            amount in sorted(non_operating_assets.items()))
         rows.extend(("Tax Review", category, cents_to_dollars(amount)) for category,
             amount in sorted(tax_review.items(), key=lambda item: item[0].casefold()))
         report = ReportResult(("Section", "Category", "Amount"), tuple(rows), len(operating_ids), revenue, -expenses,
@@ -364,31 +470,52 @@ class BusinessLedger:
     def _operating_line(line: Row, reason: str | None) -> bool:
         return reason is None and line["transfer_group"] is None and line["business_role"] in OPERATING_SECTIONS
 
+    def owner_capital_balance(self, through: date) -> int:
+        row = self.connection.execute(
+            f"{OWNER_CAPITAL_ALLOCATIONS} SELECT {_amount_sum_sql('amount', 'capital')} FROM owner_allocations",
+            {"start": date.min.isoformat(), "end": through.isoformat()},
+        ).fetchone()
+        return _amount_sum(row, "capital")
+
+    def owner_capital_report(self, start: date, end: date) -> OwnerCapitalReport:
+        validate_date_range(start, end)
+        with self.connection.read_snapshot():
+            opening = self.owner_capital_balance(start - timedelta(days=1)) if start > date.min else 0
+            summary, detail = self.owner_equity(start, end)
+
+        return OwnerCapitalReport(opening, summary, detail)
+
     def owner_equity(self, start: date, end: date) -> tuple[ReportResult, ReportResult]:
-        totals = {"Direct Contributions": 0, "Owner-Funded Expenses": 0, "Owner Draws": 0}
+        validate_date_range(start, end)
+        always_show = (OwnerEquityActivity.DIRECT, OwnerEquityActivity.FUNDED_EXPENSE, OwnerEquityActivity.DRAW)
+        totals = dict.fromkeys(always_show, 0)
         details = []
         transaction_ids = set()
-        for line in self._period_lines(start, end, posted_role="owner_equity"):
-            if line["transfer_group"] is not None or self._review_reason(line):
-                continue
-
+        lines = self.connection.execute(
+            f"""{OWNER_CAPITAL_ALLOCATIONS}
+                SELECT allocation.*, t.transaction_date, a.name AS account, a.business_role AS account_role,
+                       t.amount AS entry_amount, p.name AS payee, t.memo,
+                       (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts
+                FROM owner_allocations allocation JOIN transactions t ON t.id = allocation.id
+                JOIN accounts a ON a.id = t.account_id JOIN payees p ON p.id = t.payee_id
+                ORDER BY t.transaction_date, t.id, allocation.position""",
+            {"start": start.isoformat(), "end": end.isoformat()},
+        )
+        for line in lines:
             amount = line["amount"]
-            if amount < 0:
-                activity = "Owner Draws"
-            elif line["account_role"] == "owner_reimbursements" and line["entry_amount"] == 0:
-                activity = "Owner-Funded Expenses"
-            else:
-                activity = "Direct Contributions"
-
-            totals[activity] += amount
+            activity = OwnerEquityActivity.for_line(line)
+            totals[activity] = totals.get(activity, 0) + amount
             transaction_ids.add(line["id"])
             details.append((str(line["id"]), line["transaction_date"], line["account"], line["payee"], line["category"],
-                activity, cents_to_dollars(amount), str(line["receipts"]), line["memo"]))
+                activity.value, cents_to_dollars(amount), str(line["receipts"]), line["memo"]))
 
-        contributions = totals["Direct Contributions"] + totals["Owner-Funded Expenses"]
-        draws = -totals["Owner Draws"]
-        net = contributions - draws
-        activity_totals = (*totals.items(), ("Net Owner Equity Activity", net))
+        net = sum(totals.values())
+        draws = -totals[OwnerEquityActivity.DRAW] - totals.get(OwnerEquityActivity.NON_CASH_DRAW, 0)
+        contributions = net + draws
+        activity_totals = tuple(
+            (activity.value, totals[activity]) for activity in OwnerEquityActivity if activity in totals
+        )
+        activity_totals += (("Net Owner Equity Activity", net),)
         transaction_count = len(transaction_ids)
         rows = tuple((activity, cents_to_dollars(amount)) for activity, amount in activity_totals)
         summary = ReportResult(("Activity", "Amount"), rows, transaction_count, contributions, draws, net,

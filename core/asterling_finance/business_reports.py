@@ -5,9 +5,10 @@ from collections import defaultdict
 from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
-from .business import BUSINESS_CATEGORY_ROLES, CASH_ACCOUNT_TYPES, OWNER_EXPENSE_ROLES
+from .business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
+from .journal import OPENING_EQUITY, OWNER_CAPITAL, TRANSFER_CLEARING, UNCLASSIFIED, UNRESOLVED_TRANSFERS
 from .ledger_queries import validate_date_range
-from .models import LIABILITY_ACCOUNT_TYPES, ReportResult, cents_to_dollars
+from .models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES, ReportResult, cents_to_dollars
 
 if TYPE_CHECKING:
     from sqlite3 import Row
@@ -19,6 +20,7 @@ REPORT_TITLES = {
     "profit_trend": "Monthly Profit & Loss", "financial_position": "Financial Position",
     "business_cash": "Business Cash Flow",
     "marketplace_settlement": "Marketplace Settlement", "tax_review": "Year-End Tax Review",
+    "journal": "General Journal",
 }
 
 
@@ -96,6 +98,8 @@ def _closing_balance(ledger: BusinessLedger, account: Row, through: date) -> int
 def financial_position(ledger: BusinessLedger, through: date) -> ReportResult:
     assets, liabilities = 0, 0
     rows = []
+    equity = ()
+    review_items = ()
     with ledger.connection.read_snapshot():
         for account in _accounts(ledger):
             balance = _closing_balance(ledger, account, through)
@@ -113,7 +117,9 @@ def financial_position(ledger: BusinessLedger, through: date) -> ReportResult:
             else:
                 section = kind
 
-            if balance < 0 or (balance == 0 and kind.casefold() in LIABILITY_ACCOUNT_TYPES):
+            if kind not in ASSET_ACCOUNT_TYPES and (balance < 0 or (
+                balance == 0 and kind.casefold() in LIABILITY_ACCOUNT_TYPES
+            )):
                 liabilities -= balance
                 side = "Liabilities"
             else:
@@ -122,13 +128,71 @@ def financial_position(ledger: BusinessLedger, through: date) -> ReportResult:
 
             rows.append((side, section, account["name"], cents_to_dollars(balance)))
 
+        if ledger.name():
+            snapshot = ledger.journal.snapshot(through)
+            balances = snapshot.accounts
+            transfers_receivable = sum(amount for amount in snapshot.open_transfers if amount > 0)
+            transfers_payable = sum(amount for amount in snapshot.open_transfers if amount < 0)
+            if transfers_receivable:
+                rows.append(("Assets", "Transfer Clearing", TRANSFER_CLEARING.name,
+                    cents_to_dollars(transfers_receivable)))
+                assets += transfers_receivable
+
+            if transfers_payable:
+                rows.append(("Liabilities", "Transfer Clearing", TRANSFER_CLEARING.name,
+                    cents_to_dollars(transfers_payable)))
+                liabilities -= transfers_payable
+
+            credits_by_type: dict[str, int] = defaultdict(int)
+            for account, balance in balances.items():
+                credits_by_type[account.account_type] -= balance
+
+            earnings = sum(credits_by_type[kind] for kind in ("Income", "Expense", "Gain or Loss"))
+            equity = (
+                ("Capital", OWNER_CAPITAL.name, snapshot.credit_balance(OWNER_CAPITAL)),
+                ("Capital", OPENING_EQUITY.name, snapshot.credit_balance(OPENING_EQUITY)),
+                ("Earnings", "Accumulated Profit / Loss", earnings),
+                ("Other Activity", "Other Net Activity", credits_by_type["Other Activity"]),
+            )
+            review_items = tuple((account.name, snapshot.credit_balance(account))
+                for account in (UNCLASSIFIED, UNRESOLVED_TRANSFERS) if account in balances)
+
     net = assets - liabilities
     totals = (
         ("Total Tracked Assets", assets), ("Total Tracked Liabilities", -liabilities), ("Net Tracked Assets", net),
     )
     rows.sort(key=lambda row: (row[0], row[1].casefold(), row[2].casefold()))
+    if equity:
+        rows.extend(("Equity", section, label, cents_to_dollars(amount)) for section, label, amount in equity
+            if section in {"Capital", "Earnings"} or amount)
+        total_equity = sum(amount for _, _, amount in equity)
+        totals += (("Total Equity", total_equity),)
+        total_review = sum(amount for _, amount in review_items)
+        if review_items:
+            rows.extend(("Items to Review", "Review", label, cents_to_dollars(amount))
+                for label, amount in review_items)
+            totals += (("Equity and Items to Review", total_equity + total_review),)
+
+        if difference := net - total_equity - total_review:
+            totals += (("Unreconciled Difference", difference),)
+
     rows.extend(("Totals", label, "", cents_to_dollars(amount)) for label, amount in totals)
     return ReportResult(("Section", "Account Group", "Account", "Balance"), tuple(rows), 0, 0, 0, net, totals)
+
+
+def general_journal(ledger: BusinessLedger, start: date, end: date, *, include_opening: bool = False) -> ReportResult:
+    rows = []
+    count = 0
+    with ledger.journal.read_entries(start, end, include_opening=include_opening) as entries:
+        for count, entry in enumerate(entries, 1):
+            day = entry.date.isoformat() if entry.date else ""
+            for posting in entry.postings:
+                rows.append((str(posting.transaction_id or ""), day, entry.description, posting.account.name,
+                    posting.account.account_type, cents_to_dollars(posting.amount) if posting.amount > 0 else "",
+                    cents_to_dollars(-posting.amount) if posting.amount < 0 else "", entry.memo, entry.reference))
+
+    headers = ("Transaction ID", "Date", "Description", "Account", "Type", "Debit", "Credit", "Memo", "Entry ID")
+    return ReportResult(headers, tuple(rows), count, 0, 0, 0)
 
 
 def _opening_balance(ledger: BusinessLedger, account: Row, start: date) -> int:
@@ -156,6 +220,15 @@ def _cash_section(ledger: BusinessLedger, line: Row, start: str, end: str) -> st
             if kind == "Loan":
                 return "Debt Financing"
 
+            if line["counterpart_asset_activity"] == "purchase":
+                return "Capitalized Asset Purchases"
+
+            if line["counterpart_asset_activity"] == "sale":
+                return "Asset Sale Proceeds"
+
+            if kind in ASSET_ACCOUNT_TYPES:
+                return "Asset Account Transfers"
+
         return "Other Cash Activity"
 
     role = line["business_role"]
@@ -178,7 +251,9 @@ def _cash_section(ledger: BusinessLedger, line: Row, start: str, end: str) -> st
 
 def business_cash_flow(ledger: BusinessLedger, start: date, end: date) -> ReportResult:
     totals = dict.fromkeys(("Operating Cash Activity", "Marketplace Settlements", "Card & Owner Reimbursement Payments",
-        "Equipment Purchases", "Debt Financing", "Owner Financing", "Cash Transfers in Transit",
+        "Equipment Purchases", "Capitalized Asset Purchases", "Asset Sale Proceeds", "Asset Account Transfers",
+        "Debt Financing",
+        "Owner Financing", "Cash Transfers in Transit",
         "Other Cash Activity"), 0)
     transaction_ids = set()
     with ledger.connection.read_snapshot():
@@ -194,6 +269,10 @@ def business_cash_flow(ledger: BusinessLedger, start: date, end: date) -> Report
 
             transaction_ids.add(line["id"])
             totals[section] += line["amount"]
+
+    for section in ("Capitalized Asset Purchases", "Asset Sale Proceeds", "Asset Account Transfers"):
+        if totals[section] == 0:
+            del totals[section]
 
     difference = closing - opening - sum(totals.values())
     if difference:

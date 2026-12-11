@@ -282,6 +282,7 @@ struct Workflow: Identifiable {
         case "ledger.delete_transactions": return !details.isEmpty && details.allSatisfy { !$0.splitAllocation }
 
         case "ledger.bulk": return !details.isEmpty
+        case "assets.details": return single && details[0].assetTransaction
         case "ledger.attachment":
             return single && (command.context["mode"] as? String == "add" || details[0].attachments > 0)
         case "ledger.flags":

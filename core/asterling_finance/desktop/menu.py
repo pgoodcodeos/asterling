@@ -40,6 +40,9 @@ def menus():
             command("Mark Selected Tax-related", "ledger.flags", flags={"tax_related": True}),
             command("Edit Selected Transactions…", "ledger.bulk"), command("Edit Transaction Split…", "ledger.split"),
             command("Record Owner-Paid Expense…", "manage.owner_expense"),
+            command("Record Owner Contribution…", "assets.owner_contribution", requires_business=True),
+            command("Record Asset Activity…", "assets.record"),
+            command("Asset Transaction Details…", "assets.details"),
             command("Add Attachment…", "ledger.attachment", mode="add"),
             command("Save Attachment As…", "ledger.attachment", mode="save"),
             command("Delete Attachment…", "ledger.attachment", mode="delete")],
@@ -47,7 +50,7 @@ def menus():
             command("Business Profit & Loss…", "reports.run", mode="profit"),
             command("Month-End Review…", "reports.run", mode="month_end"),
             command("Owner Equity…", "reports.run", mode="owner_equity", requires_business=True),
-            *(command(f"{title}…", "reports.run", mode=mode, requires_business=True)
+            *(command(f"{title}…", "reports.run", mode=mode, requires_business=mode != "financial_position")
                 for mode, title in REPORT_TITLES.items()),
             command("Current Account Balance History", "reports.run", mode="balance"),
             command("Net Worth History", "reports.run", mode="balance", all=True),

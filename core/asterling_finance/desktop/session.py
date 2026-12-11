@@ -9,13 +9,13 @@ from uuid import uuid4
 
 from ..database import DEFAULT_DATABASE, Database
 from ..error_reporting import report_exception
-from ..models import SYSTEM_CATEGORY_NAMES, cents_to_dollars
+from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, cents_to_dollars
 from ..service import FinanceService
-from . import files, imports, ledger, manage, reports
+from . import assets, files, imports, ledger, manage, reports
 from .menu import DATABASE_OPTIONAL_ACTIONS, menus
 from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
-DOMAINS = {"files": files, "imports": imports, "ledger": ledger, "manage": manage, "reports": reports}
+DOMAINS = {"assets": assets, "files": files, "imports": imports, "ledger": ledger, "manage": manage, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
 DATABASE_HISTORY_PATH = DEFAULT_DATABASE.with_name("database-history.json")
@@ -357,7 +357,7 @@ class Session:
                         ),
                         "balance_caption": ("Amount owed" if account.balance <= 0 else "Credit balance")
                         if account.account_type == "Loan"
-                        else "Ledger balance",
+                        else "Book value" if account.account_type in ASSET_ACCOUNT_TYPES else "Ledger balance",
                     }
                     for account in accounts
                 ]
@@ -405,6 +405,7 @@ class Session:
             split_parents = self.service.split_parent_transaction_ids(
                 item.id for item in transactions if item.category == "Transfer" and not item.transfer_group
             )
+            asset_transactions = self.service.asset_transaction_ids(item.id for item in transactions)
             result["ledger"]["details"] = [
                 {
                     "category": item.display_category,
@@ -417,12 +418,14 @@ class Session:
                     "transfer": bool(item.transfer_group),
                     "split": bool(item.split_categories),
                     "split_allocation": item.id in split_parents,
-                    "can_split": item.id in split_parents
-                    or (
-                        bool(item.amount)
-                        and not item.transfer_group
-                        and item.state != "voided"
-                        and item.category.casefold() not in SYSTEM_CATEGORY_NAMES
+                    "asset_transaction": item.id in asset_transactions,
+                    "can_split": item.id not in asset_transactions and (
+                        item.id in split_parents or (
+                            bool(item.amount)
+                            and not item.transfer_group
+                            and item.state != "voided"
+                            and item.category.casefold() not in SYSTEM_CATEGORY_NAMES
+                        )
                     ),
                     "split_categories": ", ".join(item.split_categories),
                 }

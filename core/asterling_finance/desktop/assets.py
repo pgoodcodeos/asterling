@@ -1,0 +1,133 @@
+from datetime import date
+from pathlib import Path
+
+from ..assets import ASSET_ACTIVITIES, ASSET_PURCHASE_ACCOUNT_TYPES, AssetValuation
+from ..models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET_TYPES, cents_to_decimal, cents_to_dollars
+from .ledger import transaction
+from .manage import action_owner_expense
+from .views import choice, day, field, form, optional_amount
+
+
+def valuation_fields(valuation=AssetValuation()):
+    return [
+        field(key, title, cents_to_decimal(amount) if amount is not None else "")
+        for (key, title), amount in zip((
+            ("original_cost", "Original acquisition cost (optional)"),
+            ("tax_basis", "Tax basis (optional)"),
+            ("fair_market_value", "Fair market value (optional)"),
+        ), valuation.values())
+    ]
+
+
+def valuation_from(values):
+    return AssetValuation(*(optional_amount(values.get(key, "")) for key in
+        ("original_cost", "tax_basis", "fair_market_value")))
+
+
+def action_owner_contribution(session, values, context):
+    if not session.service.business.name():
+        raise ValueError("Configure a business in Manage → Business Setup first.")
+
+    if not values:
+        return form("Record Owner Contribution", "assets.owner_contribution",
+            [field("treatment", "How to record it", "asset", kind="choice", options=[
+                choice("asset", "Capitalize as an asset"), choice("expense", "Record as an expense"),
+            ])], context=context, button="Continue")
+
+    if values["treatment"] == "asset":
+        return action_record(session, {}, {**context, "activity": "contribution"})
+
+    if values["treatment"] == "expense":
+        return action_owner_expense(session, {}, {"contribution": True})
+
+    raise ValueError("Choose how to record the contribution.")
+
+
+def action_record(session, values, context):
+    activity = context.get("activity")
+    if not activity and not values:
+        options = [choice(key, label) for key, label in ASSET_ACTIVITIES.items()]
+        return form("Record Asset Activity", "assets.record",
+            [field("activity", "Activity", "purchase", kind="choice", options=options)], context=context,
+            button="Continue")
+
+    if not activity:
+        return action_record(session, {}, {**context, "activity": values["activity"]})
+
+    if activity not in ASSET_ACTIVITIES:
+        raise ValueError("Choose an asset activity.")
+
+    if not values:
+        accounts = [item for item in session.service.list_accounts() if not item.business_role]
+        eligible = [item for item in accounts if item.account_type in ASSET_ACCOUNT_TYPES]
+        if activity in {"depreciation", "amortization"}:
+            eligible = [item for item in eligible if
+                (item.account_type in INTANGIBLE_ASSET_TYPES) == (activity == "amortization")]
+
+        if not eligible:
+            raise ValueError("Create an active account with a matching noncash asset type in Accounts → New Account.")
+
+        selected = next((item.id for item in eligible if item.id == context.get("account")), eligible[0].id)
+        amount_labels = {
+            "purchase": "Purchase price", "contribution": "Contribution value for the books",
+            "depreciation": "Depreciation amount", "amortization": "Amortization amount",
+            "sale": "Sale proceeds", "write_off": "Book value to write off (blank uses full balance)",
+            "owner_draw": "Book value to withdraw (blank uses full balance)",
+        }
+        fields = [
+            field("asset", "Asset account", str(selected), kind="choice",
+                options=[choice(item.id, item.name) for item in eligible]),
+            field("date", "Date", str(date.today()), kind="date"),
+            field("amount", amount_labels[activity]),
+        ]
+        if activity in {"purchase", "sale"}:
+            types = ASSET_PURCHASE_ACCOUNT_TYPES if activity == "purchase" else CASH_ACCOUNT_TYPES
+            funds = [choice(item.id, item.name) for item in accounts if item.account_type in types]
+            if not funds:
+                raise ValueError("Add an eligible account for the purchase payment or sale proceeds first.")
+
+            title = "Pay from" if activity == "purchase" else "Deposit proceeds to"
+            fields.append(field("settlement", title, "", kind="choice", options=[choice("", "Choose account"), *funds]))
+
+        if activity == "sale":
+            fields.append(field("carrying_value", "Book value sold (blank uses full balance)"))
+
+        fields.extend([field("payee", "Payee or description (optional)"), field("memo", "Memo")])
+        if activity in {"purchase", "contribution"}:
+            fields.extend(valuation_fields())
+
+        fields.append(field("receipt", "Supporting document (optional)", kind="open"))
+        return form(f"Record {ASSET_ACTIVITIES[activity]}", "assets.record", fields, context={"activity": activity})
+
+    selected = int(values["asset"])
+    with session.edit():
+        session.service.assets.record(selected, day(values["date"]), activity, optional_amount(values["amount"]),
+            settlement_account_id=int(values["settlement"]) if values.get("settlement") else None,
+            carrying_value=optional_amount(values.get("carrying_value", "")), payee=values.get("payee", ""),
+            memo=values.get("memo", ""), valuation=valuation_from(values),
+            receipt=Path(values["receipt"]) if values.get("receipt") else None)
+
+    return session.dashboard({"account": selected})
+
+
+def action_details(session, values, context):
+    version = session.version() if not values else None
+    selected = transaction(session, context)
+    assets = session.service.assets
+    if not values:
+        entry = assets.details(selected.id)
+        if entry is None:
+            raise ValueError("Select a transaction recorded through Record Asset Activity or Record Owner Contribution.")
+
+        label = {"purchase": "Capitalized purchase price", "contribution": "Contribution value"}.get(
+            entry.activity, "Change in book value")
+        detail = (
+            f"{ASSET_ACTIVITIES[entry.activity]} · {session.service.get_account(entry.account_id).name}\n"
+            f"{label} {cents_to_dollars(entry.book_value_change)}\n"
+            f"Posted book value through this entry {cents_to_dollars(entry.posted_book_value)}"
+        )
+        return form("Asset Transaction Details", "assets.details", valuation_fields(entry.valuation), detail=detail,
+            context={"transaction": selected.id, "account": selected.account_id, "edit_version": version})
+
+    with session.edit(expected_version=context.get("edit_version")):
+        assets.set_valuation(selected.id, valuation_from(values))

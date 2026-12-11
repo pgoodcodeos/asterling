@@ -594,6 +594,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if action == "ledger.edit_transaction":
             return len(details) == 1 and not details[0]["transfer"]
 
+        if action == "assets.details":
+            return len(details) == 1 and details[0].get("asset_transaction", False)
+
         if action == "ledger.delete_transactions":
             return bool(details) and not any(item.get("split_allocation", False) for item in details)
 

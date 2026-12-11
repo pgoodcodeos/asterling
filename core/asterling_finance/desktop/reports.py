@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from .. import business_reports
+from ..journal import OWNER_CAPITAL
 from ..models import ReportRequest, ReportResult, cents_to_dollars
 from ..transaction_import import csv_text
 from .ledger import account_id
@@ -52,7 +53,7 @@ def action_run(session, values, context):
     scoped = mode in {"balance", "breakdown"} and not context.get("all", False)
     business_report = mode in BUSINESS_REPORT_MODES
     business = (service.business.name() or "") if business_report else ""
-    if business_report and not business:
+    if business_report and not business and mode != "financial_position":
         raise ValueError("Configure a business in Manage → Business Setup first.")
 
     if mode in business_reports.REPORT_TITLES:
@@ -120,7 +121,12 @@ def action_run(session, values, context):
             summary, detail = result.summary, result.detail
             detail_title = "Transaction Detail"
         else:
-            summary, detail = service.business.owner_equity(start, end)
+            capital = service.business.owner_capital_report(start, end)
+            summary, detail = capital.summary, capital.detail
+            period += (
+                f" · Opening {OWNER_CAPITAL.name} {cents_to_dollars(capital.opening)}"
+                f" · Closing {OWNER_CAPITAL.name} {cents_to_dollars(capital.closing)}"
+            )
             detail_title = "Owner Equity Detail"
 
         report = BusinessReport(business, title, detail_title, period, summary, detail, is_profit)
@@ -167,7 +173,7 @@ def run_business_report(session, values, context, business):
     ledger = session.service.business
     mode = context["mode"]
     title = business_reports.REPORT_TITLES[mode]
-    qualified_title = f"{business} · {title}"
+    qualified_title = f"{business} · {title}" if business else title
     if not values:
         today = date.today()
         if mode == "financial_position":
@@ -187,6 +193,8 @@ def run_business_report(session, values, context, business):
 
             fields.append(field("marketplace", "Marketplace", kind="choice",
                 options=[choice("", "All marketplaces"), *(choice(key, name) for key, name in accounts)]))
+        elif mode == "journal":
+            fields.append(field("opening", "Include undated opening balances", False, kind="toggle"))
 
         return form(title, "reports.run", fields, context=context, button="Run Report")
 
@@ -198,6 +206,10 @@ def run_business_report(session, values, context, business):
     start, end = dates(values)
     period = f"{start} to {end}"
     csv_period = (("From", str(start)), ("Through", str(end)))
+    if mode == "journal":
+        result = business_reports.general_journal(ledger, start, end, include_opening=values.get("opening", False))
+        return display(session, qualified_title, result, detail=period, review=True, summary=False, csv_period=csv_period)
+
     if mode == "profit_trend":
         comparison = values.get("comparison", "previous")
         result, datasets, comparison_period = business_reports.profit_trend(ledger, start, end, comparison)

@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
+from contextlib import closing
 from datetime import date
 from importlib.util import find_spec
 from pathlib import Path
@@ -321,7 +322,7 @@ def test_user_guide_is_available_before_opening_a_database():
         assert guide["title"] == "ASterling Finance User Guide"
         assert [topic["title"] for topic in guide["topics"]] == [
             "Accounts and the ledger", "Import a statement", "Transfers, splits, and receipts",
-            "Reconcile an account", "Reports and small-business books", "Back up and restore",
+            "Reconcile an account", "Reports and small-business books", "Track noncash assets", "Back up and restore",
         ]
         assert "1. Choose File → Import File" in guide["topics"][1]["body"]
         assert "## " not in guide["detail"]
@@ -752,7 +753,7 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
         values={"date": "2026-02-01", "payee": "Customer", "category": "App Sales", "credit": "117.25"})
     profit = open_form(desktop, "reports.run", mode="profit")
     result = submit(desktop, profit, start="2026-02-01", end="2026-02-28")
-    assert result["table"]["rows"][-1] == ["Result", "Net Profit / Loss", "$117.25"]
+    assert result["table"]["rows"][-1] == ["Result", "Operating Profit / Loss", "$117.25"]
     detail = dispatch(desktop, "reports.business_detail")
     assert detail["table"]["ids"] == [1]
     assert detail["buttons"][0]["title"] == "Profit & Loss"
@@ -768,6 +769,125 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
     assert output.read_text("utf-8").splitlines() == ["Month,Income,Spending,Net", "2026-02,117.25,0.00,117.25"]
 
 
+def test_asset_workflows_in_personal_and_business_books(desktop, tmp_path):
+    bank = add_account(desktop, "Bank", "500")
+    asset = add_account(desktop, "Computer", kind="Equipment")
+    when = "2026-02-01"
+    with raises(ValueError, match="Configure a business"):
+        open_form(desktop, "assets.owner_contribution")
+
+    picker = open_form(desktop, "assets.record", account=asset)
+    purchase = submit(desktop, picker, activity="purchase")
+    assert next(item["value"] for item in purchase["fields"] if item["key"] == "asset") == str(asset)
+    bought = submit(desktop, purchase, date=when, settlement=str(bank), amount="125", payee="Electronics Store")
+    entry = bought["ledger"]["ids"][0]
+    details = open_form(desktop, "assets.details", selected=[entry])
+    assert "Capitalized purchase price $125.00" in details["detail"]
+    assert "Posted book value through this entry $125.00" in details["detail"]
+    submit(desktop, details, fair_market_value="150", tax_basis="0")
+    revised = open_form(desktop, "assets.details", selected=[entry])
+    fields = {item["key"]: item["value"] for item in revised["fields"]}
+    assert fields == {"original_cost": "", "tax_basis": "0.00", "fair_market_value": "150.00"}
+
+    position = submit(desktop, open_form(desktop, "reports.run", mode="financial_position"), end=when)
+    assert position["title"] == "Financial Position"
+    assert ["Assets", "Equipment", "Computer", "$125.00"] in position["table"]["rows"]
+    assert not desktop.service.business.name()
+
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    domain = add_account(desktop, "Existing Domain", kind="Domain Name")
+    note = tmp_path / "transfer.txt"
+    note.write_text("Registration transferred to Studio", "utf-8")
+    owner_contribution = open_form(desktop, "assets.owner_contribution", account=domain)
+    contribution = submit(desktop, owner_contribution, treatment="asset")
+    received = submit(desktop, contribution, date=when, amount="40", original_cost="20", receipt=str(note))
+    assert received["account"] == domain
+    assert desktop.service.list_attachments(received["ledger"]["ids"][0])[0].file_name == "transfer.txt"
+    equity = open_form(desktop, "reports.run", mode="owner_equity")
+    summary = submit(desktop, equity, start=when, end=when)
+    assert ["Non-Cash Contributions", "$40.00"] in summary["table"]["rows"]
+
+    dispatch(desktop, "files.undo")
+    assert desktop.service.get_account(domain).balance == 0
+    assert not desktop.service.transactions(domain)
+
+    expensed = submit(desktop, owner_contribution, treatment="expense")
+    assert "reimburse" not in {item["key"] for item in expensed["fields"]}
+    tax_review = next(key for key, name, _ in desktop.service.business.category_roles() if name == "Startup Costs")
+    with raises(ValueError, match="operating expense category"):
+        submit(desktop, expensed, date=when, amount="20", payee="Owner", category=str(tax_review))
+
+    category = next(key for key, name, _ in desktop.service.business.category_roles() if name == "Hosting and Domains")
+    submit(desktop, expensed, date=when, amount="20", payee="Owner", category=str(category))
+    assert desktop.service.business.profit_and_loss(date.fromisoformat(when), date.fromisoformat(when)).summary.net == -2_000
+    summary = submit(desktop, equity, start=when, end=when)
+    assert ["Owner-Funded Expenses", "$20.00"] in summary["table"]["rows"]
+
+
+def test_asset_details_follow_linked_rows_and_reject_stale_valuation_edits(desktop):
+    from asterling_finance.assets import AssetValuation
+
+    bank = add_account(desktop, "Bank")
+    asset = add_account(desktop, "Computer", "30", "Equipment")
+    when = date(2026, 2, 1)
+    sale = desktop.service.assets.record(asset, when, "sale", 4_000, settlement_account_id=bank)
+    receipt = desktop.service.transaction_splits(sale)[0].counterpart_id
+    ledger = dispatch(desktop, "dashboard", account=bank)["ledger"]
+    assert ledger["details"][0]["asset_transaction"]
+    assert not ledger["details"][0]["can_split"]
+    detail = open_form(desktop, "ledger.edit_transaction", transaction=receipt)
+    assert detail["action"] == "assets.details"
+    with closing(Database(desktop.database.path)) as other:
+        FinanceService(other).assets.set_valuation(sale, AssetValuation(fair_market_value=4_500))
+
+    with raises(ValueError, match="Another window changed"):
+        submit(desktop, detail, fair_market_value="50")
+
+    assert desktop.service.assets.details(receipt).valuation == AssetValuation(fair_market_value=4_500)
+    zero = desktop.service.assets.record(asset, when, "contribution", 0)
+    edit = open_form(desktop, "ledger.edit_transaction", transaction=zero)
+    assert not {"transfer", "apply"} & {item["key"] for item in edit["fields"]}
+    submit(desktop, edit, memo="Included at zero book value")
+    assert desktop.service.get_transaction(zero).memo == "Included at zero book value"
+
+
+def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desktop, tmp_path):
+    with raises(ValueError, match="Configure a business"):
+        open_form(desktop, "reports.run", mode="journal")
+
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Bank", "50")
+    fund = submit(desktop, open_form(desktop, "ledger.new_transaction", account=bank), date="2026-02-02",
+        payee="Owner", category="Owner Contributions", credit="100")
+    transaction_id = fund["saved_transaction_id"]
+    query = open_form(desktop, "reports.run", mode="journal")
+    report = submit(desktop, query, start="2026-02-01", end="2026-02-28", opening=True)
+    assert report["title"] == "Studio · General Journal"
+    assert report["table"]["action"] == "ledger.reveal"
+    assert report["table"]["ids"] == [None, None, transaction_id, transaction_id]
+    assert report["table"]["rows"][3][3:7] == ["Owner Capital", "Equity", "", "$100.00"]
+    export = tmp_path / "journal.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(export))
+    assert "Description,Account,Type,Debit,Credit" in export.read_text("utf-8")
+    assert dispatch(desktop, "ledger.reveal", transaction=transaction_id)["account"] == bank
+    equity = open_form(desktop, "reports.run", mode="owner_equity")
+    summary = submit(desktop, equity, start="2026-03-01", end="2026-03-31")
+    assert "Opening Owner Capital $100.00" in summary["detail"]
+    assert "Closing Owner Capital $100.00" in summary["detail"]
+
+    dispatch(desktop, "files.undo")
+    report = submit(desktop, query, start="2026-02-01", end="2026-02-28")
+    assert not report["table"]["rows"]
+
+    savings = add_account(desktop, "Savings", kind="Savings")
+    group = desktop.service.create_transfer(bank, savings, date(2026, 2, 3), 500)
+    report = submit(desktop, query, start="2026-02-01", end="2026-02-28")
+    source, destination = report["table"]["ids"]
+    assert destination == desktop.service.transfer_entry_id(group, savings)
+    assert [row[-1] for row in report["table"]["rows"]] == [str(source), str(source)]
+    assert dispatch(desktop, "ledger.reveal", transaction=destination)["account"] == savings
+
+
 def test_owner_equity_report_can_export_and_reveal_entries(desktop, tmp_path):
     with raises(ValueError, match="Configure a business"):
         open_form(desktop, "reports.run", mode="owner_equity")
@@ -780,7 +900,7 @@ def test_owner_equity_report_can_export_and_reveal_entries(desktop, tmp_path):
     setup = open_form(desktop, "reports.run", mode="owner_equity")
     summary = submit(desktop, setup, start="2026-02-01", end="2026-02-28")
     assert summary["title"] == "Demo Studio · Owner Equity"
-    assert summary["detail"] == "2026-02-01 to 2026-02-28"
+    assert summary["detail"] == "2026-02-01 to 2026-02-28 · Opening Owner Capital $0.00 · Closing Owner Capital $90.00"
     assert summary["table"]["rows"][-1] == ["Net Owner Equity Activity", "$90.00"]
     assert {"title": "View Chart", "action": "reports.chart"} in summary["buttons"]
     detail = dispatch(desktop, summary["buttons"][0]["action"])
@@ -825,7 +945,7 @@ def test_owner_equity_chart_renders_literal_title_and_cent_ticks(desktop, tmp_pa
     monkeypatch.setattr(FigureCanvasAgg, "print_png", inspect_plot)
     chart = dispatch(desktop, "reports.chart")
     assert chart["kind"] == "image" and chart["title"] == summary["title"]
-    assert chart["detail"] == "2026-02-01 to 2026-02-28"
+    assert chart["detail"] == summary["detail"]
     assert Path(chart["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert dispatch(desktop, chart["buttons"][0]["action"]) == summary
 
