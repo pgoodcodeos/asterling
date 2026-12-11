@@ -11,11 +11,13 @@ struct LedgerDetails: Equatable {
     let transfer: Bool
     let split: Bool
     let splitAllocation: Bool
+    let assetTransaction: Bool
     let canSplit: Bool
     let splitCategories: String
 
     init(_ data: Object) {
         splitAllocation = data["split_allocation"] as? Bool ?? false
+        assetTransaction = data["asset_transaction"] as? Bool ?? false
         category = splitAllocation ? "Split allocation" : data["category"] as? String ?? ""
         labels = data["labels"] as? String ?? ""
         clearance = data["clearance"] as? String ?? ""

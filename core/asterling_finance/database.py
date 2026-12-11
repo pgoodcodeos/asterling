@@ -10,7 +10,8 @@ from pathlib import Path
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
+OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 REQUIRED_TABLES = frozenset(
     {"accounts", "categories", "payees", "import_batches", "import_sources", "transactions", "transaction_external_ids",
@@ -135,10 +136,10 @@ class Database:
                     self.connection.rollback()
 
                     # Another process may have initialized the same new file first.
-                    if self.schema_version != CURRENT_SCHEMA_VERSION:
+                    if self.schema_version not in {OLDEST_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION}:
                         raise
 
-            self._validate_schema(self.connection)
+            self._upgrade_schema()
             if not parent_existed or self.path.parent == DEFAULT_DATA_DIR.expanduser().resolve():
                 _restrict_permissions(self.path.parent, 0o700)
 
@@ -153,7 +154,7 @@ class Database:
     def validate_existing(cls, path: Path) -> None:
         """Check that a file can be opened as an ASterling database without initializing it."""
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
-            cls._validate_schema(connection)
+            cls._validate_schema(connection, allow_older=True)
 
     def close(self) -> None:
         self.connection.close()
@@ -223,7 +224,7 @@ class Database:
             self.backup_to(safety_backup)
             try:
                 restored.backup(self.connection)
-                self._validate_schema(self.connection)
+                self._upgrade_schema()
             except Exception:
                 with closing(sqlite3.connect(safety_backup)) as safety:
                     safety.backup(self.connection)
@@ -373,17 +374,27 @@ class Database:
         if integrity != "ok":
             raise sqlite3.DatabaseError("The selected backup is damaged and cannot be restored safely.")
 
-        Database._validate_schema(connection)
+        Database._validate_schema(connection, allow_older=True)
         if not Database._ledger_totals_ready(connection):
             raise sqlite3.DatabaseError("The selected backup is missing its ledger totals or balance triggers.")
 
         if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise sqlite3.DatabaseError("The selected backup contains broken references and cannot be restored safely.")
 
+    def _upgrade_schema(self) -> None:
+        self._validate_schema(self.connection, allow_older=True)
+        if self.schema_version < CURRENT_SCHEMA_VERSION:
+            with self.connection.atomic():
+                if self.schema_version == 1:
+                    self.connection.execute(Path(__file__).with_name("asset_transactions.sql").read_text("utf-8"))
+                    self.connection.execute("PRAGMA user_version = 2")
+
+                self._validate_schema(self.connection)
+
     @staticmethod
-    def _validate_schema(connection: sqlite3.Connection) -> None:
+    def _validate_schema(connection: sqlite3.Connection, *, allow_older: bool = False) -> None:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version != CURRENT_SCHEMA_VERSION:
+        if version != CURRENT_SCHEMA_VERSION and not (allow_older and version == OLDEST_SCHEMA_VERSION):
             raise DatabaseVersionError(
                 f"This database uses schema version {version}. ASterling requires version {CURRENT_SCHEMA_VERSION}."
             )
@@ -402,6 +413,11 @@ class Database:
 
         if not Database._split_transfers_ready(connection):
             raise sqlite3.DatabaseError("The selected database is missing its split transfer links or cleanup trigger.")
+
+        if version >= 2:
+            asset_columns = {row[1] for row in connection.execute("PRAGMA table_info(asset_transactions)")}
+            if not {"transaction_id", "activity", "original_cost", "tax_basis", "fair_market_value"} <= asset_columns:
+                raise sqlite3.DatabaseError("The selected database is missing its asset transaction details.")
 
 
 def _restrict_permissions(path: Path, mode: int) -> None:

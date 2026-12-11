@@ -12,14 +12,16 @@ from pathlib import Path
 from typing import Iterable
 
 from . import statement_exports
+from .assets import AssetLedger
 from .business import BusinessLedger, validate_owner_allocation
 from .classifications import (Classifications, ClassificationSummary, PayeeMatchDecision, PayeeMatchSuggestion,
     PayeeSummary)
 from .database import SQLITE_BATCH_SIZE, Database
 from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, LedgerQueries, build_transaction_report,
     matches_status_filter, matches_transaction_query, transaction_from_row)
-from .models import (ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, Attachment, ReconciliationPreview, ReportRequest,
-    ReportResult, Transaction, TransactionRule, TransactionSplit, cents_to_decimal)
+from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, Attachment,
+    ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
+    cents_to_decimal)
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
 from .transaction_import import ImportBatch, ImportDocument, ImportedTransaction, ImportPreview, ImportResult
 
@@ -29,9 +31,12 @@ ACCOUNT_BALANCES = """
 """
 
 # A classified business entry needs an explicit transfer designation before matching.
-TRANSFER_COUNTERPART_CATEGORY_FILTER = """(c.name = 'Transfer' OR (
-    c.business_role IS NULL AND a.business_role IS NULL AND source.business_role IS NULL
-))"""
+TRANSFER_COUNTERPART_CATEGORY_FILTER = """
+    NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+    AND (c.name = 'Transfer' OR (
+        c.business_role IS NULL AND a.business_role IS NULL AND source.business_role IS NULL
+    ))
+"""
 ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 TRANSACTION_STATES = frozenset({"posted", "pending", "voided"})
 EDITABLE_CLEARANCE_STATES = frozenset({"", "cleared"})
@@ -60,6 +65,7 @@ class FinanceService:
 
     def __init__(self, database: Database):
         self.db = database
+        self.assets = AssetLedger(self)
         self.business = BusinessLedger(self)
         self._queries = LedgerQueries(database)
         self._classifications = Classifications(database)
@@ -113,6 +119,17 @@ class FinanceService:
         account_last_four = self._normalized_account_last_four(account_last_four)
         with self.db.connection.atomic():
             current = self.get_account(account_id)
+            if current.business_role and account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
+                raise ValueError("Choose an ordinary account for noncash assets.")
+
+            if current.account_type in ASSET_ACCOUNT_TYPES and account_type not in ASSET_ACCOUNT_TYPES:
+                if self.db.connection.execute(
+                    """SELECT 1 FROM asset_transactions asset JOIN transactions t ON t.id = asset.transaction_id
+                       WHERE t.account_id = ? LIMIT 1""",
+                    (account_id,),
+                ).fetchone():
+                    raise ValueError("Choose a noncash asset type for an account with recorded asset activity.")
+
             if opening_balance != current.opening_balance:
                 self._check_opening_balance_edit(account_id)
 
@@ -121,6 +138,9 @@ class FinanceService:
                    remote_account_id = ? WHERE id = ?""",
                 (name, account_type, opening_balance, account_last_four, account_id),
             )
+            if opening_balance < current.opening_balance and account_type in ASSET_ACCOUNT_TYPES:
+                self.assets.check_book_values([account_id])
+
             if name.casefold() != current.name.casefold():
                 payee_id = self._account_payee_id(name)
                 self.db.connection.execute(
@@ -133,6 +153,13 @@ class FinanceService:
                            WHERE own.account_id = ?
                              AND own.transfer_group IS NOT NULL
                              AND counterpart.account_id != ?
+                             AND (
+                                 own.payee_id != counterpart.payee_id OR NOT EXISTS (
+                                     SELECT 1 FROM transactions member
+                                     JOIN asset_transactions asset ON asset.transaction_id = member.id
+                                     WHERE member.transfer_group = own.transfer_group
+                                 )
+                             )
                        )""",
                     (payee_id, account_id, account_id),
                 )
@@ -140,7 +167,13 @@ class FinanceService:
                     """UPDATE transactions SET payee_id = ? WHERE id IN (
                            SELECT link.counterpart_id FROM split_transfer_links link
                            JOIN transactions parent ON parent.id = link.transaction_id
+                           JOIN transactions counterpart ON counterpart.id = link.counterpart_id
                            WHERE parent.account_id = ?
+                             AND (
+                                 parent.payee_id != counterpart.payee_id OR NOT EXISTS (
+                                     SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = parent.id
+                                 )
+                             )
                        )""",
                     (payee_id, account_id),
                 )
@@ -165,7 +198,7 @@ class FinanceService:
             raise ValueError("Undo the account reconciliations before changing the opening balance.")
 
     def delete_account(self, account_id: int) -> None:
-        with self.db.connection:
+        with self.db.connection.atomic():
             if self.db.connection.execute(
                 """SELECT 1 FROM split_transfer_links link
                    JOIN transactions parent ON parent.id = link.transaction_id
@@ -174,6 +207,15 @@ class FinanceService:
                 (account_id, account_id),
             ).fetchone():
                 raise ValueError("Remove the account allocations from split transactions before deleting this account.")
+
+            if self.db.connection.execute(
+                """SELECT 1 FROM transactions own
+                   JOIN transactions linked ON linked.transfer_group = own.transfer_group
+                   JOIN asset_transactions asset ON asset.transaction_id = linked.id
+                   WHERE own.account_id = ? LIMIT 1""",
+                (account_id,),
+            ).fetchone():
+                raise ValueError("Delete linked asset purchases or sales before deleting this account.")
 
             counterpart_account_ids = [
                 row[0]
@@ -320,6 +362,8 @@ class FinanceService:
                 (account_id, transaction_date.isoformat(), payee_id, amount, category_id, memo.strip(), external_id),
             )
             self._classifications.set_transaction_labels(int(cursor.lastrowid), effective_labels, payee_id, amount)
+            if amount < 0:
+                self.assets.check_book_values([account_id])
 
         return int(cursor.lastrowid)
 
@@ -330,8 +374,9 @@ class FinanceService:
             row = self.db.connection.execute(
                 """SELECT t.transfer_group, t.payee_id, t.amount, t.transaction_date, t.clearance, c.name AS category,
                           EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = t.id)
-                              AS is_split, t.category_id
+                              AS is_split, t.category_id, asset.activity AS asset_activity
                    FROM transactions t JOIN categories c ON c.id = t.category_id
+                   LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
                    WHERE t.id = ?""",
                 (transaction_id,),
             ).fetchone()
@@ -343,6 +388,9 @@ class FinanceService:
 
             if category.casefold() == "transfer":
                 raise ValueError("Use the transfer command to create account transfers.")
+
+            if amount != row["amount"] or category.strip().casefold() != row["category"].casefold():
+                self._check_asset_transaction_edit([transaction_id])
 
             if row["is_split"] and (
                 amount != row["amount"] or category.strip().casefold() != row["category"].casefold()
@@ -359,7 +407,8 @@ class FinanceService:
                 raise ValueError("Undo the account reconciliation before changing a linked transaction's date.")
 
             category_id = row["category_id"] if row["is_split"] else self._category_id(category)
-            payee_id = self._payee_id(payee, None if row["is_split"] else category_id, amount)
+            default_category = None if row["is_split"] or row["asset_activity"] else category_id
+            payee_id = self._payee_id(payee, default_category, amount)
             self.db.connection.execute(
                 """UPDATE transactions SET transaction_date = ?, payee_id = ?, amount = ?,
                    category_id = ?, memo = ? WHERE id = ?""",
@@ -370,6 +419,16 @@ class FinanceService:
                    WHERE id IN (SELECT counterpart_id FROM split_transfer_links WHERE transaction_id = ?)""",
                 (transaction_date.isoformat(), memo.strip(), transaction_id),
             )
+            if row["asset_activity"] == "sale" and row["payee_id"] != payee_id:
+                self.db.connection.execute(
+                    """UPDATE transactions SET payee_id = ?
+                       WHERE id IN (SELECT counterpart_id FROM split_transfer_links WHERE transaction_id = ?)""",
+                    (payee_id, transaction_id),
+                )
+
+            if transaction_date.isoformat() != row["transaction_date"] or amount < row["amount"]:
+                self.assets.check_book_values(self._asset_accounts_for_transactions([transaction_id]))
+
             if labels is not None:
                 self._classifications.set_transaction_labels(transaction_id, labels, payee_id, amount)
             elif row["payee_id"] != payee_id or self._classifications.money_direction(
@@ -403,6 +462,38 @@ class FinanceService:
         """Reject direct changes to allocations owned by another transaction."""
         if self.has_split_counterparts(transaction_ids):
             raise ValueError("Edit the original split transaction to change or delete this account allocation.")
+
+    def _check_asset_transaction_edit(self, transaction_ids: Iterable[int]) -> None:
+        for batch in _id_batches(transaction_ids):
+            placeholders = ",".join("?" for _ in batch)
+            if self.db.connection.execute(
+                f"SELECT 1 FROM asset_transactions WHERE transaction_id IN ({placeholders}) LIMIT 1", batch
+            ).fetchone():
+                raise ValueError("Delete and re-record the asset transaction to change its amount or allocation.")
+
+    def _asset_accounts_for_transactions(self, transaction_ids: Iterable[int]) -> set[int]:
+        accounts = set()
+        types = ",".join("?" for _ in ASSET_ACCOUNT_TYPES)
+        for batch in _id_batches(self._split_family_ids(transaction_ids)):
+            placeholders = ",".join("?" for _ in batch)
+            accounts.update(row[0] for row in self.db.connection.execute(
+                f"""WITH selected AS (SELECT account_id, transfer_group FROM transactions WHERE id IN ({placeholders}))
+                    SELECT id FROM accounts WHERE account_type IN ({types}) AND id IN (
+                        SELECT account_id FROM selected
+                        UNION
+                        SELECT t.account_id FROM selected JOIN transactions t USING (transfer_group)
+                    )""",
+                (*batch, *ASSET_ACCOUNT_TYPES),
+            ))
+
+        return accounts
+
+    def asset_transaction_ids(self, transaction_ids: Iterable[int]) -> set[int]:
+        result = set()
+        for batch in _id_batches(transaction_ids):
+            result.update(self.assets.recorded_ids(batch))
+
+        return result
 
     def has_split_counterparts(self, transaction_ids: Iterable[int]) -> bool:
         for batch in _id_batches(transaction_ids):
@@ -535,6 +626,7 @@ class FinanceService:
             ):
                 return
 
+            self._check_asset_transaction_edit([transaction_id])
             parent = self.db.connection.execute(
                 """SELECT t.amount, t.account_id, t.transaction_date, t.transaction_state, t.memo,
                           t.transfer_group, c.name, c.is_system, a.business_role, a.name AS account_name
@@ -552,6 +644,7 @@ class FinanceService:
 
                 self._check_split_allocation_imports(transaction_id)
                 self.db.connection.execute("DELETE FROM transaction_splits WHERE transaction_id = ?", (transaction_id,))
+                self.assets.check_book_values(line.account_id for line in previous if line.account_id is not None)
                 return
 
             if parent["transfer_group"] or parent["is_system"] or parent["name"].casefold() in SYSTEM_CATEGORY_NAMES:
@@ -679,6 +772,9 @@ class FinanceService:
 
             self.db.connection.execute("DELETE FROM transaction_splits WHERE transaction_id = ? AND position >= ?",
                 (transaction_id, offset))
+            if allocation_changed:
+                self.assets.check_book_values(line.account_id for line in (*previous, *splits)
+                    if line.account_id is not None)
 
     @staticmethod
     def _match_split_ids(previous: tuple[TransactionSplit, ...], splits: tuple[TransactionSplit, ...]
@@ -717,20 +813,33 @@ class FinanceService:
             raise ValueError("Undo the destination account import before replacing its split allocation.")
 
     def delete_transaction(self, transaction_id: int) -> None:
-        with self.db.connection.atomic():
-            self.check_split_counterpart_edit([transaction_id])
-            row = self.db.connection.execute("SELECT transfer_group FROM transactions WHERE id = ?", (transaction_id,)
-            ).fetchone()
-            if row is None:
-                return
+        self.delete_transactions([transaction_id])
 
-            if self._contains_reconciled_transaction([transaction_id], include_transfers=True):
+    def delete_transactions(self, transaction_ids: Iterable[int]) -> None:
+        with self.db.connection.atomic():
+            ids = sorted(set(transaction_ids))
+            self.check_split_counterpart_edit(ids)
+            if any(self._contains_reconciled_transaction(batch, include_transfers=True) for batch in _id_batches(ids)):
                 raise ValueError("Undo the account reconciliation before deleting this transaction.")
 
-            if row[0]:
-                self.db.connection.execute("DELETE FROM transactions WHERE transfer_group = ?", (row[0],))
-            else:
-                self.db.connection.execute("DELETE FROM transactions WHERE id = ?", (transaction_id,))
+            asset_accounts = self._asset_accounts_for_transactions(ids)
+            for batch in _id_batches(ids):
+                placeholders = ",".join("?" for _ in batch)
+                groups = [row[0] for row in self.db.connection.execute(
+                    f"""SELECT DISTINCT transfer_group FROM transactions
+                        WHERE id IN ({placeholders}) AND transfer_group IS NOT NULL""",
+                    batch,
+                )]
+                self.db.connection.execute(
+                    f"DELETE FROM transactions WHERE id IN ({placeholders})", batch,
+                )
+                if groups:
+                    placeholders = ",".join("?" for _ in groups)
+                    self.db.connection.execute(
+                        f"DELETE FROM transactions WHERE transfer_group IN ({placeholders})", groups,
+                    )
+
+            self.assets.check_book_values(asset_accounts)
 
     def create_transfer(self, source_account_id: int, destination_account_id: int, transaction_date: date, amount: int,
         memo: str = "") -> str:
@@ -759,6 +868,7 @@ class FinanceService:
                         group),
                 ],
             )
+            self.assets.check_book_values([source.id])
 
         return group
 
@@ -788,7 +898,14 @@ class FinanceService:
     def convert_transaction_to_transfer(self, transaction_id: int, other_account_id: int, transaction_date: date,
         amount: int, memo: str = "", *, labels: Iterable[str] = ()) -> str:
         """Convert an ordinary transaction into a balanced linked transfer."""
+        with self.db.connection.atomic():
+            return self._convert_transaction_to_transfer(transaction_id, other_account_id, transaction_date,
+                amount, memo, labels=labels)
+
+    def _convert_transaction_to_transfer(self, transaction_id: int, other_account_id: int, transaction_date: date,
+        amount: int, memo: str, *, labels: Iterable[str]) -> str:
         self.check_split_counterpart_edit([transaction_id])
+        self._check_asset_transaction_edit([transaction_id])
         row = self.db.connection.execute(
             """SELECT t.*, a.name AS account_name
                FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -833,8 +950,10 @@ class FinanceService:
                     (transaction_date.isoformat(), memo.strip(), transaction_id),
                 )
                 self._classifications.set_transaction_labels(transaction_id, label_names)
-                return self._link_existing_transfer_entries(transaction_id, counterpart["id"], transfer_group=group,
+                self._link_existing_transfer_entries(transaction_id, counterpart["id"], transfer_group=group,
                     category_id=category_id)
+                self.assets.check_book_values([row["account_id"], other.id])
+                return group
 
             other_payee = self._account_payee_id(other.name)
             account_payee = self._account_payee_id(row["account_name"])
@@ -855,6 +974,7 @@ class FinanceService:
                     row["transaction_state"]),
             )
             self._associate_imported_counterpart(transaction_id, int(cursor.lastrowid))
+            self.assets.check_book_values([row["account_id"], other.id])
 
         return group
 
@@ -887,6 +1007,7 @@ class FinanceService:
     ) -> str:
         """Link two existing entries without changing transaction counts or balances."""
         self.check_split_counterpart_edit([transaction_id, counterpart_id])
+        self._check_asset_transaction_edit([transaction_id, counterpart_id])
         rows = self.db.connection.execute(
             """SELECT t.id, t.account_id, t.amount, t.transfer_group,
                       t.transaction_state, a.name AS account_name
@@ -1472,6 +1593,8 @@ class FinanceService:
                     transfer_group, f"transfer-mirror:manual:{transaction_id}"),
             )
             self._associate_imported_counterpart(transaction_id, int(cursor.lastrowid))
+            if row["amount"] > 0:
+                self.assets.check_book_values([destination.id])
 
         return True
 
@@ -1508,8 +1631,10 @@ class FinanceService:
         groups: dict[str, list[sqlite3.Row]] = {}
         for row in self.db.connection.execute(
             """SELECT t.id, t.account_id, t.amount, t.transaction_date,
-                      t.payee_id, t.category_id, t.transfer_group, a.name AS account_name
+                      t.payee_id, t.category_id, t.transfer_group, a.name AS account_name,
+                      asset.transaction_id IS NOT NULL AS recorded_asset
                FROM transactions t JOIN accounts a ON a.id = t.account_id
+               LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
                WHERE t.transfer_group IS NOT NULL
                ORDER BY t.transfer_group, t.id"""
         ):
@@ -1541,8 +1666,11 @@ class FinanceService:
 
             payee_ids = self._classifications.name_id_cache("payees")
             for first, second in valid_groups:
-                first_payee = self._account_payee_id(second["account_name"], cache=payee_ids)
-                second_payee = self._account_payee_id(first["account_name"], cache=payee_ids)
+                if (first["recorded_asset"] or second["recorded_asset"]) and first["payee_id"] == second["payee_id"]:
+                    first_payee = second_payee = first["payee_id"]
+                else:
+                    first_payee = self._account_payee_id(second["account_name"], cache=payee_ids)
+                    second_payee = self._account_payee_id(first["account_name"], cache=payee_ids)
                 needs_repair = (
                     first["category_id"] != category_id
                     or second["category_id"] != category_id
@@ -1650,6 +1778,9 @@ class FinanceService:
                 raise ValueError("Use Edit Split to change categories for a split transaction.")
 
         with self.db.connection.atomic():
+            if category is not None:
+                self._check_asset_transaction_edit(ids)
+
             if changes_reconciliation and self._contains_reconciled_transaction(ids, include_transfers=state is not None
             ):
                 raise ValueError("Undo the account reconciliation before changing its status or state.")
@@ -1708,6 +1839,9 @@ class FinanceService:
             placeholders = ",".join("?" for _ in ids)
             cursor = self.db.connection.execute(
                 f"UPDATE transactions SET {', '.join(assignments)} WHERE id IN ({placeholders})", (*values, *ids))
+            if state is not None:
+                self.assets.check_book_values(self._asset_accounts_for_transactions(ids))
+
             if category_id is not None:
                 associations = self.db.connection.execute(
                     f"""SELECT DISTINCT p.name, t.amount < 0 AS is_debit
@@ -1941,11 +2075,13 @@ class FinanceService:
             )
         }
         transactions_by_account: dict[int, tuple[str, list[Transaction]]] = {}
+        recorded_assets = {row[0] for row in self.db.connection.execute("SELECT transaction_id FROM asset_transactions")}
         for account_name, transaction in self.search_transactions(include_archived=True):
             if (
                 transaction.transfer_group
                 or transaction.state == "voided"
                 or transaction.id in split_counterparts
+                or transaction.id in recorded_assets
                 or (not transaction.amount and transaction.split_categories)
             ):
                 continue
@@ -1986,6 +2122,7 @@ class FinanceService:
     def merge_duplicate(self, keep_id: int, remove_id: int) -> None:
         with self.db.connection.atomic():
             self.check_split_counterpart_edit([keep_id, remove_id])
+            self._check_asset_transaction_edit([keep_id, remove_id])
             if any(
                 line.account_id is not None
                 for transaction_id in (keep_id, remove_id)
@@ -2068,6 +2205,7 @@ class FinanceService:
                     int(bool(keep["is_reviewed"] or removed["is_reviewed"])),
                     int(bool(keep["is_tax_related"] or removed["is_tax_related"])), keep_id),
             )
+            self.assets.check_book_values([keep["account_id"]])
 
     @staticmethod
     def _normalized_payee(payee: str) -> str:
@@ -2126,4 +2264,5 @@ class FinanceService:
         return Account(id=row["id"], name=row["name"], account_type=row["account_type"],
             opening_balance=row["opening_balance"],
             balance=row["opening_balance"] + row["balance_high"] * LEDGER_AMOUNT_BASE + row["balance_low"],
-            account_last_four=row["remote_account_id"], is_archived=bool(row["is_archived"]))
+            account_last_four=row["remote_account_id"], is_archived=bool(row["is_archived"]),
+            business_role=row["business_role"])

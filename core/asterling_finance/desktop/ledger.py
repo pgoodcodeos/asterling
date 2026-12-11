@@ -128,6 +128,11 @@ def action_edit_transaction(session, values, context):
     item = transaction(session, context)
     parent_id = session.service.split_parent_transaction_id(item.id)
     if parent_id is not None:
+        if not values and session.service.asset_transaction_ids([item.id]):
+            from .assets import action_details
+
+            return action_details(session, {}, {"transaction": item.id})
+
         if values:
             raise ValueError("Edit the original split transaction to change this account allocation.")
 
@@ -202,6 +207,7 @@ def transaction_editor(session, values, context, item):
     title = "Edit Transaction" if item else "New Transaction"
     action = "ledger.edit_transaction" if item else "ledger.new_transaction"
     identity = {"transaction": item.id, "account": account} if item else {"account": account}
+    recorded_asset = bool(item and service.asset_transaction_ids([item.id]))
     if not values:
         draft = context.get("draft", {})
         fields = [
@@ -217,7 +223,7 @@ def transaction_editor(session, values, context, item):
             field("labels", "Labels (comma separated)", ", ".join(item.labels) if item else draft.get("labels", "")),
             field("memo", "Memo", item.memo if item else draft.get("memo", "")),
         ]
-        if not item or not item.transfer_group:
+        if not recorded_asset and (not item or not item.transfer_group):
             fields.append(
                 field("transfer", "Transfer account", "", kind="choice",
                     options=[choice("", "None"), *account_options(session, exclude=account)])
@@ -250,7 +256,8 @@ def transaction_editor(session, values, context, item):
         if not category or suggest_labels:
             fill_draft_classification(service, values, category, suggest_labels)
 
-    when, payee, amount, category, memo = draft_to_transaction(values, allow_zero=bool(item and item.split_categories))
+    allow_zero = bool(item and (item.split_categories or (recorded_asset and item.amount == 0)))
+    when, payee, amount, category, memo = draft_to_transaction(values, allow_zero=allow_zero)
     assigned_labels = labels(values.get("labels", ""))
     if category.casefold() == "transfer" and not other and not (item and item.transfer_group):
         if transfer_draft:
@@ -309,7 +316,7 @@ def transaction_editor(session, values, context, item):
         else:
             saved_id = service.add_transaction(account, when, payee, amount, category, memo, labels=assigned_labels)
 
-        if values.get("apply") and not other and not (item and item.transfer_group) and amount:
+        if values.get("apply") and not recorded_asset and not other and not (item and item.transfer_group) and amount:
             service.apply_category_to_payee_direction(payee, amount, category)
             service.apply_labels_to_payee_direction(payee, amount, assigned_labels)
 
@@ -319,7 +326,7 @@ def transaction_editor(session, values, context, item):
     if item:
         response["transaction_edited"] = item.id
 
-    if inline and not other and saved_id is not None and amount and not values.get("apply"):
+    if inline and not recorded_asset and not other and saved_id is not None and amount and not values.get("apply"):
         followup = classification_followup(session, item, saved_id, {**context, "account": account})
         if followup:
             response["followup"] = followup
@@ -416,9 +423,7 @@ def action_delete_transactions(session, values, context):
             context={"selected": ids})
 
     with session.edit():
-        for item in ids:
-            if session.database.connection.execute("SELECT 1 FROM transactions WHERE id = ?", (item,)).fetchone():
-                session.service.delete_transaction(item)
+        session.service.delete_transactions(ids)
 
 
 def action_transfer(session, values, context):
@@ -458,6 +463,9 @@ def action_split(session, values, context):
         raise ValueError("Another window changed this database. Cancel the edit and reopen the transaction.")
 
     item = transaction(session, context)
+    if session.service.asset_transaction_ids([item.id]):
+        raise ValueError("Use Asset Transaction Details to view a recorded asset entry.")
+
     parent_id = session.service.split_parent_transaction_id(item.id)
     if parent_id is not None:
         if values:

@@ -8,13 +8,13 @@ SECTIONS = {
     ],
     "Accounts": [["ledger.account", "ledger.transfer"], ["ledger.archive", "ledger.delete_account"]],
     "Transactions": [
-        ["ledger.new_transaction", "manage.owner_expense"],
+        ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record"],
         ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
-        ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["ledger.attachment"],
+        ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["assets.details", "ledger.attachment"],
     ],
     "Reports": [
         ["profit", "month_end", "owner_equity"],
-        ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review"],
+        ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
         ["balance"], ["cash", "trend"], ["breakdown"], ["custom"],
     ],
     "Manage": [
@@ -79,7 +79,11 @@ def transaction_context_groups(identity, detail, count):
     if not detail.get("split_allocation"):
         editing.append(command("Edit Transaction", "ledger.edit_transaction", transaction=identity))
 
-    editing.append(command(split_title(detail), "ledger.split", transaction=identity))
+    if detail.get("asset_transaction"):
+        editing.append(command("Asset Transaction Details…", "assets.details", transaction=identity))
+    else:
+        editing.append(command(split_title(detail), "ledger.split", transaction=identity))
+
     if count > 1:
         editing.append(command("Edit Selected Transactions…", "ledger.bulk"))
 

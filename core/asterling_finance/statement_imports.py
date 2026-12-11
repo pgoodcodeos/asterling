@@ -328,6 +328,15 @@ class StatementImports:
                    WHERE id = ?""",
                 (imported_count, duplicate_count, batch_id),
             )
+            touched_accounts = {account_id}
+            if created_counterpart_count:
+                touched_accounts.update(row[0] for row in self.connection.execute(
+                    """SELECT DISTINCT t.account_id FROM imported_transactions i
+                       JOIN transactions t ON t.id = i.transaction_id WHERE i.batch_id = ? AND i.source_row = 0""",
+                    (batch_id,),
+                ))
+
+            self.finance.assets.check_book_values(touched_accounts)
 
         return ImportResult(batch_id, imported_count, duplicate_count, adjustment, linked_transfer_count,
             created_counterpart_count)
@@ -413,6 +422,8 @@ class StatementImports:
 
             self._undo_import_opening_balance(batch_id, row["account_id"])
             transaction_ids = [row["id"] for row in transactions]
+            asset_accounts = self.finance._asset_accounts_for_transactions(transaction_ids)
+            asset_accounts.add(row["account_id"])
             transfer_groups = sorted({row["transfer_group"] for row in transactions if row["transfer_group"]})
             for start in range(0, len(transaction_ids), SQLITE_BATCH_SIZE):
                 chunk = transaction_ids[start : start + SQLITE_BATCH_SIZE]
@@ -429,6 +440,7 @@ class StatementImports:
                 )
 
             self.connection.execute("DELETE FROM import_batches WHERE id = ?", (batch_id,))
+            self.finance.assets.check_book_values(asset_accounts)
 
         return len(transaction_ids)
 

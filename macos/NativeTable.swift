@@ -363,7 +363,12 @@ struct NativeTable: NSViewRepresentable {
             let target: Object = ["transaction": id]
             if !item.splitAllocation { add("Edit Transaction", "ledger.edit_transaction", context: target) }
 
-            add(item.splitActionTitle, "ledger.split", context: target)
+            if item.assetTransaction {
+                add("Asset Transaction Details…", "assets.details", context: target)
+            } else {
+                add(item.splitActionTitle, "ledger.split", context: target)
+            }
+
             if selection.count > 1 { add("Edit Selected Transactions…", "ledger.bulk") }
 
             finishGroup()

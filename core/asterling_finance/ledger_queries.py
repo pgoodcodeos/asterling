@@ -114,6 +114,7 @@ class LedgerQueries:
                 WHERE t.account_id IN ({placeholders}) AND {REPORT_AMOUNT} {operator} 0
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
+                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
                   {date_filter}
                 GROUP BY {name_column} ORDER BY {name_column} DESC""",
             parameters,
@@ -319,6 +320,7 @@ class LedgerQueries:
                   AND t.transaction_date BETWEEN ? AND ?
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
+                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
                 GROUP BY month ORDER BY month""",
             (*ids, start.isoformat(), end.isoformat()),
         )
@@ -340,6 +342,7 @@ class LedgerQueries:
                   AND t.transaction_date BETWEEN ? AND ? AND {REPORT_AMOUNT} < 0
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
+                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
                 GROUP BY month, c.id ORDER BY month, c.id DESC""",
             (*ids, start.isoformat(), end.isoformat()),
         )

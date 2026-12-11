@@ -13,10 +13,10 @@ from tests.unittest_support import make_load_tests, parametrize, raises
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 1
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 2
 
 
-@parametrize("version", [0, 2, 5])
+@parametrize("version", [0, 3, 5])
 def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version):
     source = tmp_path / "unsupported.db"
     with closing(Database(source)) as database:
@@ -34,6 +34,42 @@ def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version)
 
     with closing(sqlite3.connect(source)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == version
+
+
+def test_version_one_books_can_be_opened_and_restored_without_reclassifying_other_accounts(tmp_path):
+    day = date(2026, 1, 3)
+    legacy_path = tmp_path / "legacy.db"
+    with closing(Database(legacy_path)) as legacy:
+        finance = FinanceService(legacy)
+        bank = finance.add_account("Bank", "Checking", 10_000)
+        other = finance.add_account("Equipment formerly tracked as Other", "Other", 2_000)
+        group = finance.create_transfer(bank, other, day, 500)
+        original_rows = finance.transactions(other)
+        with legacy.connection:
+            legacy.connection.execute("DROP TABLE asset_transactions")
+            legacy.connection.execute("PRAGMA user_version = 1")
+
+    Database.validate_existing(legacy_path)
+    with closing(sqlite3.connect(legacy_path)) as source:
+        assert source.execute("PRAGMA user_version").fetchone()[0] == 1
+
+    with closing(Database(tmp_path / "active.db")) as active:
+        active.restore_from(legacy_path)
+        restored = FinanceService(active)
+        assert active.schema_version == CURRENT_SCHEMA_VERSION
+        assert restored.get_account(other).account_type == "Other"
+        assert restored.transactions(other) == original_rows
+        assert restored.transfer_entry_id(group, bank) != original_rows[0].id
+        assert not active.connection.execute("PRAGMA foreign_key_check").fetchall()
+
+    with closing(Database(legacy_path, initialize=False)) as migrated:
+        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
+        finance = FinanceService(migrated)
+        assert finance.transactions(other) == original_rows
+        assert finance.get_account(other).account_type == "Other"
+        equipment = finance.add_account("Laptop", "Equipment")
+        finance.assets.record(equipment, day, "contribution", 5_000)
+        assert finance.get_account(equipment).balance == 5_000
 
 
 def test_current_schema_rejects_missing_split_links_on_open_and_restore(tmp_path):

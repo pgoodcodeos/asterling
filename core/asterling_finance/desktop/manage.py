@@ -347,24 +347,38 @@ def action_marketplace(session, values, context):
 
 def action_owner_expense(session, values, context):
     business = session.service.business
-    if not values:
-        eligible = [choice(key, name) for key, name, role in business.category_roles() if role in OWNER_EXPENSE_ROLES]
-        if not eligible:
-            raise ValueError("Assign an operating expense or tax review role to a category first.")
+    contribution = context.get("contribution", False)
+    if contribution and not business.name():
+        raise ValueError("Configure a business in Manage → Business Setup first.")
 
-        return form(
-            "Record Owner-Paid Expense",
-            "manage.owner_expense",
-            [field("date", "Date", str(date.today()), kind="date"), field("payee", "Vendor"),
-                field("amount", "Expense amount"),
-                field("category", "Category", eligible[0]["value"], kind="choice", options=eligible),
-                field("memo", "Memo"), field("reimburse", "Owner will be reimbursed", False, kind="toggle"),
-                field("receipt", "Receipt (optional)", kind="open")],
-        )
+    roles = {"expense"} if contribution else OWNER_EXPENSE_ROLES
+    if not values:
+        eligible = [choice(key, name) for key, name, role in business.category_roles() if role in roles]
+        if not eligible:
+            raise ValueError("Assign the operating expense role to a category first." if contribution
+                else "Assign an operating expense or tax review role to a category first.")
+
+        fields = [
+            field("date", "Date", str(date.today()), kind="date"),
+            field("payee", "Vendor or contributor" if contribution else "Vendor"),
+            field("amount", "Contribution value expensed" if contribution else "Expense amount"),
+            field("category", "Category", eligible[0]["value"], kind="choice", options=eligible),
+            field("memo", "Memo"),
+        ]
+        if not contribution:
+            fields.append(field("reimburse", "Owner will be reimbursed", False, kind="toggle"))
+
+        fields.append(field("receipt", "Receipt (optional)", kind="open"))
+        return form("Record Expensed Owner Contribution" if contribution else "Record Owner-Paid Expense",
+            "manage.owner_expense", fields, context={"contribution": True} if contribution else None)
 
     with session.edit():
+        category_id = int(values["category"])
+        if contribution and not any(key == category_id and role in roles for key, _, role in business.category_roles()):
+            raise ValueError("Choose an operating expense category for an expensed contribution.")
+
         business.record_owner_paid_expense(day(values["date"]), values["payee"], dollars_to_cents(values["amount"]),
-            int(values["category"]), values["memo"], reimburse=values["reimburse"],
+            category_id, values["memo"], reimburse=not contribution and values["reimburse"],
             receipt=Path(values["receipt"]) if values["receipt"] else None)
 
 

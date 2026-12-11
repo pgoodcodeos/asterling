@@ -379,7 +379,7 @@ def compare(service: FinanceService, accounts: dict[str, int], reference: Refere
     profit = service.business.profit_and_loss(START, END)
     detail = defaultdict(int)
     for row in profit.summary.rows:
-        if row[1] not in {"Subtotal", "Net Profit / Loss"}:
+        if row[1] not in {"Subtotal", "Operating Profit / Loss"}:
             detail[row[1]] += cents(row[2].replace("$", ""))
 
     require(dict(detail), dict(operating), "profit and loss category totals")
