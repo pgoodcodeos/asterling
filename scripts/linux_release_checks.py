@@ -2,7 +2,20 @@
 
 import argparse
 import sys
+from collections import defaultdict
 from pathlib import Path
+
+
+class _WorkflowRequests:
+    def __init__(self, session):
+        self.session = session
+
+    def dispatch(self, action, values=None, context=None):
+        return self.session.dispatch({"action": action, "values": values or {}, "context": context or {}})
+
+    def submit(self, form, **changes):
+        values = {field["key"]: field["value"] for field in form.get("fields", [])}
+        return self.dispatch(form["action"], {**values, **changes, "_confirmed": True}, form["context"])
 
 
 def check_library(library: Path) -> None:
@@ -39,12 +52,8 @@ def check_reports(session, work: Path) -> None:
 
 
 def check_workflows(session, work: Path) -> None:
-    def dispatch(action, values=None, context=None):
-        return session.dispatch({"action": action, "values": values or {}, "context": context or {}})
-
-    def submit(form, **changes):
-        values = {field["key"]: field["value"] for field in form.get("fields", [])}
-        return dispatch(form["action"], {**values, **changes, "_confirmed": True}, form["context"])
+    requests = _WorkflowRequests(session)
+    dispatch, submit = requests.dispatch, requests.submit
 
     dispatch("open", {"path": str(work / "workflows.db"), "create": True})
     dispatch("ledger.account", {"name": "Checking", "type": "Checking", "balance": "1000"})
@@ -134,6 +143,111 @@ def check_workflows(session, work: Path) -> None:
         raise RuntimeError("Restored receipt contents changed.")
 
 
+def _check_journal(view, expected: dict[str, int]) -> None:
+    from asterling_finance.models import dollars_to_cents
+
+    table = view["table"]
+    headers = table["headers"]
+    account_column, entry_column, debit_column, credit_column = (
+        headers.index(title) for title in ("Account", "Entry ID", "Debit", "Credit"))
+    entries, balances = defaultdict(int), defaultdict(int)
+    for row in table["rows"]:
+        debit, credit = (dollars_to_cents(row[column]) if row[column] else 0
+            for column in (debit_column, credit_column))
+        if debit < 0 or credit < 0 or bool(debit) == bool(credit):
+            raise RuntimeError("Packaged General Journal contains an invalid debit or credit.")
+
+        entries[row[entry_column]] += debit - credit
+        balances[row[account_column]] += debit - credit
+
+    if any(entries.values()) or dict(balances) != expected:
+        raise RuntimeError("Packaged General Journal postings are unbalanced or disagree with the ledger.")
+
+
+def check_assets_and_equity(session, work: Path) -> None:
+    requests = _WorkflowRequests(session)
+    dispatch, submit = requests.dispatch, requests.submit
+
+    dispatch("open", {"path": str(work / "assets-equity.db"), "create": True})
+    bank = dispatch("ledger.account", {"name": "Bank", "type": "Checking", "balance": "500"})["account"]
+    asset = dispatch("ledger.account", {"name": "Computer", "type": "Equipment", "balance": "0"})["account"]
+    purchase = submit(dispatch("assets.record", context={"account": asset}), activity="purchase")
+    bought = submit(purchase, date="2026-11-01", amount="125", settlement=str(bank), original_cost="125")
+    transaction = bought["ledger"]["ids"][0]
+    submit(dispatch("assets.details", context={"transaction": transaction}), fair_market_value="150", tax_basis="0")
+    details = dispatch("assets.details", context={"transaction": transaction})
+    valuation = {field["key"]: field["value"] for field in details["fields"]}
+    if valuation != {"original_cost": "125.00", "tax_basis": "0.00", "fair_market_value": "150.00"}:
+        raise RuntimeError("Packaged asset valuation did not preserve its values.")
+
+    journal = submit(dispatch("reports.run", context={"mode": "journal"}),
+        start="2026-11-01", end="2026-11-30", opening=True)
+    if journal["title"] != "General Journal" or transaction not in journal["table"]["ids"]:
+        raise RuntimeError("Packaged personal General Journal is unavailable or missing asset entries.")
+
+    _check_journal(journal, {"Bank": 37500, "Computer": 12500, "Opening Balance Equity": -50000})
+
+    submit(dispatch("manage.business"), name="Studio")
+    submit(dispatch("equity.account"), name="Partner Capital")
+    partner = next(row["id"] for row in session.service.business.equity_accounts() if row["name"] == "Partner Capital")
+    funding = submit(dispatch("equity.cash", context={"equity": partner}),
+        date="2026-11-02", account=str(bank), amount="100")
+    if funding["followup"]["detail"] != "Posted balance $100.00":
+        raise RuntimeError("Packaged cash contribution did not reach the selected equity register.")
+
+    contribution = submit(dispatch("assets.owner_contribution", context={"account": asset}), treatment="asset")
+    submit(contribution, date="2026-11-03", amount="25", equity=str(partner))
+    deposit = dispatch("ledger.new_transaction", {"date": "2026-11-04", "payee": "Partners",
+        "category": "Uncategorized", "credit": "100"}, {"account": bank})["saved_transaction_id"]
+    submit(dispatch("ledger.split", context={"transaction": deposit}), lines=[
+        {"account": "equity:1", "category": "", "amount": "60"},
+        {"account": f"equity:{partner}", "category": "", "amount": "40"},
+    ])
+    splits = session.service.transaction_splits(deposit)
+    if [(line.equity_account_id, line.amount) for line in splits] != [(1, 6000), (partner, 4000)]:
+        raise RuntimeError("Packaged equity split destinations are incorrect.")
+
+    register = submit(dispatch("equity.transfer", context={"equity": partner}),
+        date="2026-11-05", amount="30", memo="Reclassify")
+    if register["detail"] != "Posted balance $135.00":
+        raise RuntimeError("Packaged equity reclassification produced an incorrect register balance.")
+
+    identity = register["table"]["ids"][-1]
+    entry = dispatch("equity.entry", context={"transaction": identity})
+    journal = submit(dispatch("reports.run", context={"mode": "journal"}), start="2026-11-01", end="2026-11-30")
+    if identity >= 0 or journal["table"]["ids"].count(identity) != 2 or entry["table"]["rows"] != [
+        ["Partner Capital", "$30.00", ""], ["Owner Capital", "", "$30.00"],
+    ]:
+        raise RuntimeError("Packaged journal could not open a balanced equity reclassification.")
+
+    _check_journal(journal, {"Bank": 7500, "Computer": 15000, "Owner Capital": -9000, "Partner Capital": -13500})
+
+    balances = {account.name: account.balance for account in session.service.list_accounts()}
+    if balances != {"Bank": 57500, "Computer": 15000}:
+        raise RuntimeError(f"Packaged asset/equity account balances are incorrect: {balances}")
+
+    renamed = submit(dispatch("equity.account", context={"equity": partner, "account": bank}), name="Member Capital")
+    if renamed.get("kind") != "dashboard" or renamed.get("followup", {}).get("title") != "Member Capital" or not any(
+        "Equity: Member Capital" in detail["split_categories"] for detail in renamed["ledger"]["details"]
+    ):
+        raise RuntimeError("Packaged equity rename did not refresh ledger split details and the register.")
+
+    snapshot = tuple(session.database.connection.iterdump())
+    backup = work / "assets-equity-backup.db"
+    dispatch("files.copy", {"path": str(backup)})
+    submit(dispatch("equity.transfer", context={"transaction": identity}), amount="35")
+    if dispatch("equity.register", context={"equity": partner})["detail"] != "Posted balance $130.00":
+        raise RuntimeError("Packaged equity reclassification edit failed.")
+
+    submit(dispatch("equity.delete", context={"transaction": identity}))
+    if dispatch("equity.register", context={"equity": partner})["detail"] != "Posted balance $165.00":
+        raise RuntimeError("Packaged equity reclassification deletion failed.")
+
+    dispatch("files.restore", {"path": str(backup)})
+    if tuple(session.database.connection.iterdump()) != snapshot:
+        raise RuntimeError("The restored book differs from the original assets, valuations, or equity entries.")
+
+
 def verify(library: Path, work: Path, version: str) -> None:
     sys.path.insert(0, str(library))
     check_library(library)
@@ -147,6 +261,7 @@ def verify(library: Path, work: Path, version: str) -> None:
     try:
         check_reports(session, work)
         check_workflows(session, work)
+        check_assets_and_equity(session, work)
     finally:
         session.shutdown()
 

@@ -73,7 +73,8 @@ def smoke(artifact: Path, *, gui=True) -> None:
 
     print(
         f"Verified {artifact.name}: desktop integration, ledger writes, PDF export, charts, "
-        "statement import and duplicates, account splits, reconciliation, backup/restore with receipts"
+        "statement import and duplicates, account splits, reconciliation, backup/restore with receipts, "
+        "noncash assets and valuations, personal journal, equity registers, splits and reclassifications"
         + (", GTK startup." if gui else ".")
     )
 

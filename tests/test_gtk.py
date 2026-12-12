@@ -71,8 +71,7 @@ class GtkTests(unittest.TestCase):
         self.app.register(None)
         self.app.window = LedgerWindow(self.app)
         self.app.workflow = WorkflowWindow(self.app)
-        self.addCleanup(self.app.window.destroy)
-        self.addCleanup(self.app.workflow.destroy)
+        self.addCleanup(self.close_windows)
         self.addCleanup(self.app.cancel_filter)
         self.app.request = Mock()
         self.app.lookup_classification = Mock()
@@ -83,6 +82,59 @@ class GtkTests(unittest.TestCase):
             {"action": "ledger.account", "values": {"name": "Checking", "type": "Checking", "balance": "0"}}
         )
         self.app.window.update(response, {})
+
+    def close_windows(self):
+        table = self.app.window.table
+        table._close_context()
+        if table.context_popover.get_realized():
+            # Let popover dismissal finish while its parent surface still exists.
+            self.settle()
+        self.app.workflow.destroy()
+        self.app.window.destroy()
+
+    def open_workflow(self, action, **context):
+        response = self.app.session.dispatch({"action": action, "context": context})
+        self.app.workflow.show_workflow(response)
+        return response
+
+    def submit_workflow(self, **changes):
+        workflow = self.app.workflow
+        widgets = list(descendants(workflow))
+        for spec in workflow.response.get("fields", []):
+            if spec["key"] not in changes:
+                continue
+
+            value = changes[spec["key"]]
+            if spec["kind"] == "toggle":
+                next(widget for widget in widgets
+                    if isinstance(widget, Gtk.CheckButton) and widget.get_label() == spec["label"]).set_active(value)
+                continue
+
+            caption = next(widget for widget in widgets
+                if isinstance(widget, Gtk.Label) and widget.get_text() == spec["label"])
+            controls = list(descendants(caption.get_parent()))
+            if spec["kind"] == "choice":
+                control = next(widget for widget in controls if isinstance(widget, Gtk.DropDown))
+                control.set_selected([item["value"] for item in spec["options"]].index(str(value)))
+            else:
+                next(widget for widget in controls if isinstance(widget, Gtk.Entry)).set_text(str(value))
+
+        self.app.request.reset_mock()
+        workflow._submit()
+        self.app.request.assert_called_once()
+        action, values, context = self.app.request.call_args.args
+        response = self.app.session.dispatch({"action": action, "values": values, "context": context})
+        self.app.request.reset_mock()
+        self.app._receive(response, action, context)
+        if response["kind"] == "refresh":
+            self.app.request.assert_called_once()
+            call = self.app.request.call_args
+            self.assertEqual(call.args, ("dashboard",))
+            context = {"account": self.app.account, **call.kwargs["context"]}
+            response = self.app.session.dispatch({"action": "dashboard", "context": context})
+            self.app._receive(response, "dashboard", context)
+
+        return response
 
     def test_explicit_startup_database_takes_precedence_over_queued_statement(self):
         directory = Path(self.temporary.name)
@@ -280,6 +332,167 @@ class GtkTests(unittest.TestCase):
         )
         self.assertEqual(service.get_account(loan).balance, -24_930_000)
         self.assertEqual(service.get_account(escrow).balance, 30_000)
+
+    def test_personal_asset_activity_and_valuation_can_be_saved_from_gtk(self):
+        service = self.app.session.service
+        bank = self.app.account
+        service.add_transaction(bank, date(2026, 2, 1), "Deposit", 50_000, "Income")
+        self.open_workflow("ledger.account")
+        response = self.submit_workflow(name="Computer", type="Equipment")
+        asset = response["account"]
+        self.open_workflow("assets.record", account=asset)
+        self.submit_workflow(activity="purchase")
+        bought = self.submit_workflow(date="2026-02-02", amount="125", settlement=bank, original_cost="125")
+        entry = bought["ledger"]["ids"][0]
+        self.assertEqual(service.get_account(bank).balance, 37_500)
+        self.assertEqual(service.get_account(asset).balance, 12_500)
+        self.assertTrue(bought["ledger"]["details"][0]["asset_transaction"])
+        self.open_workflow("assets.details", transaction=entry)
+        self.submit_workflow(fair_market_value="150", tax_basis="0")
+        self.open_workflow("assets.details", transaction=entry)
+        self.assertEqual(self.app.workflow.inputs["fair_market_value"](), "150.00")
+        self.assertEqual(self.app.workflow.inputs["tax_basis"](), "0.00")
+
+    def test_personal_journal_opens_posted_sources_and_ignores_opening_rows(self):
+        service = self.app.session.service
+        bank = self.app.account
+        service.add_account("Savings", "Savings", 10_000)
+        entry = service.add_transaction(bank, date(2026, 2, 2), "Shop", -500, "Supplies")
+        self.open_workflow("reports.run", mode="journal")
+        response = self.submit_workflow(start="2026-02-01", end="2026-02-28", opening=True)
+        self.assertEqual(response["title"], "General Journal")
+        table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
+        open_entry = next(widget for widget in descendants(self.app.workflow)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Open Entry")
+        selection = table.get_model()
+        selection.select_item(response["table"]["ids"].index(None), True)
+        self.assertFalse(open_entry.get_sensitive())
+        selection.unselect_all()
+        for index, identity in enumerate(response["table"]["ids"]):
+            if identity == entry:
+                selection.select_item(index, False)
+
+        self.assertTrue(open_entry.get_sensitive())
+        self.app.request.reset_mock()
+        open_entry.emit("clicked")
+        self.app.request.assert_called_once_with("equity.entry", context={"transaction": entry})
+        self.assertFalse(service.business.name())
+
+    def test_equity_register_wraps_actions_and_opens_reclassifications(self):
+        service = self.app.session.service
+        service.business.configure("Studio")
+        self.open_workflow("equity.account")
+        register = self.submit_workflow(name="Partner Capital")
+        partner = next(row["id"] for row in service.business.equity_accounts() if row["name"] == "Partner Capital")
+        self.assertLessEqual(self.app.workflow.measure(Gtk.Orientation.HORIZONTAL, -1)[0], 920)
+        for command in register["buttons"]:
+            control = next(widget for widget in descendants(self.app.workflow)
+                if isinstance(widget, Gtk.Button) and widget.get_label() == command["title"])
+            with patch.object(self.app, "invoke") as invoke:
+                control.emit("clicked")
+                invoke.assert_called_once_with(command)
+
+        self.open_workflow("equity.cash", equity=partner)
+        saved = self.submit_workflow(date="2026-02-10", amount="100")
+        self.assertEqual(saved["followup"]["detail"], "Posted balance $100.00")
+        self.assertEqual(self.app.workflow.response, saved["followup"])
+        self.open_workflow("equity.transfer", equity=partner)
+        register = self.submit_workflow(date="2026-02-11", amount="30", memo="Reclassify")
+        self.assertEqual(register["detail"], "Posted balance $70.00")
+        identity = register["table"]["ids"][-1]
+        self.assertLess(identity, 0)
+        table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
+        table.get_model().select_item(len(register["table"]["ids"]) - 1, True)
+        open_entry = next(widget for widget in descendants(self.app.workflow)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Open Entry")
+        self.app.request.reset_mock()
+        open_entry.emit("clicked")
+        self.app.request.assert_called_once_with("equity.entry", context={"transaction": identity})
+        detail = self.open_workflow("equity.entry", transaction=identity)
+        self.assertEqual(detail["title"], "Equity Reclassification")
+        self.open_workflow("equity.transfer", transaction=identity)
+        self.assertEqual(self.submit_workflow(amount="35")["detail"], "Posted balance $65.00")
+        self.open_workflow("equity.delete", transaction=identity)
+        self.assertEqual(self.submit_workflow()["detail"], "Posted balance $100.00")
+        self.assertEqual(service.get_account(self.app.account).balance, 10_000)
+
+    def test_equity_split_destinations_preserve_renamed_categories_when_reopened(self):
+        service = self.app.session.service
+        service.business.configure("Studio")
+        first = service.business.save_equity_account("First Partner")
+        second = service.business.save_equity_account("Second Partner")
+        entry = service.add_transaction(self.app.account, date(2026, 2, 10), "Funding", 10_000, "Uncategorized")
+        self.open_workflow("ledger.split", transaction=entry)
+        add = next(widget for widget in descendants(self.app.workflow)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Add Allocation")
+        add.emit("clicked")
+        add.emit("clicked")
+        choices = [option["value"] for option in self.app.workflow.response["fields"][0]["accounts"]]
+        widgets = list(descendants(self.app.workflow))
+        selectors = [widget for widget in widgets if isinstance(widget, Gtk.DropDown)]
+        amounts = [widget for widget in widgets
+            if isinstance(widget, Gtk.Entry) and widget.get_placeholder_text() == "Amount"]
+        for selector, amount, account, value in zip(selectors, amounts, (first, second), ("60", "40")):
+            selector.set_selected(choices.index(f"equity:{account}"))
+            amount.set_text(value)
+
+        self.submit_workflow()
+        service.rename_classification("Category", "Owner Contributions", "Member Funding")
+        self.open_workflow("ledger.split", transaction=entry)
+        selectors = [widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.DropDown)]
+        selectors[0].set_selected(choices.index(f"equity:{second}"))
+        self.submit_workflow()
+        lines = service.transaction_splits(entry)
+        self.assertEqual([(line.equity_account_id, line.amount, line.category) for line in lines],
+            [(second, 6000, "Member Funding"), (second, 4000, "Member Funding")])
+        self.assertEqual(service.get_account(self.app.account).balance, 10_000)
+
+    def test_equity_register_fits_large_text_and_keeps_all_actions_reachable(self):
+        service = self.app.session.service
+        service.business.configure("Studio")
+        partner = service.business.save_equity_account("Partner Capital " * 16)
+        settings = Gtk.Settings.get_default()
+        original = settings.get_property("gtk-font-name")
+        self.addCleanup(settings.set_property, "gtk-font-name", original)
+        for font in ("Sans 18", "Sans 24"):
+            with self.subTest(font=font):
+                settings.set_property("gtk-font-name", font)
+                response = self.open_workflow("equity.register", equity=partner)
+                self.app.workflow.set_default_size(800, 600)
+                self.settle()
+                self.assertLessEqual(self.app.workflow.get_height(), 600)
+                self.assertLessEqual(self.app.workflow.get_width(), 800)
+                for command in response["buttons"]:
+                    control = next(widget for widget in descendants(self.app.workflow)
+                        if isinstance(widget, Gtk.Button) and widget.get_label() == command["title"])
+                    self.assertTrue(control.grab_focus())
+                    self.settle()
+                    scroll = control.get_parent()
+                    while not isinstance(scroll, Gtk.ScrolledWindow):
+                        scroll = scroll.get_parent()
+
+                    positioned, bounds = control.compute_bounds(scroll)
+                    self.assertTrue(positioned)
+                    self.assertGreaterEqual(bounds.get_y(), -1)
+                    self.assertLessEqual(bounds.get_y() + bounds.get_height(), scroll.get_height() + 1)
+                    with patch.object(self.app, "invoke") as invoke:
+                        control.emit("clicked")
+                        invoke.assert_called_once_with(command)
+
+    def test_renaming_equity_refreshes_split_names_under_the_register(self):
+        service = self.app.session.service
+        bank = self.app.account
+        service.business.configure("Studio")
+        partner = service.business.save_equity_account("Partner Capital")
+        entry = service.add_transaction(bank, date(2026, 2, 10), "Funding", 10_000, "Uncategorized")
+        service.set_transaction_splits(entry, (TransactionSplit("", 9_000, equity_account_id=partner),
+            TransactionSplit("", 1_000, equity_account_id=1)))
+        self.app.window.update(self.app.session.dashboard({"account": bank}), {})
+        self.assertIn("Equity: Partner Capital", self.app.window.details[entry]["split_categories"])
+        self.open_workflow("equity.account", equity=partner, account=bank)
+        self.submit_workflow(name="Member Capital")
+        self.assertIn("Equity: Member Capital", self.app.window.details[entry]["split_categories"])
+        self.assertEqual(self.app.workflow.response["title"], "Member Capital")
 
     def test_split_allocation_disables_direct_deletion_and_state_changes(self):
         service = self.app.session.service

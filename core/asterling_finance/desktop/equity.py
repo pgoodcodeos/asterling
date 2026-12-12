@@ -54,14 +54,22 @@ def action_account(session, values, context):
     ledger.require_configured()
     account_id = context.get("equity")
     if not values:
+        version = session.version() if account_id is not None else None
         name = ledger.equity_account(account_id)["name"] if account_id is not None else ""
         return form("New Equity Account" if account_id is None else "Rename Equity Account", "equity.account",
-            [field("name", "Name", name)], context=context)
+            [field("name", "Name", name)], context={**context, "edit_version": version})
 
-    with session.edit():
+    with session.edit(expected_version=context.get("edit_version")):
         selected = ledger.save_equity_account(values["name"], account_id)
 
-    return action_register(session, {}, {"equity": selected})
+    with ledger.connection.read_snapshot():
+        register = action_register(session, {}, {"equity": selected})
+        if account_id is not None:
+            response = session.dashboard(context)
+            response["followup"] = register
+            return response
+
+        return register
 
 
 def action_cash(session, values, context):
