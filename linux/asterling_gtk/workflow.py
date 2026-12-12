@@ -1,4 +1,4 @@
-from gi.repository import Gdk, Gio, Gtk
+from gi.repository import Gdk, Gio, Gtk, Pango
 
 from asterling_finance.models import cents_to_dollars
 
@@ -29,6 +29,12 @@ class WorkflowWindow(Gtk.Window):
         self.set_child(view)
         heading = label(response["title"])
         heading.add_css_class("title-2")
+        heading.set_wrap(True)
+        heading.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        heading.set_lines(2)
+        heading.set_ellipsize(Pango.EllipsizeMode.END)
+        heading.set_max_width_chars(60)
+        heading.set_tooltip_text(response["title"])
         view.append(heading)
         kind = response["kind"]
         if response.get("detail") and kind != "text":
@@ -62,7 +68,7 @@ class WorkflowWindow(Gtk.Window):
                 else None,
                 on_select=select_result if show_result else None,
             )
-            view.append(scroller(rows, minimum=340 if kind == "table" else 160))
+            view.append(scroller(rows, minimum=160))
 
         fields = response.get("fields", [])
         if fields:
@@ -103,8 +109,22 @@ class WorkflowWindow(Gtk.Window):
         self.error.set_visible(False)
         view.append(self.error)
         footer = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        for item in response.get("buttons", []):
-            footer.append(button(item["title"], lambda command=item: self.app.invoke(command)))
+        commands = response.get("buttons", [])
+        actions = footer
+        if len(commands) > 2:
+            actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
+                min_children_per_line=1, max_children_per_line=3)
+
+        for item in commands:
+            actions.append(button(item["title"], lambda command=item: self.app.invoke(command)))
+
+        if actions is not footer:
+            action_scroll = scroller(actions, minimum=80)
+            action_scroll.set_vexpand(False)
+            action_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            action_scroll.set_propagate_natural_height(True)
+            action_scroll.set_max_content_height(160)
+            view.append(action_scroll)
 
         if kind == "form":
             footer.append(button("Cancel", self._cancel))

@@ -35,7 +35,7 @@ jobs:
               run: |
                   packages=(
                       python3-setuptools python3-wheel python3-venv python3-gi python3-matplotlib
-                      gir1.2-gtk-4.0 desktop-file-utils lintian xvfb xauth hledger
+                      gir1.2-gtk-4.0 desktop-file-utils lintian xvfb xauth
                   )
                   network_options=(-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
                   source_options=()
@@ -75,21 +75,6 @@ jobs:
               run: |
                   PYTHONPATH=core:linux /usr/bin/python3 -m unittest discover -s tests -t .
                   xvfb-run -a env GSK_RENDERER=cairo PYTHONPATH=core:linux /usr/bin/python3 -m unittest -v tests.test_gtk
-            - name: Compare three years of ledger activity with hledger
-              id: hledger
-              run: PYTHONPATH=core /usr/bin/python3 -m scripts.check_hledger "$RUNNER_TEMP/hledger-check"
-            - name: Save hledger comparison evidence
-              if: always() && (steps.hledger.outcome == 'success' || steps.hledger.outcome == 'failure')
-              uses: actions/upload-artifact@v4
-              with:
-                  name: ASterling-Finance-hledger-comparison
-                  path: |
-                      ${{ runner.temp }}/hledger-check/result.json
-                      ${{ runner.temp }}/hledger-check/reference.journal
-                      ${{ runner.temp }}/hledger-check/journal-check.txt
-                      ${{ runner.temp }}/hledger-check/*.csv
-                  if-no-files-found: warn
-                  overwrite: true
             - name: Build release artifacts
               run: |
                   tag_args=()

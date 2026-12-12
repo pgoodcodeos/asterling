@@ -204,7 +204,7 @@ def test_invalid_database_history_and_legacy_preference_do_not_block_opening(tmp
     history = database_settings.with_name("database-history.json")
     last = database_settings.with_name("last-database.json")
     history.parent.mkdir()
-    nested = "[" * 2000 + "]" * 2000
+    nested = "[" * 10000 + "]" * 10000
     history.write_text(nested, encoding="utf-8")
     last.write_text(nested, encoding="utf-8")
     path = tmp_path / "Books.db"
@@ -1002,6 +1002,27 @@ def test_equity_registers_and_reclassifications_reconcile_with_cash_and_journal(
     assert submit(desktop, delete)["detail"] == "Posted balance $90.00"
     dispatch(desktop, "files.undo")
     assert submit(desktop, register)["detail"] == "Posted balance $35.00"
+
+
+def test_equity_rename_rejects_stale_names_and_refreshes_ledger_splits(desktop):
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Bank")
+    partner = desktop.service.business.save_equity_account("Partner Capital")
+    deposit = desktop.service.add_transaction(bank, date(2026, 2, 10), "Funding", 1_000, "Uncategorized")
+    desktop.service.set_transaction_splits(deposit, (TransactionSplit("", 900, equity_account_id=partner),
+        TransactionSplit("", 100, equity_account_id=1)))
+    stale = open_form(desktop, "equity.account", equity=partner, account=bank)
+    with closing(Database(desktop.database.path, initialize=False)) as other:
+        FinanceService(other).business.save_equity_account("Other Window", partner)
+
+    with raises(ValueError, match="Another window changed"):
+        submit(desktop, stale, name="Stale Name")
+
+    current = open_form(desktop, "equity.account", equity=partner, account=bank)
+    saved = submit(desktop, current, name="Member Capital")
+    assert saved["kind"] == "dashboard"
+    assert "Equity: Member Capital" in saved["ledger"]["details"][0]["split_categories"]
+    assert saved["followup"]["title"] == "Member Capital"
 
 
 def test_assign_equity_reroutes_only_the_owner_allocation_of_a_split(desktop):

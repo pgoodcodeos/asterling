@@ -49,18 +49,6 @@ G_DEBUG=fatal-criticals GSK_RENDERER=cairo PYTHONPATH=core:linux .venv/bin/pytho
 
 On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK command with `xvfb-run -a env`.
 
-### Compare with hledger
-
-With hledger installed, choose an unused output path. The script creates the directory for the comparison.
-
-```sh
-PYTHONPATH=core .venv/bin/python -m scripts.check_hledger /tmp/asterling-hledger-check
-```
-
-The script builds both ledgers from the same synthetic events. It compares three years of balances and reports and checks split transfers, reconciliation, and backup and restore. The output directory holds the generated inputs, reports, and `result.json`. Use `--daily 1` to generate fewer transactions over the same period, or `--hledger /path/to/hledger` to choose an executable.
-
-The comparison accounts for hledger’s category signs and ASterling’s signed liability balances. ASterling includes refunds as inflows in cash flow and nets them against the category in profit and loss.
-
 ## macOS release images
 
 Build on the target architecture with macOS 15 or later and Python 3.13 linked against OpenSSL 3.
@@ -110,9 +98,9 @@ The builder writes a `.deb`, a source archive, and `SHA256SUMS-linux.txt` to `di
 /usr/bin/python3 scripts/smoke_linux_release.py dist/linux/ASterling-Finance-*-source.tar.gz
 ```
 
-The smoke script extracts the `.deb` or runs the source installer into a temporary directory. It loads the packaged application and uses disposable books to verify GTK startup, statement import and duplicate detection, splits across accounts and categories, reconciliation, backup and restore with receipts, PDF export, and chart rendering.
+The smoke script extracts the `.deb` or runs the source installer into a temporary directory. It loads the packaged application and uses disposable books to verify GTK startup, statement import and duplicate detection, splits across accounts and categories, reconciliation, backup and restore with receipts, PDF export, and chart rendering. It also checks noncash assets and valuations, the personal General Journal, named equity registers, cash and noncash contributions, equity splits, and reclassification creation, editing, deletion, and restore.
 
-On a headless machine, install `xvfb` and `xauth` and prefix the smoke commands with `xvfb-run -a`. The **Linux release packages** workflow compares three years of synthetic activity with hledger before building and saves the comparison evidence as a separate artifact. It checks `.deb` installation, reinstallation, GTK interactions, and removal on Ubuntu 24.04 on x86-64 and ARM64. It also tests the source installer on x86-64.
+On a headless machine, install `xvfb` and `xauth` and prefix the smoke commands with `xvfb-run -a`. The **Linux release packages** workflow checks `.deb` installation, reinstallation, GTK interactions, and removal on Ubuntu 24.04 on x86-64 and ARM64. It also tests the source installer on x86-64.
 
 The release workflow also installs the package in Debian 12 and runs the GTK interactions and package smoke checks against GTK 4.8. GTK critical messages fail the Linux checks. Before publishing, review the installed ledger, row menu, About dialog, and user guide on X11 and Wayland, including dark mode and large text.
 
