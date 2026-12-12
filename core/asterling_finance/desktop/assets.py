@@ -3,9 +3,14 @@ from pathlib import Path
 
 from ..assets import ASSET_ACTIVITIES, ASSET_PURCHASE_ACCOUNT_TYPES, AssetValuation
 from ..models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET_TYPES, cents_to_decimal, cents_to_dollars
+from .equity import action_cash, equity_field
 from .ledger import transaction
 from .manage import action_owner_expense
 from .views import choice, day, field, form, optional_amount
+
+
+PERSONAL_ASSET_ACTIVITIES = ASSET_ACTIVITIES | {"contribution": "Add Existing Asset", "owner_draw": "Remove Asset"}
+PERSONAL_ASSET_DESCRIPTIONS = {"contribution": "Existing Asset Added", "owner_draw": "Asset Removed"}
 
 
 def valuation_fields(valuation=AssetValuation()):
@@ -25,13 +30,13 @@ def valuation_from(values):
 
 
 def action_owner_contribution(session, values, context):
-    if not session.service.business.name():
-        raise ValueError("Configure a business in Manage → Business Setup first.")
+    session.service.business.require_configured()
 
     if not values:
         return form("Record Owner Contribution", "assets.owner_contribution",
             [field("treatment", "How to record it", "asset", kind="choice", options=[
                 choice("asset", "Capitalize as an asset"), choice("expense", "Record as an expense"),
+                choice("cash", "Record a cash contribution"),
             ])], context=context, button="Continue")
 
     if values["treatment"] == "asset":
@@ -40,21 +45,26 @@ def action_owner_contribution(session, values, context):
     if values["treatment"] == "expense":
         return action_owner_expense(session, {}, {"contribution": True})
 
+    if values["treatment"] == "cash":
+        return action_cash(session, {}, context)
+
     raise ValueError("Choose how to record the contribution.")
 
 
 def action_record(session, values, context):
     activity = context.get("activity")
-    if not activity and not values:
-        options = [choice(key, label) for key, label in ASSET_ACTIVITIES.items()]
+    if not activity and values:
+        return action_record(session, {}, {**context, "activity": values["activity"]})
+
+    personal = not session.service.business.name()
+    titles = PERSONAL_ASSET_ACTIVITIES if personal else ASSET_ACTIVITIES
+    if not activity:
+        options = [choice(key, label) for key, label in titles.items()]
         return form("Record Asset Activity", "assets.record",
             [field("activity", "Activity", "purchase", kind="choice", options=options)], context=context,
             button="Continue")
 
-    if not activity:
-        return action_record(session, {}, {**context, "activity": values["activity"]})
-
-    if activity not in ASSET_ACTIVITIES:
+    if activity not in titles:
         raise ValueError("Choose an asset activity.")
 
     if not values:
@@ -69,10 +79,12 @@ def action_record(session, values, context):
 
         selected = next((item.id for item in eligible if item.id == context.get("account")), eligible[0].id)
         amount_labels = {
-            "purchase": "Purchase price", "contribution": "Contribution value for the books",
+            "purchase": "Purchase price",
+            "contribution": "Book value to add" if personal else "Contribution value for the books",
             "depreciation": "Depreciation amount", "amortization": "Amortization amount",
             "sale": "Sale proceeds", "write_off": "Book value to write off (blank uses full balance)",
-            "owner_draw": "Book value to withdraw (blank uses full balance)",
+            "owner_draw": "Book value to remove (blank uses full balance)" if personal
+            else "Book value to withdraw (blank uses full balance)",
         }
         fields = [
             field("asset", "Asset account", str(selected), kind="choice",
@@ -80,6 +92,9 @@ def action_record(session, values, context):
             field("date", "Date", str(date.today()), kind="date"),
             field("amount", amount_labels[activity]),
         ]
+        if not personal and activity in {"contribution", "owner_draw"}:
+            fields.append(equity_field(session.service.business))
+
         if activity in {"purchase", "sale"}:
             types = ASSET_PURCHASE_ACCOUNT_TYPES if activity == "purchase" else CASH_ACCOUNT_TYPES
             funds = [choice(item.id, item.name) for item in accounts if item.account_type in types]
@@ -97,15 +112,24 @@ def action_record(session, values, context):
             fields.extend(valuation_fields())
 
         fields.append(field("receipt", "Supporting document (optional)", kind="open"))
-        return form(f"Record {ASSET_ACTIVITIES[activity]}", "assets.record", fields, context={"activity": activity})
+        title = titles[activity]
+        if not personal or activity not in PERSONAL_ASSET_DESCRIPTIONS:
+            title = f"Record {title}"
+
+        return form(title, "assets.record", fields, context={"activity": activity})
 
     selected = int(values["asset"])
+    payee = values.get("payee", "")
+    if personal and not payee.strip():
+        payee = PERSONAL_ASSET_DESCRIPTIONS.get(activity, "")
+
     with session.edit():
         session.service.assets.record(selected, day(values["date"]), activity, optional_amount(values["amount"]),
             settlement_account_id=int(values["settlement"]) if values.get("settlement") else None,
-            carrying_value=optional_amount(values.get("carrying_value", "")), payee=values.get("payee", ""),
+            carrying_value=optional_amount(values.get("carrying_value", "")), payee=payee,
             memo=values.get("memo", ""), valuation=valuation_from(values),
-            receipt=Path(values["receipt"]) if values.get("receipt") else None)
+            receipt=Path(values["receipt"]) if values.get("receipt") else None,
+            equity_id=int(values["equity"]) if values.get("equity") else None)
 
     return session.dashboard({"account": selected})
 
@@ -119,10 +143,13 @@ def action_details(session, values, context):
         if entry is None:
             raise ValueError("Select a transaction recorded through Record Asset Activity or Record Owner Contribution.")
 
-        label = {"purchase": "Capitalized purchase price", "contribution": "Contribution value"}.get(
+        personal = not session.service.business.name()
+        titles = PERSONAL_ASSET_ACTIVITIES if personal else ASSET_ACTIVITIES
+        contribution_label = "Book value added" if personal else "Contribution value"
+        label = {"purchase": "Capitalized purchase price", "contribution": contribution_label}.get(
             entry.activity, "Change in book value")
         detail = (
-            f"{ASSET_ACTIVITIES[entry.activity]} · {session.service.get_account(entry.account_id).name}\n"
+            f"{titles[entry.activity]} · {session.service.get_account(entry.account_id).name}\n"
             f"{label} {cents_to_dollars(entry.book_value_change)}\n"
             f"Posted book value through this entry {cents_to_dollars(entry.posted_book_value)}"
         )

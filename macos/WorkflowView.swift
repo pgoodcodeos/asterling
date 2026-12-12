@@ -5,6 +5,8 @@ import SwiftUI
 @Observable final class SplitAllocation: Identifiable {
     let id = UUID()
     let counterpart: String
+    let equityCategory: String
+    let equityDirection: String
     var account: String { didSet { if !account.isEmpty { category = "" } } }
 
     var category: String
@@ -13,13 +15,16 @@ import SwiftUI
     init(_ row: [String: String] = [:]) {
         let account = row["account"] ?? ""
         counterpart = row["counterpart"] ?? ""
+        equityCategory = row["equity_category"] ?? ""
+        equityDirection = row["equity_direction"] ?? ""
         self.account = account
         category = account.isEmpty ? row["category"] ?? "" : ""
         amount = row["amount"] ?? ""
     }
 
     var values: [String: String] {
-        ["account": account, "category": category, "amount": amount, "counterpart": counterpart]
+        ["account": account, "category": category, "amount": amount, "counterpart": counterpart,
+            "equity_category": equityCategory, "equity_direction": equityDirection]
     }
 }
 
@@ -151,6 +156,10 @@ struct WorkflowView: View {
 
     private func isVisible(_ field: Object) -> Bool {
         guard let key = field["visible_when"] as? String else { return true }
+        if let expected = field["visible_value"] as? Bool {
+            return values[key] as? Bool == expected
+        }
+
 
         if let expected = field["visible_value"] as? String {
             return values[key] as? String == expected
@@ -171,11 +180,11 @@ struct WorkflowView: View {
             Button(workflow.object["button"] as? String ?? "Save") {
                 model.request(workflow.action, values: draft.submission, context: workflow.context, submitted: true)
             }.keyboardShortcut(.defaultAction).disabled(difference.map { $0 != 0 } ?? false)
-        } else if workflow.table?["action"] as? String == "ledger.reveal" {
+        } else if let action = workflow.table?["action"] as? String, ["ledger.reveal", "equity.entry"].contains(action) {
             let result = selected.count == 1 ? selected.first : nil
             Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
-            Button("Show in Ledger") {
-                if let result { model.request("ledger.reveal", context: ["transaction": result]) }
+            Button(action == "ledger.reveal" ? "Show in Ledger" : "Open Entry") {
+                if let result { model.request(action, context: ["transaction": result]) }
             }.keyboardShortcut(.defaultAction).disabled(result == nil)
         } else {
             Button("Done") { model.dismiss() }.keyboardShortcut(.defaultAction)

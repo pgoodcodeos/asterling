@@ -20,7 +20,7 @@ MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending"
     "Opening Balance", "Gross Sales", "Refunds", "Fees & Expenses", "Payouts", "Other Activity", "Remaining Balance",
     "Balance Difference"}
 CHART_TYPES = ("line", "bar", "pie")
-BUSINESS_REPORT_MODES = {"profit", "owner_equity", "month_end", *business_reports.REPORT_TITLES}
+BUSINESS_SUMMARY_MODES = {"profit", "owner_equity", "month_end"}
 
 
 @dataclass(frozen=True)
@@ -49,16 +49,13 @@ class BusinessReport:
 def action_run(session, values, context):
     service = session.service
     mode = context["mode"]
+    if mode in business_reports.REPORT_TITLES:
+        with session.database.connection.read_snapshot():
+            return run_book_report(session, values, context)
+
+    business = service.business.require_configured() if mode in BUSINESS_SUMMARY_MODES else ""
     current = context.get("account")
     scoped = mode in {"balance", "breakdown"} and not context.get("all", False)
-    business_report = mode in BUSINESS_REPORT_MODES
-    business = (service.business.name() or "") if business_report else ""
-    if business_report and not business and mode != "financial_position":
-        raise ValueError("Configure a business in Manage → Business Setup first.")
-
-    if mode in business_reports.REPORT_TITLES:
-        return run_business_report(session, values, context, business)
-
     titles = {"balance": "Balance History" if scoped else "Net Worth History", "profit": "Profit & Loss",
         "owner_equity": "Owner Equity", "month_end": "Month-End Review", "cash": "Monthly Income and Spending",
         "trend": "Category Spending Trends", "custom": "Custom Report"}
@@ -123,9 +120,10 @@ def action_run(session, values, context):
         else:
             capital = service.business.owner_capital_report(start, end)
             summary, detail = capital.summary, capital.detail
+            capital_label = "Total Owner Capital" if len(service.business.equity_accounts()) > 1 else OWNER_CAPITAL.name
             period += (
-                f" · Opening {OWNER_CAPITAL.name} {cents_to_dollars(capital.opening)}"
-                f" · Closing {OWNER_CAPITAL.name} {cents_to_dollars(capital.closing)}"
+                f" · Opening {capital_label} {cents_to_dollars(capital.opening)}"
+                f" · Closing {capital_label} {cents_to_dollars(capital.closing)}"
             )
             detail_title = "Owner Equity Detail"
 
@@ -169,9 +167,10 @@ def action_run(session, values, context):
     return display(session, title, result, chart="line", detail=period, datasets=series, summary=False)
 
 
-def run_business_report(session, values, context, business):
+def run_book_report(session, values, context):
     ledger = session.service.business
     mode = context["mode"]
+    business = ledger.name() if mode in business_reports.SHARED_REPORT_MODES else ledger.require_configured()
     title = business_reports.REPORT_TITLES[mode]
     qualified_title = f"{business} · {title}" if business else title
     if not values:
@@ -208,7 +207,8 @@ def run_business_report(session, values, context, business):
     csv_period = (("From", str(start)), ("Through", str(end)))
     if mode == "journal":
         result = business_reports.general_journal(ledger, start, end, include_opening=values.get("opening", False))
-        return display(session, qualified_title, result, detail=period, review=True, summary=False, csv_period=csv_period)
+        return display(session, qualified_title, result, detail=period, summary=False, csv_period=csv_period,
+            row_action="equity.entry")
 
     if mode == "profit_trend":
         comparison = values.get("comparison", "previous")
@@ -246,7 +246,7 @@ def money_rows(rows, money_after):
 
 
 def display(session, title, result, *, chart="", charts=(), detail="", summary=True, review=False, datasets=None,
-    business_report=None, csv_period=()):
+    business_report=None, csv_period=(), row_action=""):
     if summary:
         totals = f"Income {cents_to_dollars(result.income)} · Spending {cents_to_dollars(result.spending)}"
         detail = " · ".join(filter(None, (detail, totals, f"Net {cents_to_dollars(result.net)}")))
@@ -257,13 +257,14 @@ def display(session, title, result, *, chart="", charts=(), detail="", summary=T
     if chart and (result.series or datasets):
         buttons.insert(0, {"title": "View Chart", "action": "reports.chart"})
 
-    ids = []
+    ids = result.row_ids
     if review:
         column = result.headers.index("Transaction ID")
         ids = [int(row[column]) if row[column].isdigit() else None for row in result.rows]
+        row_action = "ledger.reveal"
 
     session.report_view = {"kind": "table", "title": title, "detail": detail, "buttons": buttons,
-        "table": table(result.headers, result.rows, ids, "ledger.reveal" if review else "")}
+        "table": table(result.headers, result.rows, ids, row_action)}
     return session.report_view
 
 

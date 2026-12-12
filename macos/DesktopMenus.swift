@@ -12,10 +12,11 @@ enum DesktopMenuLayout: String, CaseIterable {
     private var sections: [[String]] {
         switch self {
         case .accounts:
-            return [["ledger.account", "ledger.transfer"], ["ledger.archive", "ledger.delete_account"]]
+            return [["ledger.account", "ledger.transfer", "equity.register"], ["ledger.archive", "ledger.delete_account"]]
         case .transactions:
             return [
-                ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record"],
+                ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record",
+                    "equity.assign"],
                 ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
                 ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
                 ["assets.details", "ledger.attachment"]
@@ -66,8 +67,13 @@ struct DesktopMenus {
         })
     }
 
-    func groups(for layout: DesktopMenuLayout, details: [LedgerDetails] = []) -> [[DesktopCommand]] {
+    func groups(for layout: DesktopMenuLayout, details: [LedgerDetails] = [],
+                business: Bool = true) -> [[DesktopCommand]] {
         var groups = grouped[layout, default: []]
+        if !business {
+            groups = groups.map { $0.filter { !$0.requiresBusiness } }.filter { !$0.isEmpty }
+        }
+
         if layout == .transactions, details.count == 1,
             let index = groups.firstIndex(where: { $0.contains { $0.action == "ledger.split" } })
         {
@@ -134,7 +140,7 @@ struct DesktopMenu: View {
 
     var body: some View {
         let details = layout == .transactions ? model.selectedEntryDetails : []
-        let groups = model.menus.groups(for: layout, details: details)
+        let groups = model.menus.groups(for: layout, details: details, business: !model.business.isEmpty)
         if layout == .help && !groups.isEmpty { Divider() }
 
         MenuGroups(groups: groups, id: \.id) { command in

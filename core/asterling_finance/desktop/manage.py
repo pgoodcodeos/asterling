@@ -6,6 +6,7 @@ from ..error_reporting import close_logging, configure_logging
 from ..local_data import (LogRetention, clear_generated_local_data, load_log_retention, local_data_summary,
     save_log_retention)
 from ..models import cents_to_dollars, dollars_to_cents
+from .equity import equity_field
 from .views import choice, day, field, form, labels, notice, table
 
 
@@ -322,6 +323,8 @@ def action_business(session, values, context):
 
 def action_roles(session, values, context):
     business = session.service.business
+    business.require_configured()
+
     if not values:
         roles = [choice(key or "", name) for key, name in BUSINESS_CATEGORY_ROLES.items()]
         return form(
@@ -336,6 +339,8 @@ def action_roles(session, values, context):
 
 
 def action_marketplace(session, values, context):
+    session.service.business.require_configured()
+
     if not values:
         return form("Add Marketplace Clearing Account", "manage.marketplace", [field("name", "Marketplace")])
 
@@ -348,8 +353,7 @@ def action_marketplace(session, values, context):
 def action_owner_expense(session, values, context):
     business = session.service.business
     contribution = context.get("contribution", False)
-    if contribution and not business.name():
-        raise ValueError("Configure a business in Manage → Business Setup first.")
+    business.require_configured()
 
     roles = {"expense"} if contribution else OWNER_EXPENSE_ROLES
     if not values:
@@ -368,6 +372,11 @@ def action_owner_expense(session, values, context):
         if not contribution:
             fields.append(field("reimburse", "Owner will be reimbursed", False, kind="toggle"))
 
+        equity = equity_field(business)
+        if not contribution:
+            equity.update(visible_when="reimburse", visible_value=False)
+
+        fields.append(equity)
         fields.append(field("receipt", "Receipt (optional)", kind="open"))
         return form("Record Expensed Owner Contribution" if contribution else "Record Owner-Paid Expense",
             "manage.owner_expense", fields, context={"contribution": True} if contribution else None)
@@ -379,7 +388,8 @@ def action_owner_expense(session, values, context):
 
         business.record_owner_paid_expense(day(values["date"]), values["payee"], dollars_to_cents(values["amount"]),
             category_id, values["memo"], reimburse=not contribution and values["reimburse"],
-            receipt=Path(values["receipt"]) if values["receipt"] else None)
+            receipt=Path(values["receipt"]) if values["receipt"] else None,
+            equity_id=int(values["equity"]) if values.get("equity") else None)
 
 
 def action_local_data(session, values, context):

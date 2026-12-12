@@ -165,16 +165,16 @@ class Classifications:
 
     def merge_classifications(self, kind: str, source: str, target: str) -> None:
         table = self._classification_table(kind)
-        source_id = self._existing_named_id(table, source)
-        target_id = self._existing_named_id(table, target)
-        if source_id == target_id:
-            raise ValueError("Choose two different names to merge.")
+        with self.connection.atomic():
+            source_id = self._existing_named_id(table, source)
+            target_id = self._existing_named_id(table, target)
+            if source_id == target_id:
+                raise ValueError("Choose two different names to merge.")
 
-        if table == "categories":
-            if self._category_is_system(source) or self._category_is_system(target):
-                raise ValueError("System categories cannot be merged.")
+            if table == "categories":
+                if self._category_is_system(source) or self._category_is_system(target):
+                    raise ValueError("System categories cannot be merged.")
 
-            with self.connection:
                 roles = dict(
                     self.connection.execute("SELECT id, business_role FROM categories WHERE id IN (?, ?)",
                         (source_id, target_id))
@@ -194,9 +194,8 @@ class Classifications:
                     (target_id, source_id))
                 self.connection.execute("DELETE FROM categories WHERE id = ?", (source_id,))
 
-            return
+                return
 
-        with self.connection:
             self.connection.execute(
                 """INSERT OR IGNORE INTO transaction_labels(transaction_id, label_id)
                    SELECT transaction_id, ? FROM transaction_labels

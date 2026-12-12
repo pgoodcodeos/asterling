@@ -1,4 +1,4 @@
-from ..business_reports import REPORT_TITLES
+from ..business_reports import REPORT_TITLES, SHARED_REPORT_MODES
 
 
 DATABASE_OPTIONAL_ACTIONS = {"files.new", "files.open", "files.startup", "manage.about", "manage.manual"}
@@ -24,7 +24,8 @@ def menus():
             command("Archive Current Account…", "ledger.archive"),
             command("Restore Archived Account…", "ledger.archive", restore=True),
             command("Delete Current Account…", "ledger.delete_account"),
-            command("Transfer Between Accounts…", "ledger.transfer")],
+            command("Transfer Between Accounts…", "ledger.transfer"),
+            command("Equity Accounts…", "equity.register", requires_business=True)],
         "Transactions": [command("New Transaction…", "ledger.new_transaction"),
             command("Edit Transaction…", "ledger.edit_transaction"),
             command("Delete Selected Transactions…", "ledger.delete_transactions"),
@@ -39,18 +40,19 @@ def menus():
             command("Void Selected…", "ledger.flags", flags={"state": "voided"}),
             command("Mark Selected Tax-related", "ledger.flags", flags={"tax_related": True}),
             command("Edit Selected Transactions…", "ledger.bulk"), command("Edit Transaction Split…", "ledger.split"),
-            command("Record Owner-Paid Expense…", "manage.owner_expense"),
+            command("Record Owner-Paid Expense…", "manage.owner_expense", requires_business=True),
             command("Record Owner Contribution…", "assets.owner_contribution", requires_business=True),
+            command("Assign Equity Account…", "equity.assign", requires_business=True),
             command("Record Asset Activity…", "assets.record"),
             command("Asset Transaction Details…", "assets.details"),
             command("Add Attachment…", "ledger.attachment", mode="add"),
             command("Save Attachment As…", "ledger.attachment", mode="save"),
             command("Delete Attachment…", "ledger.attachment", mode="delete")],
         "Reports": [
-            command("Business Profit & Loss…", "reports.run", mode="profit"),
-            command("Month-End Review…", "reports.run", mode="month_end"),
+            command("Business Profit & Loss…", "reports.run", mode="profit", requires_business=True),
+            command("Month-End Review…", "reports.run", mode="month_end", requires_business=True),
             command("Owner Equity…", "reports.run", mode="owner_equity", requires_business=True),
-            *(command(f"{title}…", "reports.run", mode=mode, requires_business=mode != "financial_position")
+            *(command(f"{title}…", "reports.run", mode=mode, requires_business=mode not in SHARED_REPORT_MODES)
                 for mode, title in REPORT_TITLES.items()),
             command("Current Account Balance History", "reports.run", mode="balance"),
             command("Net Worth History", "reports.run", mode="balance", all=True),
@@ -66,8 +68,9 @@ def menus():
             command("Category Spending Trends…", "reports.run", mode="trend"),
             command("Custom Report…", "reports.run", mode="custom"),
         ],
-        "Manage": [command("Business Setup…", "manage.business"), command("Business Category Roles…", "manage.roles"),
-            command("Add Marketplace Clearing Account…", "manage.marketplace"),
+        "Manage": [command("Business Setup…", "manage.business"),
+            command("Business Category Roles…", "manage.roles", requires_business=True),
+            command("Add Marketplace Clearing Account…", "manage.marketplace", requires_business=True),
             command("Manage Categories & Labels…", "manage.classifications"),
             command("Manage Payees…", "manage.payees"),
             command("Forget a Payee Match Decision…", "manage.forget_payee"),

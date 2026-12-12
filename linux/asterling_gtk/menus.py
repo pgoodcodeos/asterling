@@ -6,9 +6,9 @@ SECTIONS = {
         ["imports.file", "imports.undo"], ["files.export"],
         ["files.copy", "files.repair", "files.restore"], ["files.undo"],
     ],
-    "Accounts": [["ledger.account", "ledger.transfer"], ["ledger.archive", "ledger.delete_account"]],
+    "Accounts": [["ledger.account", "ledger.transfer", "equity.register"], ["ledger.archive", "ledger.delete_account"]],
     "Transactions": [
-        ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record"],
+        ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record", "equity.assign"],
         ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
         ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["assets.details", "ledger.attachment"],
     ],
@@ -51,10 +51,13 @@ def title_key(title):
     return title.rstrip("…").casefold()
 
 
-def command_groups(name, commands, details=()):
+def command_groups(name, commands, details=(), *, business=True):
     sections = SECTIONS[name]
     groups = [[] for _ in range(len(sections) + 1)]
     for command in commands:
+        if command.get("requires_business") and not business:
+            continue
+
         key = command["action"]
         context = command.get("context", {})
         if name == "Reports":

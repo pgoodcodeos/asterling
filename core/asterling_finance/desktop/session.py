@@ -11,11 +11,12 @@ from ..database import DEFAULT_DATABASE, Database
 from ..error_reporting import report_exception
 from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, cents_to_dollars
 from ..service import FinanceService
-from . import assets, files, imports, ledger, manage, reports
+from . import assets, equity, files, imports, ledger, manage, reports
 from .menu import DATABASE_OPTIONAL_ACTIONS, menus
 from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
-DOMAINS = {"assets": assets, "files": files, "imports": imports, "ledger": ledger, "manage": manage, "reports": reports}
+DOMAINS = {"assets": assets, "equity": equity, "files": files, "imports": imports, "ledger": ledger,
+    "manage": manage, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
 DATABASE_HISTORY_PATH = DEFAULT_DATABASE.with_name("database-history.json")

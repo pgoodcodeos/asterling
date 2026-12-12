@@ -65,9 +65,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.older = None
         self.historical = False
         self.action_items = []
-        self.transaction_commands = []
-        self.transaction_menu_model = None
-        self.split_menu_title = None
+        self.menu_sections = {}
+        self.transaction_menu_state = None
         self.profit_action_name = None
         self.profit_shortcut_enabled = False
         self.saved_transaction_id = None
@@ -597,6 +596,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if action == "assets.details":
             return len(details) == 1 and details[0].get("asset_transaction", False)
 
+        if action == "equity.assign":
+            return len(details) == 1
+
         if action == "ledger.delete_transactions":
             return bool(details) and not any(item.get("split_allocation", False) for item in details)
 
@@ -740,14 +742,20 @@ class LedgerWindow(Gtk.ApplicationWindow):
         for key, widget in self.totals.items():
             widget.set_text(response[key])
 
+        business_changed = bool(self.business) != bool(response.get("business"))
         self.business = response.get("business", "")
         title = self.business or "ASterling Finance"
         self.title.set_text(title)
         self.set_title(f"{title} — {response['path'].rsplit('/', 1)[-1]}")
-        if not self.menus_loaded:
+        menus_loaded = self.menus_loaded
+        if not menus_loaded:
             self.build_menus(response["menus"])
 
-        self._update_profit_shortcut(bool(response["business_default"]))
+        # Retire the accelerator before its menu item is hidden.
+        self._update_profit_shortcut(bool(self.business and response["business_default"]))
+        if menus_loaded and business_changed:
+            for name in ("Reports", "Manage"):
+                self._refresh_menu(name)
 
         if self.statuses != response["statuses"]:
             self.statuses = response["statuses"]
@@ -806,17 +814,21 @@ class LedgerWindow(Gtk.ApplicationWindow):
                     self.profit_action_name = action_name
 
             menu = Gio.Menu()
-            if name == "Transactions":
-                self.transaction_commands = entries
-                self.transaction_menu_model = menu
-            else:
-                self._populate_menu(menu, command_groups(name, entries))
+            self.menu_sections[name] = (menu, entries)
+            if name != "Transactions":
+                self._refresh_menu(name)
 
             root.append_submenu(name, menu)
 
         self.menu.set_menu_model(root)
         self.menus_loaded = True
         self.set_busy(self.app.busy)
+
+    def _refresh_menu(self, name, details=()):
+        menu, entries = self.menu_sections[name]
+        groups = command_groups(name, entries, details, business=bool(self.business))
+        self._populate_menu(menu, groups, details)
+        return groups
 
     @staticmethod
     def _populate_menu(menu, groups, details=()):
@@ -838,12 +850,12 @@ class LedgerWindow(Gtk.ApplicationWindow):
             return
 
         title = split_title(details[0]) if len(details) == 1 else "Edit Transaction Split…"
-        if title == self.split_menu_title:
+        state = (title, bool(self.business))
+        if state == self.transaction_menu_state:
             return
 
-        self.split_menu_title = title
-        groups = command_groups("Transactions", self.transaction_commands, details)
-        self._populate_menu(self.transaction_menu_model, groups, details)
+        self.transaction_menu_state = state
+        groups = self._refresh_menu("Transactions", details)
         more = Gio.Menu()
         self._populate_menu(more, [[item for item in group if item["action"] in MORE_ACTIONS] for group in groups],
             details)

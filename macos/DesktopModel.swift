@@ -283,6 +283,7 @@ struct Workflow: Identifiable {
 
         case "ledger.bulk": return !details.isEmpty
         case "assets.details": return single && details[0].assetTransaction
+        case "equity.assign": return single
         case "ledger.attachment":
             return single && (command.context["mode"] as? String == "add" || details[0].attachments > 0)
         case "ledger.flags":

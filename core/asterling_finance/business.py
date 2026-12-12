@@ -4,11 +4,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from enum import Enum
+from itertools import chain, count
 from pathlib import Path
 from sqlite3 import Connection, Cursor, Row
 from typing import TYPE_CHECKING, Literal
 
-from .journal import BusinessJournal
+from .journal import OPENING_EQUITY, OWNER_CAPITAL, OWNER_CAPITAL_ID, BusinessJournal
 from .ledger_queries import REPORT_AMOUNT, REPORT_CATEGORY_ID, _amount_sum, _amount_sum_sql, validate_date_range
 from .models import CASH_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, ReportResult, cents_to_dollars
 
@@ -39,7 +40,7 @@ OWNER_ASSET_ACTIVITIES = ", ".join(f"'{activity}'" for activity, role in ASSET_A
     if role == "owner_equity")
 
 # Keep the asset and allocation lookups anchored on candidates, which can be sparse in large books.
-OWNER_CAPITAL_ALLOCATIONS = f"""
+OWNER_CAPITAL_CANDIDATES = f"""
     WITH candidates AS (
         SELECT t.id FROM accounts a CROSS JOIN transactions t
         WHERE t.account_id = a.id AND t.transaction_state = 'posted'
@@ -53,9 +54,13 @@ OWNER_CAPITAL_ALLOCATIONS = f"""
         SELECT t.id FROM asset_transactions asset CROSS JOIN transactions t
         WHERE asset.activity IN ({OWNER_ASSET_ACTIVITIES}) AND t.id = asset.transaction_id
           AND t.transaction_state = 'posted' AND t.transaction_date BETWEEN :start AND :end
-    ),
+    )
+"""
+OWNER_CAPITAL_ALLOCATIONS = f"""
+    {OWNER_CAPITAL_CANDIDATES},
     owner_allocations AS (
-        SELECT t.id, {REPORT_AMOUNT} AS amount, c.name AS category, s.position, asset.activity AS asset_activity
+        SELECT t.id, {REPORT_AMOUNT} AS amount, c.name AS category, s.position, asset.activity AS asset_activity,
+               s.equity_account_id AS split_equity_id
         FROM candidates CROSS JOIN transactions t JOIN accounts a ON a.id = t.account_id
         LEFT JOIN transaction_splits s ON s.transaction_id = t.id
         JOIN categories c ON c.id = {REPORT_CATEGORY_ID}
@@ -136,6 +141,13 @@ class BusinessLedger:
         row = self.connection.execute("SELECT name FROM business_settings WHERE id = 1").fetchone()
         return row["name"] if row else None
 
+    def require_configured(self) -> str:
+        name = self.name()
+        if not name:
+            raise ValueError("Configure a business in Manage → Business Setup first.")
+
+        return name
+
     def default_report_enabled(self) -> bool:
         row = self.connection.execute("SELECT default_report FROM business_settings WHERE id = 1").fetchone()
         return bool(row and row["default_report"])
@@ -152,12 +164,129 @@ class BusinessLedger:
                        default_report = excluded.default_report""",
                 (name, default_report),
             )
+            self.connection.execute("INSERT OR IGNORE INTO equity_accounts(id, name) VALUES (?, 'Owner Capital')",
+                (OWNER_CAPITAL_ID,))
             if seed_categories:
                 self.connection.executemany(
                     """INSERT OR IGNORE INTO categories(name, business_role)
                        SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE name = ?)""",
                     [(category, role, category) for category, role in BUSINESS_CATEGORY_DEFAULTS.items()],
                 )
+
+    def equity_accounts(self) -> tuple[Row, ...]:
+        return tuple(self.connection.execute("SELECT id, name FROM equity_accounts ORDER BY id"))
+
+    def equity_account(self, account_id: int) -> Row:
+        self.require_configured()
+        row = self.connection.execute("SELECT id, name FROM equity_accounts WHERE id = ?", (account_id,)).fetchone()
+        if row is None:
+            raise ValueError("Choose an existing equity account.")
+
+        return row
+
+    def save_equity_account(self, name: str, account_id: int | None = None) -> int:
+        name = name.strip()
+        if not name:
+            raise ValueError("Enter an equity account name.")
+
+        if name.casefold() == OPENING_EQUITY.name.casefold():
+            raise ValueError("Opening Balance Equity is reserved for opening balances.")
+
+        with self.connection.atomic():
+            self.require_configured()
+            if self.connection.execute("SELECT 1 FROM equity_accounts WHERE name = ? AND id IS NOT ?",
+                (name, account_id)).fetchone():
+                raise ValueError("An equity account already uses this name.")
+
+            if account_id is None:
+                return self.connection.execute("INSERT INTO equity_accounts(name) VALUES (?)", (name,)).lastrowid
+
+            self.equity_account(account_id)
+            if account_id == OWNER_CAPITAL_ID:
+                raise ValueError("Owner Capital is the default equity account.")
+
+            self.connection.execute("UPDATE equity_accounts SET name = ? WHERE id = ?", (name, account_id))
+            return account_id
+
+    def assign_equity_account(self, transaction_id: int, account_id: int) -> None:
+        with self.connection.atomic():
+            self.equity_account(account_id)
+            self.connection.execute(
+                """INSERT INTO equity_sources(transaction_id, equity_account_id) VALUES (?, ?)
+                   ON CONFLICT(transaction_id) DO UPDATE SET equity_account_id = excluded.equity_account_id""",
+                (transaction_id, account_id),
+            )
+
+    def transaction_equity_account(self, transaction_id: int, when: date) -> int:
+        row = self.connection.execute(
+            f"""{OWNER_CAPITAL_ALLOCATIONS}
+                SELECT COALESCE(source.equity_account_id, :default_account) FROM owner_allocations allocation
+                LEFT JOIN equity_sources source ON source.transaction_id = allocation.id
+                WHERE allocation.id = :transaction AND allocation.amount != 0
+                      AND allocation.split_equity_id IS NULL LIMIT 1""",
+            {"start": when.isoformat(), "end": when.isoformat(), "transaction": transaction_id,
+                "default_account": OWNER_CAPITAL_ID},
+        ).fetchone()
+        if row is None:
+            raise ValueError("Select a posted transaction with an owner-equity category or an unassigned equity split.")
+
+        return row[0]
+
+    def record_cash_equity(self, account_id: int, equity_id: int, when: date, amount: int, memo: str) -> int:
+        if type(amount) is not int or amount == 0 or not -(2**63) < amount < 2**63:
+            raise ValueError("Enter a positive amount for the contribution or draw.")
+
+        with self.connection.atomic():
+            account = self.finance.get_account(account_id)
+            equity = self.equity_account(equity_id)
+            if account.account_type not in CASH_ACCOUNT_TYPES or account.is_archived or account.business_role:
+                raise ValueError("Choose an active cash or bank account.")
+
+            category_id = self.cash_equity_category(amount)
+            transaction = self.connection.execute(
+                """INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id, memo)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (account_id, when.isoformat(), self.finance._payee_id(equity["name"]), amount, category_id, memo.strip()),
+            ).lastrowid
+            self.assign_equity_account(transaction, equity_id)
+            return transaction
+
+    def transfer_equity(self, source_id: int, destination_id: int, when: date, amount: int, memo: str, *,
+        entry_id: int | None = None) -> int:
+        if source_id == destination_id:
+            raise ValueError("Choose two different equity accounts.")
+
+        if type(amount) is not int or not 0 < amount < 2**63:
+            raise ValueError("Enter a positive amount for the reclassification.")
+
+        with self.connection.atomic():
+            self.equity_account(source_id)
+            self.equity_account(destination_id)
+            arguments = (when.isoformat(), source_id, destination_id, amount, memo.strip())
+            if entry_id is not None:
+                self.equity_transfer(entry_id)
+                self.connection.execute("""UPDATE equity_transfers
+                    SET transaction_date = ?, source_id = ?, destination_id = ?, amount = ?, memo = ? WHERE id = ?""",
+                    (*arguments, entry_id))
+                return entry_id
+
+            return self.connection.execute(
+                """INSERT INTO equity_transfers(transaction_date, source_id, destination_id, amount, memo)
+                   VALUES (?, ?, ?, ?, ?)""", arguments,
+            ).lastrowid
+
+    def equity_transfer(self, entry_id: int) -> Row:
+        self.require_configured()
+        row = self.connection.execute("SELECT * FROM equity_transfers WHERE id = ?", (entry_id,)).fetchone()
+        if row is None:
+            raise ValueError("Equity reclassification not found.")
+
+        return row
+
+    def delete_equity_transfer(self, entry_id: int) -> None:
+        with self.connection.atomic():
+            self.equity_transfer(entry_id)
+            self.connection.execute("DELETE FROM equity_transfers WHERE id = ?", (entry_id,))
 
     def category_roles(self) -> list[tuple[int, str, str | None]]:
         return [
@@ -173,17 +302,32 @@ class BusinessLedger:
         if not roles:
             return
 
-        allowed_ids = {category_id for category_id, _, _ in self.category_roles()}
-        if roles.keys() - allowed_ids:
-            raise ValueError("The selected categories must be ordinary categories.")
-
         if any(role not in BUSINESS_CATEGORY_ROLES for role in roles.values()):
             raise ValueError("Choose a valid business reporting role.")
 
-        with self.connection:
-            self.connection.executemany("UPDATE categories SET business_role = ? WHERE id = ?",
-                [(role, category_id) for category_id, role in roles.items()])
+        with self.connection.atomic():
+            current = {key: (name, role) for key, name, role in self.category_roles()}
+            if roles.keys() - current.keys():
+                raise ValueError("The selected categories must be ordinary categories.")
+
             for category_id, role in roles.items():
+                name, previous_role = current[category_id]
+                if role == previous_role:
+                    continue
+
+                if previous_role == "owner_equity" and self.connection.execute(
+                    """SELECT 1 FROM transaction_splits WHERE category_id = ? AND equity_account_id IS NOT NULL
+                       UNION ALL
+                       SELECT 1 FROM equity_sources source JOIN transactions t ON t.id = source.transaction_id
+                       LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
+                       LEFT JOIN transaction_splits split ON split.transaction_id = t.id
+                       WHERE t.transfer_group IS NULL AND asset.transaction_id IS NULL
+                             AND COALESCE(split.category_id, t.category_id) = ? LIMIT 1""",
+                    (category_id, category_id),
+                ).fetchone():
+                    raise ValueError(f"{name} has transactions assigned to an equity account. "
+                        "Recategorize those transactions before changing this category's business role.")
+
                 allocations = self.connection.execute(
                     """SELECT DISTINCT CASE WHEN s.amount > 0 THEN 1 ELSE -1 END AS direction
                        FROM transaction_splits s
@@ -196,12 +340,15 @@ class BusinessLedger:
                 for allocation in allocations:
                     validate_owner_allocation(allocation["direction"], role)
 
+                self.connection.execute("UPDATE categories SET business_role = ? WHERE id = ?", (role, category_id))
+
     def add_marketplace_account(self, name: str) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Enter a marketplace account name.")
 
-        with self.connection:
+        with self.connection.atomic():
+            self.require_configured()
             cursor = self.connection.execute(
                 """INSERT INTO accounts(name, account_type, business_role)
                    VALUES (?, 'Other', 'marketplace')""",
@@ -211,15 +358,20 @@ class BusinessLedger:
         return int(cursor.lastrowid)
 
     def record_owner_paid_expense(self, paid_on: date, payee: str, amount: int, category_id: int, memo: str = "", *,
-        reimburse: bool = False, receipt: Path | None = None) -> int:
+        reimburse: bool = False, receipt: Path | None = None, equity_id: int | None = None) -> int:
         if type(amount) is not int or not 0 < amount < 2**63:
             raise ValueError("Enter a positive expense amount.")
 
         if not payee.strip():
             raise ValueError("Enter a vendor.")
 
-        attachment = self.finance._read_attachment(receipt) if receipt else None
-        with self.connection:
+        attachment = None
+        if receipt:
+            self.require_configured()
+            attachment = self.finance._read_attachment(receipt)
+
+        with self.connection.atomic():
+            self.require_configured()
             self.connection.execute(
                 """INSERT OR IGNORE INTO accounts(name, account_type, business_role)
                    VALUES ('Owner Reimbursements', 'Other', 'owner_reimbursements')"""
@@ -253,6 +405,8 @@ class BusinessLedger:
                        VALUES (?, ?, ?, ?)""",
                     [(transaction_id, 0, category_id, -amount), (transaction_id, 1, funding_id, amount)],
                 )
+                if equity_id is not None:
+                    self.assign_equity_account(transaction_id, equity_id)
 
             if attachment:
                 self.finance._insert_attachment(transaction_id, attachment)
@@ -260,7 +414,16 @@ class BusinessLedger:
         return transaction_id
 
     def _owner_funding_category(self) -> int:
-        for name in ("Owner Contributions", "Owner-Funded Expenses"):
+        return self._owner_category(("Owner Contributions", "Owner-Funded Expenses"))
+
+    def cash_equity_category(self, amount: int) -> int:
+        names = (("Owner Contributions", "Owner-Funded Expenses", "Cash Owner Contributions") if amount > 0
+            else ("Owner Draws", "Cash Owner Draws"))
+        return self._owner_category(names, allow_suffix=True)
+
+    def _owner_category(self, names: tuple[str, ...], *, allow_suffix: bool = False) -> int:
+        candidates = chain(names, (f"{names[-1]} ({number})" for number in count(2))) if allow_suffix else names
+        for name in candidates:
             self.connection.execute(
                 """INSERT OR IGNORE INTO categories(name, business_role)
                    SELECT ?, 'owner_equity' WHERE NOT EXISTS (
@@ -276,12 +439,12 @@ class BusinessLedger:
             if row:
                 return row["id"]
 
-        raise ValueError("Assign the Owner Contributions category the Owner Equity role.")
+        raise ValueError(f"Assign the {names[0]} category the Owner Equity role.")
 
     def _period_lines(self, start: date, end: date, *, review_only: bool = False,
         posted_only: bool = False, funds: Literal["cash", "marketplace"] | None = None,
         account_id: int | None = None,
-        include_detail: bool = True, journal: bool = False) -> Cursor:
+        include_detail: bool = True, journal: bool = False, equity_account_id: int | None = None) -> Cursor:
         validate_date_range(start, end)
         joins = ""
         detail_fields = ""
@@ -346,32 +509,55 @@ class BusinessLedger:
 
         if journal:
             detail_fields += """, a.account_type, c.id AS category_id, destination.id AS counterpart_account_id,
+                equity.id AS equity_account_id, equity.name AS equity_account_name,
                 destination.name AS counterpart_account, other.id AS counterpart_id,
                 t.transfer_group IS NOT NULL AS has_transfer_group, s.position IS NOT NULL AS has_splits,
                 other.transfer_group IS NOT NULL AS counterpart_has_transfer_group,
-                other.id IS NOT NULL
-                    AND EXISTS (SELECT 1 FROM transaction_splits peer_split WHERE peer_split.transaction_id = other.id)
-                    AS counterpart_has_splits,
-                other.id IS NOT NULL
-                    AND EXISTS (SELECT 1 FROM split_transfer_links peer_link WHERE peer_link.counterpart_id = other.id)
-                    AS counterpart_is_split_child,
+                CASE WHEN other.id IS NOT NULL THEN EXISTS (
+                    SELECT 1 FROM transaction_splits peer_split WHERE peer_split.transaction_id = other.id
+                ) ELSE 0 END AS counterpart_has_splits,
+                CASE WHEN other.id IS NOT NULL THEN EXISTS (
+                    SELECT 1 FROM split_transfer_links peer_link WHERE peer_link.counterpart_id = other.id
+                ) ELSE 0 END AS counterpart_is_split_child,
                 source_link.counterpart_id IS NOT NULL AS is_split_source,
                 counterpart_link.transaction_id IS NOT NULL AS is_split_counterpart,
                 COALESCE(other_split.amount, other.amount) AS counterpart_amount"""
             joins += """
                LEFT JOIN transaction_splits other_split ON other_split.transaction_id = counterpart_link.transaction_id
-                   AND other_split.position = counterpart_link.position"""
+                   AND other_split.position = counterpart_link.position
+               LEFT JOIN equity_sources equity_source ON equity_source.transaction_id = t.id
+               LEFT JOIN equity_accounts equity ON equity.id = COALESCE(s.equity_account_id,
+                   equity_source.equity_account_id)"""
 
         # Visit each account's date range through the ledger's account/date index.
+        query_prefix = ""
+        ledger_tables = "accounts a CROSS JOIN transactions t"
+        parameters: tuple | dict = dates
+        if equity_account_id is not None:
+            query_prefix = f"""{OWNER_CAPITAL_CANDIDATES},
+                selected_equity AS (
+                    SELECT candidates.id FROM candidates
+                    LEFT JOIN equity_sources source ON source.transaction_id = candidates.id
+                    WHERE COALESCE(source.equity_account_id, :default_equity) = :equity_account
+                       OR EXISTS (SELECT 1 FROM transaction_splits split WHERE split.transaction_id = candidates.id
+                                  AND split.equity_account_id = :equity_account)
+                )"""
+            ledger_tables = ("selected_equity selected CROSS JOIN transactions t ON t.id = selected.id "
+                "JOIN accounts a ON a.id = t.account_id")
+            period = "t.transaction_state = 'posted'"
+            parameters = {"start": start.isoformat(), "end": end.isoformat(), "default_equity": OWNER_CAPITAL_ID,
+                "equity_account": equity_account_id}
+
         return self.connection.execute(
-            f"""SELECT t.id, t.account_id, t.transaction_date, a.name AS account, p.name AS payee,
+            f"""{query_prefix}
+               SELECT t.id, t.account_id, t.transaction_date, a.name AS account, p.name AS payee,
                       a.business_role AS account_role, t.amount AS entry_amount,
                       COALESCE(s.amount, t.amount) AS amount, c.name AS category,
                       {BUSINESS_ROLE} AS business_role, c.is_system, asset.activity AS asset_activity,
                       CASE WHEN {split_transfer} THEN 'split' ELSE t.transfer_group END AS transfer_group,
                       t.transaction_state, t.is_tax_related
                       {detail_fields}
-               FROM accounts a CROSS JOIN transactions t
+               FROM {ledger_tables}
                JOIN payees p ON p.id = t.payee_id
                LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
@@ -379,7 +565,7 @@ class BusinessLedger:
                {joins}
                WHERE t.account_id = a.id AND {period}
                ORDER BY t.transaction_date, t.id, s.position""",
-            dates,
+            parameters,
         )
 
     def _review_reason(self, line: Row) -> str | None:
@@ -495,11 +681,15 @@ class BusinessLedger:
             f"""{OWNER_CAPITAL_ALLOCATIONS}
                 SELECT allocation.*, t.transaction_date, a.name AS account, a.business_role AS account_role,
                        t.amount AS entry_amount, p.name AS payee, t.memo,
+                       COALESCE(equity.name, :default_equity) AS equity_account,
                        (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts
                 FROM owner_allocations allocation JOIN transactions t ON t.id = allocation.id
                 JOIN accounts a ON a.id = t.account_id JOIN payees p ON p.id = t.payee_id
+                LEFT JOIN equity_sources source ON source.transaction_id = allocation.id
+                LEFT JOIN equity_accounts equity ON equity.id = COALESCE(allocation.split_equity_id,
+                    source.equity_account_id)
                 ORDER BY t.transaction_date, t.id, allocation.position""",
-            {"start": start.isoformat(), "end": end.isoformat()},
+            {"start": start.isoformat(), "end": end.isoformat(), "default_equity": OWNER_CAPITAL.name},
         )
         for line in lines:
             amount = line["amount"]
@@ -507,7 +697,7 @@ class BusinessLedger:
             totals[activity] = totals.get(activity, 0) + amount
             transaction_ids.add(line["id"])
             details.append((str(line["id"]), line["transaction_date"], line["account"], line["payee"], line["category"],
-                activity.value, cents_to_dollars(amount), str(line["receipts"]), line["memo"]))
+                activity.value, cents_to_dollars(amount), str(line["receipts"]), line["memo"], line["equity_account"]))
 
         net = sum(totals.values())
         draws = -totals[OwnerEquityActivity.DRAW] - totals.get(OwnerEquityActivity.NON_CASH_DRAW, 0)
@@ -521,7 +711,8 @@ class BusinessLedger:
         summary = ReportResult(("Activity", "Amount"), rows, transaction_count, contributions, draws, net,
             series=activity_totals if transaction_count else ())
         detail = ReportResult(
-            ("Transaction ID", "Date", "Account", "Payee", "Category", "Activity", "Amount", "Receipts", "Memo"),
+            ("Transaction ID", "Date", "Account", "Payee", "Category", "Activity", "Amount", "Receipts", "Memo",
+                "Equity Account"),
             tuple(details), transaction_count, contributions, draws, net)
         return summary, detail
 

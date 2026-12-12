@@ -38,7 +38,7 @@ def descendants(widget):
 
 def menu_leaves(model):
     for index in range(model.get_n_items()):
-        section = model.get_item_link(index, "section")
+        section = model.get_item_link(index, "section") or model.get_item_link(index, "submenu")
         if section is not None:
             yield from menu_leaves(section)
         else:
@@ -435,6 +435,10 @@ class GtkTests(unittest.TestCase):
     def test_profit_shortcut_tracks_the_business_preference_without_rebinding_on_refresh(self):
         window = self.app.window
         menu = window.menu.get_menu_model()
+        personal_titles = {title for title, _ in menu_leaves(menu)}
+        self.assertIn("General Journal…", personal_titles)
+        self.assertNotIn("Business Profit & Loss…", personal_titles)
+        self.assertNotIn("Add Marketplace Clearing Account…", personal_titles)
         window.present()
         self.settle()
         business = self.app.session.service.business
@@ -456,12 +460,13 @@ class GtkTests(unittest.TestCase):
         with patch.object(self.app, "set_accels_for_action", wraps=self.app.set_accels_for_action) as bind:
             for enabled in (False, True, True, False, False, True):
                 with self.subTest(enabled=enabled, bindings=expected_bindings):
+                    was_business = bool(window.business)
                     business.configure("Test Business", seed_categories=False, default_report=enabled)
                     before = bool(self.app.get_accels_for_action(window.profit_action_name))
                     first_menu_item = window.menu.get_first_child()
                     window.update(self.app.session.dashboard({"account": self.app.account}), {})
                     self.assertIs(window.menu.get_menu_model(), menu)
-                    if enabled or not before:
+                    if was_business and (enabled or not before):
                         self.assertIs(window.menu.get_first_child(), first_menu_item)
 
                     expected_bindings += before != enabled
@@ -471,6 +476,13 @@ class GtkTests(unittest.TestCase):
                         [expected_shortcut] if enabled else [])
 
                     check_report_menu(enabled)
+
+        path = Path(self.temporary.name) / "personal.db"
+        response = self.app.session.dispatch({"action": "open", "values": {"path": str(path), "create": True}})
+        window.update(response, {})
+        self.assertIs(window.menu.get_menu_model(), menu)
+        self.assertFalse(self.app.get_accels_for_action(window.profit_action_name))
+        self.assertEqual({title for title, _ in menu_leaves(menu)}, personal_titles)
 
     def test_user_guide_switches_topics_and_formats_lists(self):
         response = self.app.session.dispatch({"action": "manage.manual"})

@@ -42,6 +42,113 @@ def test_business_settings_and_roles_are_local_and_preserve_existing_categories(
         assert not FinanceService(personal).business.default_report_enabled()
 
 
+def test_personal_books_cannot_create_special_business_accounts(finance):
+    finance.add_category("Fees")
+    category, _, _ = next(item for item in finance.business.category_roles() if item[1] == "Fees")
+    with raises(ValueError, match="Configure a business"):
+        finance.business.add_marketplace_account("Store")
+
+    with raises(ValueError, match="Configure a business"):
+        finance.business.record_owner_paid_expense(date(2026, 1, 1), "Vendor", 100, category)
+
+    assert not finance.list_accounts()
+
+
+def test_equity_assignments_survive_category_setup_and_cannot_be_replaced_by_duplicate_splits(finance):
+    business = finance.business
+    business.configure("Studio")
+    bank = finance.add_account("Bank", "Checking")
+    capital = business.save_equity_account("Partner Capital")
+    day = date(2026, 2, 10)
+    assigned = business.record_cash_equity(bank, capital, day, 1_000, "Funding")
+    category = next(key for key, name, _ in business.category_roles() if name == "Owner Contributions")
+    with raises(ValueError, match="transactions assigned to an equity account"):
+        business.set_category_roles({category: "income"})
+
+    duplicate = finance.add_transaction(bank, day, "Imported Deposit", 1_000, "App Sales")
+    finance.set_transaction_splits(duplicate, (
+        TransactionSplit("App Sales", 900), TransactionSplit("Service Revenue", 100),
+    ))
+    with raises(ValueError, match="different equity allocations"):
+        finance.merge_duplicate(assigned, duplicate)
+
+    assert business.transaction_equity_account(assigned, day) == capital
+    assert finance.get_transaction(duplicate).amount == 1_000
+    assert business.owner_capital_balance(day) == 1_000
+
+    imported = finance.add_transaction(bank, day, "Imported Deposit", 1_000, "Owner Contributions")
+    finance.business.assign_equity_account(imported, 1)
+    finance.update_transaction(imported, day, "Imported Deposit", 1_000, "Uncategorized")
+    finance.merge_duplicate(imported, assigned)
+    assert finance.get_transaction(imported).category == "Owner Contributions"
+    assert business.transaction_equity_account(imported, day) == capital
+    assert business.owner_capital_balance(day) == 1_000
+
+
+def test_equity_split_line_overrides_the_transaction_default_and_keeps_other_offsets(finance):
+    business = finance.business
+    business.configure("Studio")
+    bank = finance.add_account("Bank", "Checking", 10_000)
+    savings = finance.add_account("Savings", "Savings")
+    partner = business.save_equity_account("Partner Capital")
+    when = date(2026, 2, 10)
+    draw = business.record_cash_equity(bank, partner, when, -6_000, "")
+    finance.set_transaction_splits(draw, (
+        TransactionSplit("", -2_000, equity_account_id=1),
+        TransactionSplit("Owner Draws", -3_000),
+        TransactionSplit("Transfer", -1_000, savings),
+    ))
+    entry, = business.journal.entries(when, when)
+    assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
+        ("Bank", -6_000), ("Owner Capital", 2_000), ("Partner Capital", 3_000), ("Savings", 1_000),
+    ]
+    assert finance.get_account(bank).balance == 4_000
+    assert finance.get_account(savings).balance == 1_000
+    assert business.owner_capital_balance(when) == -5_000
+
+    finance.update_transaction_flags([draw], state="voided")
+    assert not business.journal.entries(when, when)
+    assert business.owner_capital_balance(when) == 0
+
+
+def test_posted_equity_splits_survive_duplicate_review(finance):
+    business = finance.business
+    business.configure("Studio")
+    bank = finance.add_account("Bank", "Checking")
+    partner = business.save_equity_account("Partner Capital")
+    when = date(2026, 2, 10)
+    pending = finance.add_transaction(bank, when, "Funding", 1_000, "Uncategorized")
+    finance.update_transaction_flags([pending], state="pending")
+    posted = finance.add_transaction(bank, when, "Funding", 1_000, "Uncategorized")
+    finance.set_transaction_splits(posted, (
+        TransactionSplit("", 600, equity_account_id=partner), TransactionSplit("", 400, equity_account_id=1),
+    ))
+    with raises(ValueError, match="different equity allocations"):
+        finance.merge_duplicate(pending, posted)
+
+    assert business.owner_capital_balance(when) == 1_000
+    finance.update_transaction_flags([pending], state="posted")
+    finance.merge_duplicate(pending, posted)
+    assert [split.equity_account_id for split in finance.transaction_splits(pending)] == [partner, 1]
+    assert business.owner_capital_balance(when) == 1_000
+
+
+def test_equity_split_allocations_can_use_a_fallback_when_category_names_are_taken(finance):
+    finance.business.configure("Studio", seed_categories=False)
+    bank = finance.add_account("Bank", "Checking")
+    contribution = next(key for key, name, _ in finance.business.category_roles() if name == "Owner Contributions")
+    finance.business.set_category_roles({contribution: "income"})
+    finance.add_label("Owner-Funded Expenses")
+    finance.add_label("Cash Owner Contributions")
+    deposit = finance.add_transaction(bank, date(2026, 2, 10), "Funding", 1_000, "Uncategorized")
+    finance.set_transaction_splits(deposit, (
+        TransactionSplit("", 600, equity_account_id=1), TransactionSplit("Other Income", 400),
+    ))
+    equity, _ = finance.transaction_splits(deposit)
+    assert equity.category == "Cash Owner Contributions (2)"
+    assert equity.equity_account_id == 1
+
+
 def test_payout_and_owner_expenses_keep_profit_separate_from_bank_balances(finance, tmp_path):
     business = finance.business
     business.configure("Pretty Good Code LLC")

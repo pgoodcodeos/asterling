@@ -12,8 +12,8 @@ if find_spec("asterling_gtk") is not None:
 @unittest.skipIf(find_spec("asterling_gtk") is None, "The Linux frontend is required")
 class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
-        expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [3, 3],
-            "Transactions": [4, 5, 2, 7, 4], "Reports": [3, 6, 2, 2, 8, 1],
+        expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3],
+            "Transactions": [5, 5, 2, 7, 4], "Reports": [3, 6, 2, 2, 8, 1],
             "Manage": [3, 5, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
@@ -31,6 +31,20 @@ class GtkMenuTests(unittest.TestCase):
         self.assertEqual(display_title(command, [{"split": True}]), "Edit Split…")
         self.assertEqual(display_title(command, [{"split_allocation": True}]), "Edit Original Split…")
         self.assertEqual(display_title(command, [{}, {}]), "Edit Transaction Split…")
+
+    def test_personal_books_offer_journal_and_hide_business_commands(self):
+        commands = menus()
+        visible = {name: [item for group in command_groups(name, items, business=False) for item in group]
+            for name, items in commands.items()}
+        modes = {item["context"]["mode"] for item in visible["Reports"]}
+        self.assertTrue({"journal", "financial_position"} <= modes)
+        self.assertFalse({"profit", "month_end", "owner_equity", "marketplace_settlement"} & modes)
+        manage = {item["action"] for item in visible["Manage"]}
+        self.assertIn("manage.business", manage)
+        self.assertFalse({"manage.roles", "manage.marketplace"} & manage)
+        transactions = {item["action"] for item in visible["Transactions"]}
+        self.assertIn("assets.record", transactions)
+        self.assertFalse({"assets.owner_contribution", "manage.owner_expense"} & transactions)
 
     def test_context_menu_offers_state_transitions_and_separates_destructive_actions(self):
         expected = {"posted": [("Mark Pending", "pending")], "pending": [("Mark Posted", "posted")],
