@@ -11,7 +11,7 @@ from pathlib import Path
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
 from asterling_finance.desktop.imports import start_import
 from asterling_finance.desktop.session import Session
-from asterling_finance.models import TransactionSplit
+from asterling_finance.models import ReportRequest, TransactionSplit
 from asterling_finance.service import FinanceService
 from asterling_finance.transaction_import import ImportDocument, ImportedTransaction
 from scripts.create_demo_database import create_business_demo
@@ -851,10 +851,75 @@ def test_asset_details_follow_linked_rows_and_reject_stale_valuation_edits(deskt
     assert desktop.service.get_transaction(zero).memo == "Included at zero book value"
 
 
-def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desktop, tmp_path):
-    with raises(ValueError, match="Configure a business"):
-        open_form(desktop, "reports.run", mode="journal")
+def test_personal_journal_uses_register_categories_without_business_setup(desktop):
+    for action in ("manage.roles", "manage.marketplace", "manage.owner_expense"):
+        with raises(ValueError, match="Configure a business"):
+            open_form(desktop, action)
 
+    bank = add_account(desktop, "Bank", "50")
+    transaction_id = desktop.service.add_transaction(bank, date(2026, 2, 2), "Store", -1500, "Groceries")
+    desktop.service.add_transaction(bank, date(2026, 2, 3), "Unknown", -500, "Uncategorized")
+    query = open_form(desktop, "reports.run", mode="journal")
+    report = submit(desktop, query, start="2026-02-01", end="2026-02-28", opening=True)
+    assert report["title"] == "General Journal"
+    assert report["table"]["ids"][:4] == [None, None, transaction_id, transaction_id]
+    assert report["table"]["rows"][2][3:7] == ["Bank", "Asset", "", "$15.00"]
+    assert report["table"]["rows"][3][3:7] == ["Groceries", "Category", "$15.00", ""]
+    assert report["table"]["rows"][5][3:5] == ["Uncategorized", "Review"]
+    assert dispatch(desktop, "ledger.reveal", transaction=transaction_id)["account"] == bank
+
+
+def test_journal_title_and_postings_use_the_same_business_snapshot(desktop, monkeypatch):
+    bank = add_account(desktop, "Bank")
+    desktop.service.add_transaction(bank, date(2026, 2, 2), "Owner", 500, "Owner Contributions")
+    query = open_form(desktop, "reports.run", mode="journal")
+    original_name = desktop.service.business.name
+    with closing(Database(desktop.database.path)) as other:
+        other_business = FinanceService(other).business
+
+        def enable_business_after_read():
+            name = original_name()
+            if other_business.name() is None:
+                other_business.configure("Studio")
+                category_id = next(key for key, label, _ in other_business.category_roles()
+                    if label == "Owner Contributions")
+                other_business.set_category_roles({category_id: "owner_equity"})
+
+            return name
+
+        monkeypatch.setattr(desktop.service.business, "name", enable_business_after_read)
+        report = submit(desktop, query, start="2026-02-01", end="2026-02-28")
+        assert report["title"] == "General Journal"
+        assert report["table"]["rows"][1][3:7] == ["Owner Contributions", "Category", "", "$5.00"]
+        report = submit(desktop, query, start="2026-02-01", end="2026-02-28")
+        assert report["title"] == "Studio · General Journal"
+        assert report["table"]["rows"][1][3:7] == ["Owner Capital", "Equity", "", "$5.00"]
+
+
+def test_personal_asset_workflows_post_equity_and_depreciation(desktop):
+    asset = add_account(desktop, "Computer", kind="Equipment")
+    picker = open_form(desktop, "assets.record", account=asset)
+    options = {item["value"]: item["label"] for item in picker["fields"][0]["options"]}
+    assert options["contribution"] == "Add Existing Asset"
+    assert options["owner_draw"] == "Remove Asset"
+    added = submit(desktop, picker, activity="contribution")
+    submit(desktop, added, date="2026-02-01", amount="100")
+    depreciated = submit(desktop, picker, activity="depreciation")
+    submit(desktop, depreciated, date="2026-02-02", amount="10")
+    removed = submit(desktop, picker, activity="owner_draw")
+    submit(desktop, removed, date="2026-02-03", amount="90")
+    report = submit(desktop, open_form(desktop, "reports.run", mode="journal"), start="2026-02-01", end="2026-02-28")
+    assert [row[2] for row in report["table"]["rows"][::2]] == [
+        "Existing Asset Added", "Depreciation", "Asset Removed",
+    ]
+    assert [row[3:7] for row in report["table"]["rows"][1::2]] == [
+        ["Personal Equity", "Equity", "", "$100.00"],
+        ["Depreciation", "Expense", "$10.00", ""],
+        ["Personal Equity", "Equity", "$90.00", ""],
+    ]
+
+
+def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desktop, tmp_path):
     submit(desktop, open_form(desktop, "manage.business"), name="Studio")
     bank = add_account(desktop, "Bank", "50")
     fund = submit(desktop, open_form(desktop, "ledger.new_transaction", account=bank), date="2026-02-02",
@@ -863,7 +928,7 @@ def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desk
     query = open_form(desktop, "reports.run", mode="journal")
     report = submit(desktop, query, start="2026-02-01", end="2026-02-28", opening=True)
     assert report["title"] == "Studio · General Journal"
-    assert report["table"]["action"] == "ledger.reveal"
+    assert report["table"]["action"] == "equity.entry"
     assert report["table"]["ids"] == [None, None, transaction_id, transaction_id]
     assert report["table"]["rows"][3][3:7] == ["Owner Capital", "Equity", "", "$100.00"]
     export = tmp_path / "journal.csv"
@@ -886,6 +951,171 @@ def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desk
     assert destination == desktop.service.transfer_entry_id(group, savings)
     assert [row[-1] for row in report["table"]["rows"]] == [str(source), str(source)]
     assert dispatch(desktop, "ledger.reveal", transaction=destination)["account"] == savings
+
+
+def test_equity_registers_and_reclassifications_reconcile_with_cash_and_journal(desktop):
+    with raises(ValueError, match="Configure a business"):
+        open_form(desktop, "equity.register")
+
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Bank")
+    register = open_form(desktop, "equity.register")
+    owner = submit(desktop, register)
+    assert owner["title"] == "Owner Capital"
+    assert owner["detail"] == "Posted balance $0.00"
+    partner = submit(desktop, open_form(desktop, "equity.account"), name="Partner Capital")
+    partner_id = next(row["id"] for row in desktop.service.business.equity_accounts() if row["name"] == partner["title"])
+    cash = open_form(desktop, "equity.cash", equity=partner_id)
+    saved = submit(desktop, cash, account=str(bank), date="2026-02-10", amount="100", memo="Funding")
+    assert saved["kind"] == "dashboard"
+    assert saved["account"] == bank
+    assert saved["net"] == "$100.00"
+    partner = saved["followup"]
+    assert partner["detail"] == "Posted balance $100.00"
+    cash_id, = partner["table"]["ids"]
+    assert dispatch(desktop, "equity.entry", transaction=cash_id)["account"] == bank
+    submit(desktop, cash, account=str(bank), date="2026-02-11", direction="draw", amount="10")
+
+    transfer = open_form(desktop, "equity.transfer", equity=partner_id)
+    partner = submit(desktop, transfer, date="2026-02-12", amount="30", memo="Reclassify")
+    assert partner["detail"] == "Posted balance $60.00"
+    assert submit(desktop, register)["detail"] == "Posted balance $30.00"
+    transfer_id = partner["table"]["ids"][-1]
+    detail = dispatch(desktop, "equity.entry", transaction=transfer_id)
+    assert detail["table"]["rows"] == [["Partner Capital", "$30.00", ""], ["Owner Capital", "", "$30.00"]]
+
+    journal = open_form(desktop, "reports.run", mode="journal")
+    posted = submit(desktop, journal, start="2026-02-01", end="2026-02-28")
+    assert posted["table"]["ids"][-2:] == [transfer_id, transfer_id]
+    position = submit(desktop, open_form(desktop, "reports.run", mode="financial_position"), end="2026-02-28")
+    assert ["Equity", "Capital", "Partner Capital", "$60.00"] in position["table"]["rows"]
+    assert ["Equity", "Capital", "Owner Capital", "$30.00"] in position["table"]["rows"]
+    assert ["Totals", "Total Equity", "", "$90.00"] in position["table"]["rows"]
+    assert desktop.service.get_account(bank).balance == 9_000
+    assert desktop.service.business.profit_and_loss(date(2026, 2, 1), date(2026, 2, 28)).summary.net == 0
+
+    edit = open_form(desktop, "equity.transfer", transaction=transfer_id)
+    partner = submit(desktop, edit, amount="35")
+    assert partner["table"]["ids"][-1] == transfer_id
+    assert partner["detail"] == "Posted balance $55.00"
+    delete = open_form(desktop, "equity.delete", transaction=transfer_id)
+    assert submit(desktop, delete)["detail"] == "Posted balance $90.00"
+    dispatch(desktop, "files.undo")
+    assert submit(desktop, register)["detail"] == "Posted balance $35.00"
+
+
+def test_assign_equity_reroutes_only_the_owner_allocation_of_a_split(desktop):
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Bank")
+    business = desktop.service.business
+    partner = business.save_equity_account("Partner Capital")
+    when = date(2026, 2, 10)
+    entry = desktop.service.add_transaction(bank, when, "Deposit", 1_500, "Owner Contributions")
+    desktop.service.set_transaction_splits(entry, (
+        TransactionSplit("Owner Contributions", 1_000), TransactionSplit("App Sales", 500),
+    ))
+    assignment = open_form(desktop, "equity.assign", selected=[entry])
+    assert submit(desktop, assignment, equity=str(partner))["detail"] == "Posted balance $10.00"
+    assert business.profit_and_loss(when, when).summary.net == 500
+    assert desktop.service.get_account(bank).balance == 1_500
+    assert submit(desktop, open_form(desktop, "equity.register"))["detail"] == "Posted balance $0.00"
+
+
+def test_one_bank_deposit_can_credit_two_equity_accounts(desktop):
+    bank = add_account(desktop, "Bank")
+    when = date(2026, 2, 10)
+    service = desktop.service
+    deposit = service.add_transaction(bank, when, "Partner deposit", 100_000, "Uncategorized")
+    split = open_form(desktop, "ledger.split", transaction=deposit)
+    assert not any(choice["value"].startswith("equity:") for choice in split["fields"][0]["accounts"])
+    with raises(ValueError, match="Configure a business"):
+        submit(desktop, split, lines=[
+            {"account": "equity:1", "category": "", "amount": "600"},
+            {"account": "", "category": "Income", "amount": "400"},
+        ])
+
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    ledger = service.business
+    first = ledger.save_equity_account("First Partner")
+    second = ledger.save_equity_account("Second Partner")
+    split = open_form(desktop, "ledger.split", transaction=deposit)
+    assert {"value": f"equity:{first}", "label": "Equity: First Partner"} in split["fields"][0]["accounts"]
+    submit(desktop, split, lines=[
+        {"account": f"equity:{first}", "category": "", "amount": "600"},
+        {"account": f"equity:{second}", "category": "", "amount": "400"},
+    ])
+    assert [(line.equity_account_id, line.amount) for line in service.transaction_splits(deposit)] == [
+        (first, 60_000), (second, 40_000),
+    ]
+    assert [item.id for item in service.transactions(bank)] == [deposit]
+    assert service.get_transaction(deposit).split_categories == ("Equity: First Partner", "Equity: Second Partner")
+    for query in ("category:owner contributions", "category:second partner"):
+        assert [item.id for item in service.transactions(bank, query)] == [deposit]
+        assert [item.id for _, item in service.search_transactions(query)] == [deposit]
+
+    report = service.build_report(ReportRequest(("category", "amount"), query="category:second partner"))
+    assert report.rows == (("Owner Contributions", "$400.00"),)
+    journal = submit(desktop, open_form(desktop, "reports.run", mode="journal"), start=str(when), end=str(when))
+    assert [row[3:7] for row in journal["table"]["rows"]] == [
+        ["Bank", "Asset", "$1,000.00", ""],
+        ["First Partner", "Equity", "", "$600.00"],
+        ["Second Partner", "Equity", "", "$400.00"],
+    ]
+    assert journal["table"]["ids"] == [deposit] * 3
+    for account, balance in ((first, "$600.00"), (second, "$400.00")):
+        assert dispatch(desktop, "equity.register", equity=account)["detail"] == f"Posted balance {balance}"
+
+    summary, detail = ledger.owner_equity(when, when)
+    assert summary.net == 100_000
+    assert [row[-1] for row in detail.rows] == ["First Partner", "Second Partner"]
+    assert ledger.profit_and_loss(when, when).summary.net == 0
+
+    service.rename_classification("Category", "Owner Contributions", "Member Funding")
+    reopened = open_form(desktop, "ledger.split", transaction=deposit)
+    rows = reopened["fields"][0]["value"]
+    assert [row["account"] for row in rows] == [f"equity:{first}", f"equity:{second}"]
+    submit(desktop, reopened, lines=list(reversed(rows)))
+    assert [line.equity_account_id for line in service.transaction_splits(deposit)] == [second, first]
+    assert {line.category for line in service.transaction_splits(deposit)} == {"Member Funding"}
+    dispatch(desktop, "files.undo")
+    assert [line.equity_account_id for line in service.transaction_splits(deposit)] == [first, second]
+
+
+def test_guided_noncash_and_expensed_contributions_use_selected_equity_account(desktop):
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    equipment = add_account(desktop, "Computer", kind="Equipment")
+    ledger = desktop.service.business
+    partner = ledger.save_equity_account("Partner Capital")
+    contribution = open_form(desktop, "assets.owner_contribution", account=equipment)
+    asset = submit(desktop, contribution, treatment="asset")
+    submit(desktop, asset, date="2026-02-10", amount="60", equity=str(partner))
+    expense = submit(desktop, contribution, treatment="expense")
+    category = next(key for key, name, _ in ledger.category_roles() if name == "Professional Fees")
+    submit(desktop, expense, date="2026-02-10", payee="Vendor", amount="15", category=str(category), equity=str(partner))
+
+    register = dispatch(desktop, "equity.register", equity=partner)
+    assert register["detail"] == "Posted balance $75.00"
+    assert desktop.service.get_account(equipment).balance == 6_000
+    when = date(2026, 2, 10)
+    assert ledger.profit_and_loss(when, when).summary.net == -1_500
+
+
+def test_equity_assignment_rejects_stale_ledger_selection(desktop):
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Bank")
+    ledger = desktop.service.business
+    partner = ledger.save_equity_account("Partner Capital")
+    when = date(2026, 2, 10)
+    entry = desktop.service.add_transaction(bank, when, "Deposit", 1_500, "Owner Contributions")
+    assignment = open_form(desktop, "equity.assign", selected=[entry])
+    with closing(Database(desktop.database.path)) as second:
+        service = FinanceService(second)
+        service.update_transaction(entry, when, "Corrected Deposit", 1_500, "Owner Contributions")
+
+    with raises(ValueError, match="Another window changed"):
+        submit(desktop, assignment, equity=str(partner))
+
+    assert submit(desktop, open_form(desktop, "equity.register"))["detail"] == "Posted balance $15.00"
 
 
 def test_owner_equity_report_can_export_and_reveal_entries(desktop, tmp_path):

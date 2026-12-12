@@ -18,13 +18,18 @@ if TYPE_CHECKING:
 LEDGER_AMOUNT_BASE = 1_000_000_000
 SPLIT_CATEGORY_NAMES = """(
     SELECT GROUP_CONCAT(name, char(31)) FROM (
-        SELECT CASE WHEN other.id IS NULL THEN c.name ELSE 'Account: ' || other.name END AS name
+        SELECT COALESCE('Account: ' || other.name, 'Equity: ' || equity.name, c.name) AS name
         FROM transaction_splits s JOIN categories c ON c.id = s.category_id
         LEFT JOIN split_transfer_links link ON link.transaction_id = s.transaction_id AND link.position = s.position
         LEFT JOIN transactions counterpart ON counterpart.id = link.counterpart_id
         LEFT JOIN accounts other ON other.id = counterpart.account_id
+        LEFT JOIN equity_accounts equity ON equity.id = s.equity_account_id
         WHERE s.transaction_id = t.id ORDER BY s.position
     )
+)"""
+SPLIT_EQUITY_CATEGORY_NAMES = """(
+    SELECT GROUP_CONCAT(c.name, ' ') FROM transaction_splits split JOIN categories c ON c.id = split.category_id
+    WHERE split.transaction_id = t.id AND split.equity_account_id IS NOT NULL
 )"""
 REPORT_SPLIT_JOIN = "LEFT JOIN transaction_splits s ON s.transaction_id = t.id"
 REPORT_AMOUNT = "COALESCE(s.amount, t.amount)"
@@ -133,11 +138,17 @@ class LedgerQueries:
 
         conditions = ["1 = 1"]
         parameters: list[object] = []
+        normalized_query = query.strip().casefold().replace("$", "").replace(",", "")
         report_lines = _report_fields is not None
         amount_column = REPORT_AMOUNT if report_lines else "t.amount"
         category_column = REPORT_CATEGORY_ID if report_lines else "t.category_id"
         split_join = REPORT_SPLIT_JOIN if report_lines else ""
         split_names = "NULL" if report_lines else SPLIT_CATEGORY_NAMES
+        split_search_terms = "NULL"
+        if normalized_query:
+            split_search_terms = ("(SELECT 'Equity: ' || name FROM equity_accounts WHERE id = s.equity_account_id)"
+                if report_lines else SPLIT_EQUITY_CATEGORY_NAMES)
+
         split_order = ", s.position" if report_lines else ""
         if report_lines and not _report_include_transfers:
             conditions.extend(
@@ -266,6 +277,7 @@ class LedgerQueries:
                    t.clearance, t.transaction_state, t.is_reviewed, t.is_tax_related,
                    a.name AS account_name, p.name AS payee, c.name AS category,
                    {split_names} AS split_categories, {amount_column} AS amount,
+                   {split_search_terms} AS split_search_terms,
                    {opening_balance} AS balance_opening, {running_high} AS balance_high, {running_low} AS balance_low,
                    COALESCE((
                        SELECT GROUP_CONCAT(name, char(31)) FROM (
@@ -288,7 +300,6 @@ class LedgerQueries:
             """,
             [*balance_parameters, *parameters],
         )
-        normalized_query = query.strip().casefold().replace("$", "").replace(",", "")
         results = []
         for row in rows:
             transaction = transaction_from_row(row,
@@ -475,13 +486,19 @@ def transaction_from_row(row, running_balance: int) -> Transaction:
         state=row["transaction_state"], is_reviewed=bool(row["is_reviewed"]),
         is_tax_related=bool(row["is_tax_related"]), attachment_count=row["attachment_count"],
         labels=alphabetize_labels(row["labels"].split("\x1f")),
-        split_categories=(tuple(row["split_categories"].split("\x1f")) if row["split_categories"] else ()))
+        split_categories=(tuple(row["split_categories"].split("\x1f")) if row["split_categories"] else ()),
+        split_search_terms=row["split_search_terms"] or "")
+
+
+def _category_search_text(transaction: Transaction) -> str:
+    categories = transaction.split_categories or (transaction.category,)
+    return " ".join(filter(None, (*categories, transaction.split_search_terms)))
 
 
 def _transaction_search_text(transaction: Transaction) -> str:
     return " ".join(
         (transaction.date.isoformat(), transaction.payee,
-            " ".join(transaction.split_categories or (transaction.category,)), " ".join(transaction.labels),
+            _category_search_text(transaction), " ".join(transaction.labels),
             transaction.memo, str(transaction.amount), cents_to_decimal(transaction.amount), transaction.clearance,
             transaction.state)
     ).casefold()
@@ -490,7 +507,7 @@ def _transaction_search_text(transaction: Transaction) -> str:
 def matches_transaction_query(transaction: Transaction, query: str) -> bool:
     scope, separator, value = query.partition(":")
     if separator:
-        scoped_text = {"category": " ".join(transaction.split_categories or (transaction.category,)),
+        scoped_text = {"category": _category_search_text(transaction),
             "label": " ".join(transaction.labels), "payee": transaction.payee, "memo": transaction.memo
         }.get(scope.strip())
         if scoped_text is not None:

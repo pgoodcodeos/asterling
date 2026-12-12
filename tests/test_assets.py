@@ -335,6 +335,7 @@ def test_retyping_other_preserves_history_and_generic_transfers_are_not_reported
     cash = dict(business_reports.business_cash_flow(finance.business, day, day).series)
     assert cash["Asset Account Transfers"] == -500
     assert "Capitalized Asset Purchases" not in cash
+    finance.business.configure("Studio", seed_categories=False)
     special = finance.business.add_marketplace_account("Marketplace")
     with raises(ValueError, match="ordinary account"):
         finance.update_account(special, "Marketplace", "Equipment", 0)

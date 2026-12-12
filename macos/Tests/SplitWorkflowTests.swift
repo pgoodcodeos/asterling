@@ -3,6 +3,16 @@ import Testing
 
 @testable import ASterling
 
+@Test func splitDraftPreservesEquityCategoryWhenChangingDestinations() {
+    let allocation = SplitAllocation([
+        "account": "equity:2", "amount": "600", "equity_category": "Member Funding", "equity_direction": "credit"
+    ])
+    allocation.account = "equity:3"
+    #expect(allocation.values["account"] == "equity:3")
+    #expect(allocation.values["equity_category"] == "Member Funding")
+    #expect(allocation.values["equity_direction"] == "credit")
+}
+
 @MainActor @Test func mortgageSplitCanBeSavedAndReopenedFromItsDestinations() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

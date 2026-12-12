@@ -101,12 +101,13 @@ class Account:
 
 @dataclass(frozen=True)
 class TransactionSplit:
-    """A signed source allocation; account destinations use the Transfer category."""
+    """A signed source allocation to a category, register account, or equity account."""
 
     category: str
     amount: int
     account_id: int | None = None
     counterpart_id: int | None = field(default=None, compare=False)
+    equity_account_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class Transaction:
     attachment_count: int = 0
     labels: tuple[str, ...] = ()
     split_categories: tuple[str, ...] = ()
+    split_search_terms: str = field(default="", compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "labels", alphabetize_labels(self.labels))
@@ -164,6 +166,7 @@ class ReportResult:
     net: int
     series: tuple[tuple[str, int], ...] = ()
     series_is_currency: bool = True
+    row_ids: tuple[int | None, ...] = ()
 
 
 @dataclass(frozen=True)

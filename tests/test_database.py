@@ -7,16 +7,17 @@ from contextlib import closing
 from datetime import date
 
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
+from asterling_finance.models import TransactionSplit
 from asterling_finance.service import FinanceService
 from tests.unittest_support import make_load_tests, parametrize, raises
 
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 2
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 4
 
 
-@parametrize("version", [0, 3, 5])
+@parametrize("version", [0, 5, 6])
 def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version):
     source = tmp_path / "unsupported.db"
     with closing(Database(source)) as database:
@@ -46,6 +47,10 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         group = finance.create_transfer(bank, other, day, 500)
         original_rows = finance.transactions(other)
         with legacy.connection:
+            legacy.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            for table in ("equity_transfers", "equity_sources", "equity_accounts"):
+                legacy.connection.execute(f"DROP TABLE {table}")
+
             legacy.connection.execute("DROP TABLE asset_transactions")
             legacy.connection.execute("PRAGMA user_version = 1")
 
@@ -70,6 +75,79 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         equipment = finance.add_account("Laptop", "Equipment")
         finance.assets.record(equipment, day, "contribution", 5_000)
         assert finance.get_account(equipment).balance == 5_000
+
+
+def test_version_two_business_books_keep_existing_owner_capital(tmp_path):
+    path = tmp_path / "v2-business.db"
+    when = date(2026, 1, 3)
+    with closing(Database(path)) as old:
+        finance = FinanceService(old)
+        finance.business.configure("Studio")
+        bank = finance.add_account("Bank", "Checking")
+        finance.add_transaction(bank, when, "Owner", 12_300, "Owner Contributions")
+        with old.connection:
+            old.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            for table in ("equity_transfers", "equity_sources", "equity_accounts"):
+                old.connection.execute(f"DROP TABLE {table}")
+
+            old.connection.execute("PRAGMA user_version = 2")
+
+    Database.validate_existing(path)
+    with closing(Database(tmp_path / "current.db")) as active:
+        active.restore_from(path)
+        assert active.schema_version == CURRENT_SCHEMA_VERSION
+        business = FinanceService(active).business
+        assert [row["name"] for row in business.equity_accounts()] == ["Owner Capital"]
+        entry, = business.journal.entries(when, when)
+        assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
+            ("Bank", 12_300), ("Owner Capital", -12_300),
+        ]
+
+
+def test_version_three_equity_defaults_are_preserved_for_existing_splits(tmp_path):
+    path = tmp_path / "v3-business.db"
+    when = date(2026, 1, 3)
+    with closing(Database(path)) as old:
+        finance = FinanceService(old)
+        finance.business.configure("Studio")
+        bank = finance.add_account("Bank", "Checking")
+        partner = finance.business.save_equity_account("Partner Capital")
+        deposit = finance.business.record_cash_equity(bank, partner, when, 2_000, "")
+        finance.set_transaction_splits(deposit, (
+            TransactionSplit("App Sales", 500), TransactionSplit("Owner Contributions", 1_500),
+        ))
+        with old.connection:
+            old.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            old.connection.execute("PRAGMA user_version = 3")
+
+    with closing(Database(path, initialize=False)) as migrated:
+        finance = FinanceService(migrated)
+        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
+        entry, = finance.business.journal.entries(when, when)
+        assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
+            ("Bank", 2_000), ("App Sales", -500), ("Partner Capital", -1_500),
+        ]
+        assert all(line.equity_account_id is None for line in finance.transaction_splits(deposit))
+
+
+def test_current_schema_rejects_an_incomplete_equity_schema(tmp_path):
+    path = tmp_path / "broken-equity.db"
+    with closing(Database(path)) as broken, broken.connection:
+        FinanceService(broken).business.configure("Studio")
+        broken.connection.execute("ALTER TABLE equity_transfers DROP COLUMN memo")
+
+    with raises(sqlite3.DatabaseError, match="missing its owner equity account details"):
+        Database.validate_existing(path)
+
+
+def test_current_schema_requires_a_foreign_key_for_split_equity(tmp_path):
+    path = tmp_path / "unconstrained-split-equity.db"
+    with closing(Database(path)) as broken, broken.connection:
+        broken.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+        broken.connection.execute("ALTER TABLE transaction_splits ADD COLUMN equity_account_id INTEGER")
+
+    with raises(sqlite3.DatabaseError, match="missing its split equity accounts"):
+        Database.validate_existing(path)
 
 
 def test_current_schema_rejects_missing_split_links_on_open_and_restore(tmp_path):

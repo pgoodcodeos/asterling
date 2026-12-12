@@ -28,7 +28,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [3, 3], .transactions: [4, 5, 2, 7, 4], .reports: [3, 6, 2, 2, 8, 1],
+        .accounts: [4, 3], .transactions: [5, 5, 2, 7, 4], .reports: [3, 6, 2, 2, 8, 1],
         .manage: [3, 5, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
@@ -41,6 +41,9 @@ import Testing
 
     let ownerEquity = try #require(grouped.groups(for: .reports).first?.first { $0.title == "Owner Equity…" })
     let position = try #require(grouped.groups(for: .reports).joined().first { $0.title == "Financial Position…" })
+    let personalReports = grouped.groups(for: .reports, business: false).joined().map(\.title)
+    #expect(personalReports.contains("General Journal…"))
+    #expect(!personalReports.contains("Owner Equity…"))
     let transactionCommands = grouped.groups(for: .transactions).joined()
     let assetActivity = try #require(transactionCommands.first { $0.action == "assets.record" })
     let contribution = try #require(transactionCommands.first { $0.action == "assets.owner_contribution" })

@@ -10,7 +10,7 @@ from pathlib import Path
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 4
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 REQUIRED_TABLES = frozenset(
@@ -136,7 +136,7 @@ class Database:
                     self.connection.rollback()
 
                     # Another process may have initialized the same new file first.
-                    if self.schema_version not in {OLDEST_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION}:
+                    if not OLDEST_SCHEMA_VERSION <= self.schema_version <= CURRENT_SCHEMA_VERSION:
                         raise
 
             self._upgrade_schema()
@@ -389,12 +389,43 @@ class Database:
                     self.connection.execute(Path(__file__).with_name("asset_transactions.sql").read_text("utf-8"))
                     self.connection.execute("PRAGMA user_version = 2")
 
+                if self.schema_version == 2:
+                    self.connection.execute("""CREATE TABLE equity_accounts (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL COLLATE NOCASE UNIQUE
+                    )""")
+                    self.connection.execute("""INSERT INTO equity_accounts (id, name)
+                        SELECT 1, 'Owner Capital' FROM business_settings WHERE id = 1""")
+                    self.connection.execute("""CREATE TABLE equity_sources (
+                        transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
+                        equity_account_id INTEGER NOT NULL REFERENCES equity_accounts(id) ON DELETE RESTRICT
+                    )""")
+                    self.connection.execute("""CREATE TABLE equity_transfers (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        transaction_date TEXT NOT NULL,
+                        source_id INTEGER NOT NULL REFERENCES equity_accounts(id) ON DELETE RESTRICT,
+                        destination_id INTEGER NOT NULL REFERENCES equity_accounts(id) ON DELETE RESTRICT,
+                        amount INTEGER NOT NULL CHECK(typeof(amount) = 'integer' AND amount > 0),
+                        memo TEXT NOT NULL,
+                        CHECK(source_id != destination_id)
+                    )""")
+                    self.connection.execute("""CREATE INDEX equity_transfers_date
+                        ON equity_transfers(transaction_date, id)""")
+                    self.connection.execute("PRAGMA user_version = 3")
+
+                if self.schema_version == 3:
+                    self.connection.execute("""ALTER TABLE transaction_splits ADD COLUMN equity_account_id INTEGER
+                        REFERENCES equity_accounts(id) ON DELETE RESTRICT""")
+                    self.connection.execute("PRAGMA user_version = 4")
+
                 self._validate_schema(self.connection)
 
     @staticmethod
     def _validate_schema(connection: sqlite3.Connection, *, allow_older: bool = False) -> None:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        if version != CURRENT_SCHEMA_VERSION and not (allow_older and version == OLDEST_SCHEMA_VERSION):
+        if version != CURRENT_SCHEMA_VERSION and not (
+            allow_older and OLDEST_SCHEMA_VERSION <= version < CURRENT_SCHEMA_VERSION
+        ):
             raise DatabaseVersionError(
                 f"This database uses schema version {version}. ASterling requires version {CURRENT_SCHEMA_VERSION}."
             )
@@ -410,6 +441,29 @@ class Database:
             and "transaction_state" in columns["transactions"]
         ):
             raise sqlite3.DatabaseError("The selected file is not a complete ASterling Finance database.")
+
+        if version >= 3:
+            equity_columns = {
+                "equity_accounts": {"id", "name"},
+                "equity_sources": {"transaction_id", "equity_account_id"},
+                "equity_transfers": {"id", "transaction_date", "source_id", "destination_id", "amount", "memo"},
+            }
+            if any(not required <= {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for table, required in equity_columns.items()
+            ):
+                raise sqlite3.DatabaseError("The selected database is missing its owner equity account details.")
+
+            if connection.execute("""SELECT 1 FROM business_settings WHERE id = 1
+                AND NOT EXISTS (
+                    SELECT 1 FROM equity_accounts WHERE id = 1 AND name COLLATE BINARY = 'Owner Capital'
+                )""").fetchone():
+                raise sqlite3.DatabaseError("The selected business database is missing its default Owner Capital account.")
+
+        if version >= 4 and not any(
+            (row[2], row[3], row[4], row[6]) == ("equity_accounts", "equity_account_id", "id", "RESTRICT")
+            for row in connection.execute("PRAGMA foreign_key_list(transaction_splits)")
+        ):
+            raise sqlite3.DatabaseError("The selected database is missing its split equity accounts.")
 
         if not Database._split_transfers_ready(connection):
             raise sqlite3.DatabaseError("The selected database is missing its split transfer links or cleanup trigger.")

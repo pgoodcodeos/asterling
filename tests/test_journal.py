@@ -44,6 +44,9 @@ def test_owner_capital_and_earnings_reconcile_with_existing_posted_accounts(fina
     assert {entry.transaction_id for entry in entries if any(p.account == OWNER_CAPITAL for p in entry.postings)} == {
         cash, contributed, funded, draw,
     }
+    with journal.read_entries(first, last, equity_account_id=OWNER_CAPITAL.key[1]) as register:
+        assert list(register) == [entry for entry in entries if any(p.account == OWNER_CAPITAL for p in entry.postings)]
+
     assert OWNER_CAPITAL.account_type == "Equity"
     assert len([entry for entry in entries if entry.date is None]) == 2
     sale_entry = next(entry for entry in entries if entry.transaction_id == sale)
@@ -213,6 +216,22 @@ def test_same_day_transfer_postings_share_entry_id_and_reveal_distinct_ledger_ro
     assert report.transaction_count == 1
     assert [(row[0], row[3], row[-1]) for row in report.rows] == [
         (str(source), "Bank", str(source)), (str(target), "Savings", str(source)),
+    ]
+
+
+def test_personal_journal_keeps_legacy_owner_funded_entries(finance):
+    business = finance.business
+    day = date(2026, 3, 1)
+    category_id = next(key for key, name, _ in business.category_roles() if name == "Professional Fees")
+    business.record_owner_paid_expense(day, "Vendor", 500, category_id)
+
+    # Earlier versions allowed creating owner-funded expenses before business setup.
+    with finance.db.connection:
+        finance.db.connection.execute("DELETE FROM business_settings")
+
+    entry, = business.journal.entries(day, day)
+    assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
+        ("Professional Fees", 500), ("Owner Capital", -500),
     ]
 
 

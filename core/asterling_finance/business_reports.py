@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from typing import TYPE_CHECKING
 
 from .business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
-from .journal import OPENING_EQUITY, OWNER_CAPITAL, TRANSFER_CLEARING, UNCLASSIFIED, UNRESOLVED_TRANSFERS
+from .journal import (OPENING_EQUITY, TRANSFER_CLEARING, UNCLASSIFIED, UNRESOLVED_TRANSFERS, capital_account)
 from .ledger_queries import validate_date_range
 from .models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES, ReportResult, cents_to_dollars
 
@@ -22,6 +22,7 @@ REPORT_TITLES = {
     "marketplace_settlement": "Marketplace Settlement", "tax_review": "Year-End Tax Review",
     "journal": "General Journal",
 }
+SHARED_REPORT_MODES = frozenset({"financial_position", "journal"})
 
 
 def _shift_month(day: date, offset: int, *, month_end: bool = False) -> date:
@@ -148,8 +149,8 @@ def financial_position(ledger: BusinessLedger, through: date) -> ReportResult:
                 credits_by_type[account.account_type] -= balance
 
             earnings = sum(credits_by_type[kind] for kind in ("Income", "Expense", "Gain or Loss"))
-            equity = (
-                ("Capital", OWNER_CAPITAL.name, snapshot.credit_balance(OWNER_CAPITAL)),
+            capital = [capital_account(account["id"], account["name"]) for account in ledger.equity_accounts()]
+            equity = tuple(("Capital", account.name, snapshot.credit_balance(account)) for account in capital) + (
                 ("Capital", OPENING_EQUITY.name, snapshot.credit_balance(OPENING_EQUITY)),
                 ("Earnings", "Accumulated Profit / Loss", earnings),
                 ("Other Activity", "Other Net Activity", credits_by_type["Other Activity"]),
@@ -182,17 +183,19 @@ def financial_position(ledger: BusinessLedger, through: date) -> ReportResult:
 
 def general_journal(ledger: BusinessLedger, start: date, end: date, *, include_opening: bool = False) -> ReportResult:
     rows = []
+    ids = []
     count = 0
     with ledger.journal.read_entries(start, end, include_opening=include_opening) as entries:
         for count, entry in enumerate(entries, 1):
             day = entry.date.isoformat() if entry.date else ""
             for posting in entry.postings:
+                ids.append(-entry.equity_transfer_id if entry.equity_transfer_id is not None else posting.transaction_id)
                 rows.append((str(posting.transaction_id or ""), day, entry.description, posting.account.name,
                     posting.account.account_type, cents_to_dollars(posting.amount) if posting.amount > 0 else "",
                     cents_to_dollars(-posting.amount) if posting.amount < 0 else "", entry.memo, entry.reference))
 
     headers = ("Transaction ID", "Date", "Description", "Account", "Type", "Debit", "Credit", "Memo", "Entry ID")
-    return ReportResult(headers, tuple(rows), count, 0, 0, 0)
+    return ReportResult(headers, tuple(rows), count, 0, 0, 0, row_ids=tuple(ids))
 
 
 def _opening_balance(ledger: BusinessLedger, account: Row, start: date) -> int:

@@ -6,7 +6,7 @@ import sqlite3
 import uuid
 from calendar import monthrange
 from collections import Counter, defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Iterable
@@ -17,8 +17,8 @@ from .business import BusinessLedger, validate_owner_allocation
 from .classifications import (Classifications, ClassificationSummary, PayeeMatchDecision, PayeeMatchSuggestion,
     PayeeSummary)
 from .database import SQLITE_BATCH_SIZE, Database
-from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, LedgerQueries, build_transaction_report,
-    matches_status_filter, matches_transaction_query, transaction_from_row)
+from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES, LedgerQueries,
+    build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
 from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, Attachment,
     ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
     cents_to_decimal)
@@ -446,7 +446,8 @@ class FinanceService:
 
     def transaction_splits(self, transaction_id: int) -> tuple[TransactionSplit, ...]:
         rows = self.db.connection.execute(
-            """SELECT c.name, s.amount, counterpart.account_id, link.counterpart_id FROM transaction_splits s
+            """SELECT c.name, s.amount, counterpart.account_id, link.counterpart_id, s.equity_account_id
+               FROM transaction_splits s
                JOIN categories c ON c.id = s.category_id
                LEFT JOIN split_transfer_links link
                  ON link.transaction_id = s.transaction_id AND link.position = s.position
@@ -455,7 +456,8 @@ class FinanceService:
             (transaction_id,),
         )
         return tuple(
-            TransactionSplit(row["name"], row["amount"], row["account_id"], row["counterpart_id"]) for row in rows
+            TransactionSplit(row["name"], row["amount"], row["account_id"], row["counterpart_id"],
+                equity_account_id=row["equity_account_id"]) for row in rows
         )
 
     def check_split_counterpart_edit(self, transaction_ids: Iterable[int]) -> None:
@@ -583,14 +585,21 @@ class FinanceService:
         if len(splits) == 1:
             raise ValueError("Enter at least two split lines.")
 
-        if any(not split.category.strip() and split.account_id is None for split in splits):
-            raise ValueError("Enter a category for each split line.")
+        if any(not split.category.strip() and split.account_id is None and split.equity_account_id is None
+            for split in splits
+        ):
+            raise ValueError("Choose a category or an account for each split line.")
 
         if any(type(split.amount) is not int or not split.amount for split in splits):
             raise ValueError("Each split line needs a nonzero amount in cents.")
 
         if any(split.account_id is not None and type(split.account_id) is not int for split in splits):
             raise ValueError("Choose a different account for the split transfer.")
+
+        if any(split.equity_account_id is not None and (
+            type(split.equity_account_id) is not int or split.account_id is not None
+        ) for split in splits):
+            raise ValueError("Choose a single equity or register account for each split line.")
 
         credits = sum(max(split.amount, 0) for split in splits)
         debits = sum(max(-split.amount, 0) for split in splits)
@@ -599,6 +608,7 @@ class FinanceService:
 
         with self.db.connection.atomic():
             self.check_split_counterpart_edit([transaction_id])
+            splits = self._split_equity_categories(splits)
             previous = self.transaction_splits(transaction_id)
             retained_ids_by_position = None
             if preserve_counterparts:
@@ -695,7 +705,7 @@ class FinanceService:
                     if split.category.strip().casefold() not in {"", "transfer"}:
                         raise ValueError("Choose either an account or a category for each split line.")
 
-                    rows.append((transaction_id, position, transfer_category, split.amount))
+                    rows.append((transaction_id, position, transfer_category, split.amount, None))
                     continue
 
                 name = split.category.strip()
@@ -713,10 +723,13 @@ class FinanceService:
                     categories[key] = (category_id, category["business_role"])
 
                 category_id, role = categories[key]
+                if split.equity_account_id is not None and role != "owner_equity":
+                    raise ValueError("An equity allocation requires an owner-equity category.")
+
                 if owner_funded:
                     validate_owner_allocation(split.amount, role)
 
-                rows.append((transaction_id, position, category_id, split.amount))
+                rows.append((transaction_id, position, category_id, split.amount, split.equity_account_id))
 
             retained_ids = {row["id"] for row in retained.values()}
             self._check_split_allocation_imports(transaction_id, excluding=retained_ids)
@@ -739,8 +752,8 @@ class FinanceService:
             self.db.connection.execute("DELETE FROM transaction_splits WHERE transaction_id = ? AND position < ?",
                 (transaction_id, offset))
             self.db.connection.executemany(
-                """INSERT INTO transaction_splits(transaction_id, position, category_id, amount)
-                   VALUES (?, ?, ?, ?)""",
+                """INSERT INTO transaction_splits(transaction_id, position, category_id, amount, equity_account_id)
+                   VALUES (?, ?, ?, ?, ?)""",
                 rows,
             )
             for position, split in enumerate(splits):
@@ -775,6 +788,32 @@ class FinanceService:
             if allocation_changed:
                 self.assets.check_book_values(line.account_id for line in (*previous, *splits)
                     if line.account_id is not None)
+
+    def _split_equity_categories(self, splits: tuple[TransactionSplit, ...]) -> tuple[TransactionSplit, ...]:
+        targets = {line.equity_account_id for line in splits if line.equity_account_id is not None}
+        if not targets:
+            return splits
+
+        self.business.require_configured()
+        if targets - {row["id"] for row in self.business.equity_accounts()}:
+            raise ValueError("Choose an existing equity account.")
+
+        default_categories = {}
+        normalized = []
+        for line in splits:
+            if line.equity_account_id is not None and not line.category.strip():
+                positive = line.amount > 0
+                if positive not in default_categories:
+                    category_id = self.business.cash_equity_category(line.amount)
+                    default_categories[positive] = self.db.connection.execute(
+                        "SELECT name FROM categories WHERE id = ?", (category_id,),
+                    ).fetchone()[0]
+
+                line = replace(line, category=default_categories[positive])
+
+            normalized.append(line)
+
+        return tuple(normalized)
 
     @staticmethod
     def _match_split_ids(previous: tuple[TransactionSplit, ...], splits: tuple[TransactionSplit, ...]
@@ -1082,10 +1121,10 @@ class FinanceService:
 
     def transactions(self, account_id: int, query: str = "", status_filter: str = "All") -> list[Transaction]:
         opening = self._opening_balance(account_id)
-        rows = self._ledger_rows("t.account_id = ?", (account_id,))
+        query = query.strip().casefold().replace("$", "").replace(",", "")
+        rows = self._ledger_rows("t.account_id = ?", (account_id,), include_search_terms=bool(query))
         balance = opening
         result: list[Transaction] = []
-        query = query.strip().casefold().replace("$", "").replace(",", "")
         for row in rows:
             if row["transaction_state"] != "voided":
                 balance += row["amount"]
@@ -1185,12 +1224,15 @@ class FinanceService:
         opening, high, low = row
         return opening + high * LEDGER_AMOUNT_BASE + low
 
-    def _ledger_rows(self, condition: str, parameters: tuple, *, latest: int | None = None):
+    def _ledger_rows(self, condition: str, parameters: tuple, *, latest: int | None = None,
+        include_search_terms: bool = False):
         order = "t.transaction_date DESC, t.id DESC LIMIT ?" if latest is not None else "t.transaction_date, t.id"
+        split_search_terms = SPLIT_EQUITY_CATEGORY_NAMES if include_search_terms else "NULL"
         return self.db.connection.execute(
             f"""
             SELECT t.*, p.name AS payee, c.name AS category,
                    {SPLIT_CATEGORY_NAMES} AS split_categories,
+                   {split_search_terms} AS split_search_terms,
                    COALESCE((
                        SELECT GROUP_CONCAT(name, char(31)) FROM (
                            SELECT l.name AS name FROM transaction_labels tl
@@ -2123,11 +2165,9 @@ class FinanceService:
         with self.db.connection.atomic():
             self.check_split_counterpart_edit([keep_id, remove_id])
             self._check_asset_transaction_edit([keep_id, remove_id])
-            if any(
-                line.account_id is not None
-                for transaction_id in (keep_id, remove_id)
-                for line in self.transaction_splits(transaction_id)
-            ):
+            keep_splits = self.transaction_splits(keep_id)
+            removed_splits = self.transaction_splits(remove_id)
+            if any(line.account_id is not None for line in (*keep_splits, *removed_splits)):
                 raise ValueError("Remove the split account allocations before merging these transactions.")
 
             rows = self.db.connection.execute(
@@ -2156,14 +2196,43 @@ class FinanceService:
             ):
                 raise ValueError("Undo the account reconciliation before merging these transactions.")
 
-            keep_splits = self.transaction_splits(keep_id)
-            removed_splits = self.transaction_splits(remove_id)
             if keep_splits and removed_splits and keep_splits != removed_splits:
                 raise ValueError("Resolve the different splits before merging these transactions.")
 
-            if removed_splits and not keep_splits:
+            equity = dict(self.db.connection.execute(
+                """SELECT source.transaction_id, source.equity_account_id
+                   FROM equity_sources source JOIN transactions t ON t.id = source.transaction_id
+                   LEFT JOIN transaction_splits split ON split.transaction_id = t.id
+                   JOIN categories c ON c.id = COALESCE(split.category_id, t.category_id)
+                   WHERE source.transaction_id IN (?, ?) AND c.business_role = 'owner_equity' AND c.is_system = 0
+                         AND split.equity_account_id IS NULL""",
+                (keep_id, remove_id),
+            ))
+            removed_equity = equity.get(remove_id)
+            kept_equity = equity.get(keep_id)
+            move_splits = bool(removed_splits and not keep_splits)
+            removes_posted_equity = (
+                removed["transaction_state"] == "posted" and keep["transaction_state"] != "posted"
+                and (removed_equity is not None or any(line.equity_account_id is not None for line in removed_splits))
+            )
+            if (
+                removes_posted_equity or (kept_equity is not None and move_splits)
+                or (removed_equity is not None and (
+                    (kept_equity is not None and kept_equity != removed_equity)
+                    or (keep_splits and not removed_splits)
+                ))
+            ):
+                raise ValueError("Resolve the different equity allocations before merging these transactions.")
+
+            move_equity = removed_equity is not None and kept_equity is None
+            if move_splits or (move_equity and not removed_splits):
                 self.db.connection.execute("UPDATE transactions SET category_id = ? WHERE id = ?",
                     (removed["category_id"], keep_id))
+
+            if move_equity:
+                self.business.assign_equity_account(keep_id, removed_equity)
+
+            if move_splits:
                 self.db.connection.execute("UPDATE transaction_splits SET transaction_id = ? WHERE transaction_id = ?",
                     (keep_id, remove_id))
 

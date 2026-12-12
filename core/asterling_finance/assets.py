@@ -68,10 +68,13 @@ class AssetLedger:
 
     def record(self, account_id: int, day: date, activity: str, amount: int | None = None, *,
         settlement_account_id: int | None = None, carrying_value: int | None = None, payee: str = "", memo: str = "",
-        valuation: AssetValuation = AssetValuation(), receipt: Path | None = None) -> int:
+        valuation: AssetValuation = AssetValuation(), receipt: Path | None = None, equity_id: int | None = None) -> int:
         """Use cents for all amounts. A sale amount is proceeds, separate from the carrying value removed."""
         if activity not in ASSET_ACTIVITIES:
             raise ValueError("Choose an asset activity.")
+
+        if equity_id is not None and activity not in {"contribution", "owner_draw"}:
+            raise ValueError("Choose an equity account for a contribution or draw.")
 
         optional = activity in {"write_off", "owner_draw"}
         minimum = 0 if activity == "contribution" else 1
@@ -161,6 +164,9 @@ class AssetLedger:
                    VALUES (?, ?, ?, ?, ?)""",
                 (transaction_id, activity, *values),
             )
+            if equity_id is not None:
+                self.finance.business.assign_equity_account(transaction_id, equity_id)
+
             if book_change < 0:
                 self.check_book_values([asset.id])
 

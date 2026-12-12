@@ -4,8 +4,9 @@ from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from heapq import merge
 from itertools import groupby
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING, Iterable, Iterator
 
 from .ledger_queries import validate_date_range
 from .models import LIABILITY_ACCOUNT_TYPES
@@ -24,13 +25,19 @@ class JournalAccount:
 
 
 EQUITY_ACCOUNT_TYPE = "Equity"
-OWNER_CAPITAL = JournalAccount(("owner_capital", 0), "Owner Capital", EQUITY_ACCOUNT_TYPE)
+OWNER_CAPITAL_ID = 1
+OWNER_CAPITAL = JournalAccount(("equity", OWNER_CAPITAL_ID), "Owner Capital", EQUITY_ACCOUNT_TYPE)
+PERSONAL_EQUITY = JournalAccount(("personal_equity", 0), "Personal Equity", EQUITY_ACCOUNT_TYPE)
 OPENING_EQUITY = JournalAccount(("opening_equity", 0), "Opening Balance Equity", EQUITY_ACCOUNT_TYPE)
 TRANSFER_CLEARING = JournalAccount(("transfer_clearing", 0), "Transfers in Transit", "Clearing")
 UNRESOLVED_TRANSFERS = JournalAccount(("unresolved_transfers", 0), "Unresolved Transfers", "Review")
 UNCLASSIFIED = JournalAccount(("unclassified", 0), "Unclassified and Review Activity", "Review")
 CATEGORY_ACCOUNT_TYPES = {"income": "Income", "sales_return": "Income", "expense": "Expense",
     "non_operating": "Other Activity"}
+
+
+def capital_account(account_id: int, name: str) -> JournalAccount:
+    return JournalAccount(("equity", account_id), name, EQUITY_ACCOUNT_TYPE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +57,7 @@ class JournalEntry:
     description: str
     memo: str
     postings: tuple[Posting, ...]
+    equity_transfer_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,27 +94,67 @@ class BusinessJournal:
 
     @contextmanager
     def read_entries(self, start: date, end: date, *, include_opening: bool = False,
-        include_memo: bool = True) -> Iterator[Iterator[JournalEntry]]:
-        """Stream report entries with the read snapshot scoped to the caller's context."""
+        include_memo: bool = True, equity_account_id: int | None = None) -> Iterator[Iterator[JournalEntry]]:
+        """Stream complete journal entries within one read snapshot, optionally for one equity account."""
         validate_date_range(start, end)
         with self.ledger.connection.read_snapshot():
-            entries = self._entries(start, end, include_opening=include_opening, include_memo=include_memo)
+            entries = self._entries(start, end, include_opening=include_opening, include_memo=include_memo,
+                equity_account_id=equity_account_id)
             try:
                 yield entries
             finally:
                 entries.close()
 
-    def _entries(self, start: date, end: date, *, include_opening: bool, include_memo: bool) -> Iterator[JournalEntry]:
+    def _entries(self, start: date, end: date, *, include_opening: bool, include_memo: bool,
+        equity_account_id: int | None) -> Iterator[JournalEntry]:
         accounts: dict[int, JournalAccount] = {}
-        if include_opening:
+        if include_opening and equity_account_id is None:
             for account_id, postings in self._opening_postings(accounts):
                 yield JournalEntry(f"Opening {account_id}", None, None, "Opening balance", "", postings)
 
-        for line, postings, difference in self._posted_transactions(start, end, accounts, include_memo=include_memo):
+        lines = self.ledger._period_lines(start, end, posted_only=True, include_detail=include_memo, journal=True,
+            equity_account_id=equity_account_id)
+        transactions = self._transaction_entries(lines, accounts, include_memo=include_memo)
+        transfers = self._equity_entries(start, end, include_memo=include_memo, equity_account_id=equity_account_id)
+        entries = merge(transactions, transfers, key=lambda entry: entry.date)
+        if equity_account_id is None:
+            yield from entries
+            return
+
+        account_key = ("equity", equity_account_id)
+        for entry in entries:
+            if any(posting.account.key == account_key for posting in entry.postings):
+                yield entry
+
+    def _transaction_entries(self, lines: Iterable[Row], accounts: dict[int, JournalAccount], *,
+        include_memo: bool) -> Iterator[JournalEntry]:
+        for line, postings, difference in self._posted_transactions(lines, accounts):
             transaction_id = line["id"]
             description = f"{line['payee']} · Split difference" if difference else line["payee"]
             yield JournalEntry(str(transaction_id), date.fromisoformat(line["transaction_date"]), transaction_id,
                 description, line["memo"] if include_memo else "", tuple(postings))
+
+    def _equity_entries(self, start: date, end: date, *, include_memo: bool,
+        equity_account_id: int | None = None) -> Iterator[JournalEntry]:
+        args = (start.isoformat(), end.isoformat())
+        account_filter = ""
+        if equity_account_id is not None:
+            account_filter = "AND (t.source_id = ? OR t.destination_id = ?)"
+            args += (equity_account_id, equity_account_id)
+
+        rows = self.ledger.connection.execute(
+            f"""SELECT t.*, source.name AS source, destination.name AS destination
+               FROM equity_transfers t JOIN equity_accounts source ON source.id = t.source_id
+               JOIN equity_accounts destination ON destination.id = t.destination_id
+               WHERE t.transaction_date BETWEEN ? AND ? {account_filter} ORDER BY t.transaction_date, t.id""",
+            args,
+        )
+        for row in rows:
+            source = capital_account(row["source_id"], row["source"])
+            destination = capital_account(row["destination_id"], row["destination"])
+            yield JournalEntry(f"Equity {row['id']}", date.fromisoformat(row["transaction_date"]), None,
+                "Equity Reclassification", row["memo"] if include_memo else "",
+                (Posting(source, row["amount"]), Posting(destination, -row["amount"])), equity_transfer_id=row["id"])
 
     def _opening_postings(self, accounts: dict[int, JournalAccount]) -> Iterator[tuple[int, tuple[Posting, Posting]]]:
         rows = self.ledger.connection.execute(
@@ -119,21 +167,25 @@ class BusinessJournal:
             amount = account["opening_balance"]
             yield account["id"], (Posting(source, amount), Posting(OPENING_EQUITY, -amount))
 
-    def _posted_transactions(self, start: date, end: date, accounts: dict[int, JournalAccount], *,
-        include_memo: bool) -> Iterator[tuple[Row, list[Posting], int]]:
+    def _posted_transactions(self, lines: Iterable[Row],
+        accounts: dict[int, JournalAccount]) -> Iterator[tuple[Row, list[Posting], int]]:
         categories: dict[tuple[int, str], JournalAccount] = {}
-        lines = self.ledger._period_lines(start, end, posted_only=True, include_detail=include_memo, journal=True)
+        business = bool(self.ledger.name())
         for transaction_id, transaction_lines in groupby(lines, key=lambda line: line["id"]):
             allocated = 0
             offsets = []
             source_change = 0
             for line in transaction_lines:
-                allocated += line["amount"]
-                offset = self._offset(line, accounts, categories)
-                if offset is None or not line["amount"]:
+                amount = line["amount"]
+                if not amount:
                     continue
 
-                source_change += line["amount"]
+                allocated += amount
+                offset = self._offset(line, accounts, categories, business=business)
+                if offset is None:
+                    continue
+
+                source_change += amount
                 transfer_key = None
                 posting_source = transaction_id
                 if offset == TRANSFER_CLEARING:
@@ -142,7 +194,7 @@ class BusinessJournal:
                 elif offset.key[0] == "ledger":
                     posting_source = line["counterpart_id"]
 
-                offsets.append(Posting(offset, -line["amount"], posting_source, transfer_key))
+                offsets.append(Posting(offset, -amount, posting_source, transfer_key))
 
             difference = line["entry_amount"] - allocated
             if difference:
@@ -160,7 +212,7 @@ class BusinessJournal:
             yield line, offsets, difference
 
     def _offset(self, line: Row, accounts: dict[int, JournalAccount],
-        categories: dict[tuple[int, str], JournalAccount]) -> JournalAccount | None:
+        categories: dict[tuple[int, str], JournalAccount], *, business: bool) -> JournalAccount | None:
         if line["transfer_group"] is not None:
             if not self._valid_transfer(line) or line["counterpart_state"] == "voided":
                 return UNRESOLVED_TRANSFERS
@@ -176,18 +228,34 @@ class BusinessJournal:
             return _ledger_account(line["counterpart_account_id"], line["counterpart_account"],
                 line["counterpart_type"], line["counterpart_role"], accounts)
 
-        role = line["business_role"]
         reason = self.ledger._review_reason(line)
         if reason == "Unlinked transfer":
             return UNRESOLVED_TRANSFERS
 
-        if reason:
+        if business and reason:
             return UNCLASSIFIED
 
-        if role == "owner_equity":
+        role = line["business_role"]
+        if role == "owner_equity" and (business or line["account_role"] == "owner_reimbursements"):
+            if business and line["equity_account_id"] is not None:
+                return capital_account(line["equity_account_id"], line["equity_account_name"])
+
             return OWNER_CAPITAL
 
-        kind = "Gain or Loss" if line["asset_activity"] in {"sale", "write_off"} else CATEGORY_ACCOUNT_TYPES[role]
+        activity = line["asset_activity"]
+        if activity in {"sale", "write_off"}:
+            kind = "Gain or Loss"
+        elif business:
+            kind = CATEGORY_ACCOUNT_TYPES[role]
+        elif activity in {"contribution", "owner_draw"}:
+            return PERSONAL_EQUITY
+        elif activity in {"depreciation", "amortization"}:
+            kind = "Expense"
+        elif reason == "System adjustment" or line["category"].casefold() == "uncategorized":
+            kind = "Review"
+        else:
+            kind = "Category"
+
         category_id = line["category_id"]
         key = (category_id, kind)
         if key not in categories:
@@ -221,7 +289,8 @@ class BusinessJournal:
                 for posting in postings:
                     balances[posting.account] += posting.amount
 
-            for _, postings, _ in self._posted_transactions(date.min, through, accounts, include_memo=False):
+            lines = self.ledger._period_lines(date.min, through, posted_only=True, include_detail=False, journal=True)
+            for _, postings, _ in self._posted_transactions(lines, accounts):
                 for posting in postings:
                     balances[posting.account] += posting.amount
                     key = posting.transfer_key
@@ -231,6 +300,10 @@ class BusinessJournal:
                             transit[key] = amount
                         else:
                             del transit[key]
+
+            for entry in self._equity_entries(date.min, through, include_memo=False):
+                for posting in entry.postings:
+                    balances[posting.account] += posting.amount
 
         return JournalBalances(dict(balances), tuple(transit.values()))
 

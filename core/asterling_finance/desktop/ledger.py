@@ -479,11 +479,18 @@ def action_split(session, values, context):
     if not values:
         splits = session.service.transaction_splits(item.id)
         existing_accounts = {line.account_id for line in splits}
-        allocations = [
-            {"category": "" if line.account_id else line.category, "account": str(line.account_id or ""),
+        business = session.service.business
+        equity_accounts = business.equity_accounts() if business.name() else ()
+        allocations = []
+        for line in splits:
+            row = {"category": "" if line.account_id else line.category, "account": str(line.account_id or ""),
                 "counterpart": str(line.counterpart_id or ""), "amount": cents_to_dollars(line.amount)}
-            for line in splits
-        ]
+            if line.equity_account_id is not None:
+                row.update(account=f"equity:{line.equity_account_id}", category="", equity_category=line.category,
+                    equity_direction="credit" if line.amount > 0 else "debit")
+
+            allocations.append(row)
+
         destinations = [choice("", "Category")]
         for account in session.service.list_accounts(include_archived=True):
             if account.id == item.account_id or (account.is_archived and account.id not in existing_accounts):
@@ -492,6 +499,12 @@ def action_split(session, values, context):
             label = f"Account: {account.name}" + (" (archived)" if account.is_archived else "")
             destinations.append(choice(account.id, label))
 
+        destinations.extend(choice(f"equity:{row['id']}", f"Equity: {row['name']}") for row in equity_accounts)
+        detail = (f"{item.payee} · {cents_to_dollars(item.amount)}. Enter signed amounts that sum to the transaction. "
+            "Choose a category for expenses or income, or an account for principal and escrow transfers.")
+        if equity_accounts:
+            detail += " Choose an equity account for a contribution or draw."
+
         return form(
             "Transaction Split",
             "ledger.split",
@@ -499,21 +512,30 @@ def action_split(session, values, context):
                 field("lines", "Allocations", allocations, kind="split",
                     options=session.service.list_categories(include_system=False), accounts=destinations)
             ],
-            detail=f"{item.payee} · {cents_to_dollars(item.amount)}. Enter signed amounts that sum to the transaction. "
-            "Choose a category for expenses or income, or an account for principal and escrow transfers.",
+            detail=detail,
             context={"transaction": item.id, "edit_version": version, "preserve_counterparts": True},
         )
 
     splits = []
     for row in values["lines"]:
-        destination = row.get("account")
+        destination = str(row.get("account") or "")
         category = row["category"].strip()
-        if destination or category or row["amount"].strip():
-            counterpart = row.get("counterpart")
-            splits.append(
-                TransactionSplit("Transfer" if destination else category, dollars_to_cents(row["amount"]),
-                    int(destination) if destination else None, int(counterpart) if counterpart else None)
-            )
+        if not (destination or category or row["amount"].strip()):
+            continue
+
+        amount = dollars_to_cents(row["amount"])
+        account_id = equity_id = None
+        if destination.startswith("equity:"):
+            equity_id = int(destination.removeprefix("equity:"))
+            direction = "credit" if amount > 0 else "debit"
+            category = row.get("equity_category", "") if row.get("equity_direction") == direction else ""
+        elif destination:
+            account_id = int(destination)
+            category = "Transfer"
+
+        counterpart = row.get("counterpart")
+        splits.append(TransactionSplit(category, amount, account_id,
+            int(counterpart) if counterpart else None, equity_account_id=equity_id))
 
     with session.edit(expected_version=expected_version):
         session.service.set_transaction_splits(item.id, splits,
