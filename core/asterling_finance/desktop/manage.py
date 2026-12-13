@@ -305,15 +305,15 @@ def action_verify_transfers(session, values, context):
 def action_business(session, values, context):
     business = session.service.business
     if not values:
-        configured = bool(business.name())
+        name, default_report = business.settings()
         return form(
             "Business Setup",
             "manage.business",
             [
-                field("name", "Business name", business.name() or ""),
-                field("seed", "Add standard business categories", not configured, kind="toggle"),
+                field("name", "Business name", name or ""),
+                field("seed", "Add standard business categories", not name, kind="toggle"),
                 field("default", "Set a keyboard shortcut for Profit & Loss",
-                    business.default_report_enabled() if configured else True, kind="toggle"),
+                    default_report if name else True, kind="toggle"),
             ],
         )
 
@@ -372,7 +372,7 @@ def action_owner_expense(session, values, context):
         if not contribution:
             fields.append(field("reimburse", "Owner will be reimbursed", False, kind="toggle"))
 
-        equity = equity_field(business)
+        equity = equity_field(business, context.get("equity"))
         if not contribution:
             equity.update(visible_when="reimburse", visible_value=False)
 

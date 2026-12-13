@@ -170,7 +170,7 @@ def check_assets_and_equity(session, work: Path) -> None:
 
     dispatch("open", {"path": str(work / "assets-equity.db"), "create": True})
     bank = dispatch("ledger.account", {"name": "Bank", "type": "Checking", "balance": "500"})["account"]
-    asset = dispatch("ledger.account", {"name": "Computer", "type": "Equipment", "balance": "0"})["account"]
+    asset = dispatch("ledger.account", {"name": "Computer", "type": "Tangible Asset", "balance": "0"})["account"]
     purchase = submit(dispatch("assets.record", context={"account": asset}), activity="purchase")
     bought = submit(purchase, date="2026-11-01", amount="125", settlement=str(bank), original_cost="125")
     transaction = bought["ledger"]["ids"][0]

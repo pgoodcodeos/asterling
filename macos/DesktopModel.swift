@@ -18,12 +18,23 @@ struct LedgerAccount: Identifiable {
     var creditLabel: String { groupType == "Loan" ? "Payment" : "Money in" }
 }
 
+struct EquityAccount: Equatable, Identifiable {
+    let id: Int
+    let name: String
+    let balance: String
+}
+
+enum SidebarAccount: Hashable {
+    case ledger(Int), equity(Int)
+}
+
 struct DesktopCommand: Identifiable {
     let title: String
     let action: String
     let context: Object
     let requiresDatabase: Bool
     let requiresBusiness: Bool
+    let enabled: Bool
     var id: String { title }
 
     init(_ object: Object) {
@@ -32,6 +43,7 @@ struct DesktopCommand: Identifiable {
         context = object["context"] as? Object ?? [:]
         requiresDatabase = object["requires_database"] as? Bool ?? true
         requiresBusiness = object["requires_business"] as? Bool ?? false
+        enabled = object["enabled"] as? Bool ?? true
     }
 }
 
@@ -50,6 +62,10 @@ struct Workflow: Identifiable {
 
     var kind: String { object["kind"] as? String ?? "" }
 
+    var equityRegisterID: Int? { object["equity_register_id"] as? Int }
+
+    var postedBalance: String { object["posted_balance"] as? String ?? "" }
+
     var action: String { object["action"] as? String ?? "" }
 
     var fields: [Object] { object["fields"] as? [Object] ?? [] }
@@ -63,6 +79,8 @@ struct Workflow: Identifiable {
 
 @MainActor final class DesktopModel: ObservableObject {
     @Published var accounts: [LedgerAccount] = []
+    @Published private(set) var equityAccounts: [EquityAccount] = []
+    @Published private(set) var equityRegister: Workflow?
     @Published var selectedAccount: Int?
     @Published var selectedTransactions: Set<Int> = []
     @Published var revealed: Int?
@@ -107,7 +125,15 @@ struct Workflow: Identifiable {
     private var smoke = false
     private var inlineEditVersion: Int?
 
+    init(client: CoreClient? = nil) { self.client = client }
+
     var account: LedgerAccount? { accounts.first { $0.id == selectedAccount } }
+
+    var sidebarAccount: SidebarAccount? {
+        if let id = equityRegister?.equityRegisterID { return .equity(id) }
+
+        return selectedAccount.map(SidebarAccount.ledger)
+    }
 
     var saveConfirmation: TransactionSaveConfirmation? {
         guard let transactionSave, !transactionSave.waitsForSheet else { return nil }
@@ -116,13 +142,24 @@ struct Workflow: Identifiable {
     }
 
     func canInvoke(_ command: DesktopCommand) -> Bool {
-        !busy && workflow == nil && inlineTransaction == nil
+        if equityRegister != nil, command.context["account"] == nil {
+            switch command.action {
+            case "ledger.delete_account", "ledger.reconcile", "ledger.undo_reconciliation": return false
+            case "ledger.archive" where command.context["restore"] as? Bool != true: return false
+            case "ledger.account" where command.context["editing"] as? Bool == true: return false
+            case "files.export" where command.context["mode"] as? String == "qfx": return false
+            default: break
+            }
+        }
+
+        return command.enabled && !busy && workflow == nil && inlineTransaction == nil
             && (!command.requiresDatabase || !path.isEmpty)
             && (!command.requiresBusiness || !business.isEmpty)
     }
 
     var canStartTransaction: Bool {
-        !busy && inlineTransaction == nil && workflow == nil && !ledger.isEmpty && account != nil
+        !busy && inlineTransaction == nil && workflow == nil && equityRegister == nil && !ledger.isEmpty
+            && account?.archived == false
     }
 
     var isLoadingLedger: Bool { busy || ledgerNeedsRefresh }
@@ -200,6 +237,23 @@ struct Workflow: Identifiable {
     }
 
     func invoke(_ command: DesktopCommand) {
+        guard command.enabled else { return }
+
+        if command.action == "files.export", command.context["mode"] as? String == "current",
+            command.context["account"] == nil, let id = equityRegister?.equityRegisterID
+        {
+            request("equity.export", context: ["equity": id])
+            return
+        }
+
+        if command.action == "equity.register", command.context["equity"] == nil {
+            if let id = equityRegister?.equityRegisterID ?? equityAccounts.first?.id {
+                selectSidebarAccount(.equity(id))
+            }
+
+            return
+        }
+
         if command.action == "ledger.edit_transaction",
             let id = command.context["transaction"] as? Int
                 ?? (selectedTransactions.count == 1 ? selectedTransactions.first : nil)
@@ -245,10 +299,21 @@ struct Workflow: Identifiable {
         status = "All"
     }
 
-    func selectAccount(_ id: Int?) {
-        guard !busy, inlineTransaction == nil, let id, id != selectedAccount, accounts.contains(where: { $0.id == id })
-        else { return }
+    func selectSidebarAccount(_ selection: SidebarAccount?) {
+        guard !busy, workflow == nil, inlineTransaction == nil, let selection, selection != sidebarAccount else { return }
 
+        switch selection {
+        case .ledger(let id):
+            guard accounts.contains(where: { $0.id == id }) else { return }
+
+            equityRegister = nil
+            if id != selectedAccount { selectAccount(id) }
+        case .equity(let id):
+            request("equity.register", context: ["equity": id])
+        }
+    }
+
+    private func selectAccount(_ id: Int) {
         draft.showCalendar = false
         resetSaveConfirmation()
         selectedAccount = id
@@ -390,6 +455,11 @@ struct Workflow: Identifiable {
         error = nil
         busy = true
         var requestedContext = context.merging(extra) { _, new in new }
+        if ["assets.owner_contribution", "assets.record", "manage.owner_expense"].contains(action),
+            requestedContext["equity"] == nil, let equity = equityRegister?.equityRegisterID
+        {
+            requestedContext["equity"] = equity
+        }
 
         if ["dashboard", "ledger.edit_transaction", "ledger.payee_match", "ledger.transfer_draft"].contains(action),
             requestedContext["account"] as? Int == selectedAccount
@@ -411,6 +481,16 @@ struct Workflow: Identifiable {
     }
 
     private func receive(_ response: Object, action: String, requestedContext: Object) {
+        if let accounts = response["equity_accounts"] as? [Object] {
+            let updatedAccounts: [EquityAccount] = accounts.compactMap {
+                guard let id = $0["id"] as? Int, let name = $0["name"] as? String else { return nil }
+
+                return EquityAccount(id: id, name: name, balance: $0["balance"] as? String ?? "")
+            }
+
+            if updatedAccounts != equityAccounts { equityAccounts = updatedAccounts }
+        }
+
         let next = Workflow(object: response)
         switch next.kind {
         case "commands":
@@ -447,6 +527,11 @@ struct Workflow: Identifiable {
 
             let previousPath = path
             applyDashboard(response)
+            let restoredAccount = action == "ledger.archive" && requestedContext["restore"] as? Bool == true
+            if previousPath != path || response["reveal"] != nil || action == "ledger.account" || restoredAccount {
+                equityRegister = nil
+            }
+
             if action == "ledger" || response["reveal"] != nil || previousPath != path
                 || response["transaction_saved"] as? Bool == true
             {
@@ -465,7 +550,7 @@ struct Workflow: Identifiable {
 
             if action != "ledger" { workflow = nil }
 
-            if let followup = response["followup"] as? Object { workflow = Workflow(object: followup) }
+            if let followup = response["followup"] as? Object { present(Workflow(object: followup)) }
 
             if let id = (response["saved_transaction_id"] ?? requestedContext["saved_transaction_id"]) as? Int {
                 transactionSave = TransactionSaveConfirmation(
@@ -474,6 +559,10 @@ struct Workflow: Identifiable {
 
             if let edited = response["transaction_edited"] as? Int, edited == inlineTransaction {
                 inlineTransaction = nil
+            }
+
+            if response["accounts"] != nil, response["followup"] == nil, workflow == nil {
+                refreshEquityRegister()
             }
 
             if !hadWorkflow { resumeAfterEdit() }
@@ -492,12 +581,39 @@ struct Workflow: Identifiable {
         default:
             if action == "files.restore", next.kind == "notice" {
                 resetSaveConfirmation()
+                equityRegister = nil
                 accountDrafts.removeAll()
                 selectedTransactions = []
                 resetLedgerFilter()
             }
 
-            workflow = next
+            present(next)
+            if next.equityRegisterID != nil { resumeAfterEdit() }
+        }
+    }
+
+    private func present(_ result: Workflow) {
+        guard result.equityRegisterID != nil else {
+            workflow = result
+            return
+        }
+
+        if let selectedAccount { accountDrafts[selectedAccount]?.showCalendar = false }
+
+        if !selectedTransactions.isEmpty { selectedTransactions = [] }
+
+        resetSaveConfirmation()
+        equityRegister = result
+        if workflow != nil { workflow = nil }
+    }
+
+    private func refreshEquityRegister() {
+        if let id = equityRegister?.equityRegisterID, !equityAccounts.contains(where: { $0.id == id }) {
+            equityRegister = nil
+        }
+
+        if let id = equityRegister?.equityRegisterID ?? (selectedAccount == nil ? equityAccounts.first?.id : nil) {
+            request("equity.register", context: ["equity": id])
         }
     }
 

@@ -2,7 +2,8 @@ from datetime import date
 from pathlib import Path
 
 from ..assets import ASSET_ACTIVITIES, ASSET_PURCHASE_ACCOUNT_TYPES, AssetValuation
-from ..models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET_TYPES, cents_to_decimal, cents_to_dollars
+from ..models import (ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, TANGIBLE_ASSET, cents_to_decimal,
+    cents_to_dollars)
 from .equity import action_cash, equity_field
 from .ledger import transaction
 from .manage import action_owner_expense
@@ -30,22 +31,37 @@ def valuation_from(values):
 
 
 def action_owner_contribution(session, values, context):
-    session.service.business.require_configured()
+    business = session.service.business
+    business.require_configured()
 
     if not values:
-        return form("Record Owner Contribution", "assets.owner_contribution",
-            [field("treatment", "How to record it", "asset", kind="choice", options=[
-                choice("asset", "Capitalize as an asset"), choice("expense", "Record as an expense"),
-                choice("cash", "Record a cash contribution"),
-            ])], context=context, button="Continue")
+        accounts = session.service.active_ordinary_accounts((*CASH_ACCOUNT_TYPES, *ASSET_ACCOUNT_TYPES))
+        account_types = {account["account_type"] for account in accounts}
+        options = []
+        if account_types.intersection(CASH_ACCOUNT_TYPES):
+            options.append(choice("cash", "Record a cash contribution"))
 
-    if values["treatment"] == "asset":
+        if account_types.intersection(ASSET_ACCOUNT_TYPES):
+            options.append(choice("asset", "Capitalize as an asset"))
+
+        if any(role == "expense" for _, _, role in business.category_roles()):
+            options.append(choice("expense", "Record as an expense"))
+
+        if not options:
+            raise ValueError("Add a cash, bank, or noncash asset account, or assign the Operating Expense category role.")
+
+        return form("Record Owner Contribution", "assets.owner_contribution",
+            [field("treatment", "How to record it", options[0]["value"], kind="choice", options=options)],
+            context=context, button="Continue")
+
+    treatment = values["treatment"]
+    if treatment == "asset":
         return action_record(session, {}, {**context, "activity": "contribution"})
 
-    if values["treatment"] == "expense":
-        return action_owner_expense(session, {}, {"contribution": True})
+    if treatment == "expense":
+        return action_owner_expense(session, {}, {**context, "contribution": True})
 
-    if values["treatment"] == "cash":
+    if treatment == "cash":
         return action_cash(session, {}, context)
 
     raise ValueError("Choose how to record the contribution.")
@@ -68,16 +84,18 @@ def action_record(session, values, context):
         raise ValueError("Choose an asset activity.")
 
     if not values:
-        accounts = [item for item in session.service.list_accounts() if not item.business_role]
-        eligible = [item for item in accounts if item.account_type in ASSET_ACCOUNT_TYPES]
+        settlement_types = {"purchase": ASSET_PURCHASE_ACCOUNT_TYPES, "sale": CASH_ACCOUNT_TYPES}.get(activity, ())
+        asset_types = ASSET_ACCOUNT_TYPES
         if activity in {"depreciation", "amortization"}:
-            eligible = [item for item in eligible if
-                (item.account_type in INTANGIBLE_ASSET_TYPES) == (activity == "amortization")]
+            asset_types = (INTANGIBLE_ASSET,) if activity == "amortization" else (TANGIBLE_ASSET,)
+
+        accounts = session.service.active_ordinary_accounts((*asset_types, *settlement_types))
+        eligible = [item for item in accounts if item["account_type"] in asset_types]
 
         if not eligible:
             raise ValueError("Create an active account with a matching noncash asset type in Accounts → New Account.")
 
-        selected = next((item.id for item in eligible if item.id == context.get("account")), eligible[0].id)
+        selected = next((item["id"] for item in eligible if item["id"] == context.get("account")), eligible[0]["id"])
         amount_labels = {
             "purchase": "Purchase price",
             "contribution": "Book value to add" if personal else "Contribution value for the books",
@@ -88,16 +106,15 @@ def action_record(session, values, context):
         }
         fields = [
             field("asset", "Asset account", str(selected), kind="choice",
-                options=[choice(item.id, item.name) for item in eligible]),
+                options=[choice(item["id"], item["name"]) for item in eligible]),
             field("date", "Date", str(date.today()), kind="date"),
             field("amount", amount_labels[activity]),
         ]
         if not personal and activity in {"contribution", "owner_draw"}:
-            fields.append(equity_field(session.service.business))
+            fields.append(equity_field(session.service.business, context.get("equity")))
 
-        if activity in {"purchase", "sale"}:
-            types = ASSET_PURCHASE_ACCOUNT_TYPES if activity == "purchase" else CASH_ACCOUNT_TYPES
-            funds = [choice(item.id, item.name) for item in accounts if item.account_type in types]
+        if settlement_types:
+            funds = [choice(item["id"], item["name"]) for item in accounts if item["account_type"] in settlement_types]
             if not funds:
                 raise ValueError("Add an eligible account for the purchase payment or sale proceeds first.")
 

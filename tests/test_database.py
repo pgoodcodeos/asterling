@@ -5,6 +5,7 @@ import sqlite3
 import stat
 from contextlib import closing
 from datetime import date
+from unittest.mock import patch
 
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
 from asterling_finance.models import TransactionSplit
@@ -14,10 +15,12 @@ from tests.unittest_support import make_load_tests, parametrize, raises
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 4
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 5
+
+    assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 
 
-@parametrize("version", [0, 5, 6])
+@parametrize("version", [0, 6, 7])
 def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version):
     source = tmp_path / "unsupported.db"
     with closing(Database(source)) as database:
@@ -67,14 +70,83 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         assert restored.transfer_entry_id(group, bank) != original_rows[0].id
         assert not active.connection.execute("PRAGMA foreign_key_check").fetchall()
 
+    with patch.object(Database, "_back_up_legacy_schema", side_effect=OSError("No space left for backup")):
+        with raises(OSError, match="No space left for backup"):
+            Database(legacy_path, initialize=False)
+
+    with closing(sqlite3.connect(legacy_path)) as source:
+        assert source.execute("PRAGMA user_version").fetchone()[0] == 1
+
     with closing(Database(legacy_path, initialize=False)) as migrated:
         assert migrated.schema_version == CURRENT_SCHEMA_VERSION
         finance = FinanceService(migrated)
         assert finance.transactions(other) == original_rows
         assert finance.get_account(other).account_type == "Other"
-        equipment = finance.add_account("Laptop", "Equipment")
+        equipment = finance.add_account("Laptop", "Tangible Asset")
         finance.assets.record(equipment, day, "contribution", 5_000)
         assert finance.get_account(equipment).balance == 5_000
+
+    backup, = tmp_path.glob("legacy.db.before-upgrade-*.bak")
+    with closing(sqlite3.connect(backup)) as original:
+        assert original.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert original.execute("SELECT name FROM accounts ORDER BY id").fetchall() == [
+            ("Bank",), ("Equipment formerly tracked as Other",),
+        ]
+
+    with closing(Database(legacy_path, initialize=False)):
+        assert list(tmp_path.glob("legacy.db.before-upgrade-*.bak")) == [backup]
+
+
+def test_version_four_asset_types_upgrade_without_merging_accounts_or_losing_history(tmp_path):
+    path = tmp_path / "old-assets.db"
+    pairs = (
+        ("Shop equipment", "Equipment", "Tangible Asset"), ("Delivery van", "Vehicle", "Tangible Asset"),
+        ("Warehouse", "Real Estate", "Tangible Asset"), ("Fixtures", "Other Tangible Asset", "Tangible Asset"),
+        ("Website", "Domain Name", "Intangible Asset"), ("License", "Other Intangible Asset", "Intangible Asset"),
+    )
+    day = date(2026, 2, 1)
+    with closing(Database(path)) as current:
+        finance = FinanceService(current)
+        finance.business.configure("Studio")
+        bank = finance.add_account("Bank", "Checking", 100_000)
+        assets = [finance.add_account(name, old, 5_000) for name, old, _ in pairs]
+        assert [finance.get_account(account).account_type for account in assets] == [kind for _, _, kind in pairs]
+        purchase = finance.assets.record(assets[1], day, "purchase", 12_000, settlement_account_id=bank)
+        charge = finance.assets.record(assets[4], day, "amortization", 1_000)
+        finance.set_account_archived(assets[3], True)
+        balances = {account: finance.get_account(account).balance for account in assets}
+        transactions = [finance.get_transaction(identity) for identity in (purchase, charge)]
+        details = [finance.assets.details(identity) for identity in (purchase, charge)]
+        with current.connection:
+            current.connection.executemany("UPDATE accounts SET account_type = ? WHERE id = ?",
+                [(old, account) for account, (_, old, _) in zip(assets, pairs)])
+            current.connection.execute("PRAGMA user_version = 4")
+
+    def check_upgraded(database):
+        assert database.schema_version == CURRENT_SCHEMA_VERSION
+        finance = FinanceService(database)
+        for account, (name, _, kind) in zip(assets, pairs):
+            restored = finance.get_account(account)
+            assert (restored.name, restored.account_type, restored.balance) == (name, kind, balances[account])
+
+        assert finance.get_account(assets[3]).is_archived
+        assert [finance.get_transaction(identity) for identity in (purchase, charge)] == transactions
+        assert [finance.assets.details(identity) for identity in (purchase, charge)] == details
+        assert not database.connection.execute("PRAGMA foreign_key_check").fetchall()
+
+    with closing(Database(path, initialize=False)) as database:
+        check_upgraded(database)
+
+    backup, = tmp_path.glob("old-assets.db.before-upgrade-*.bak")
+    with closing(sqlite3.connect(backup)) as original:
+        assert original.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert original.execute("SELECT account_type FROM accounts WHERE id > ? ORDER BY id", (bank,)).fetchall() == [
+            (old,) for _, old, _ in pairs
+        ]
+
+    with closing(Database(tmp_path / "restored-assets.db")) as database:
+        database.restore_from(backup)
+        check_upgraded(database)
 
 
 def test_version_two_business_books_keep_existing_owner_capital(tmp_path):

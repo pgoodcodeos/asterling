@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Sequence
 
-from .models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET_TYPES, TransactionSplit
+from .models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, TransactionSplit
 
 if TYPE_CHECKING:
     from sqlite3 import Row
@@ -111,7 +111,7 @@ class AssetLedger:
                         if activity == "purchase" else "Choose an active cash or bank account for the sale proceeds.")
 
             if activity in {"depreciation", "amortization"}:
-                expected = "amortization" if asset.account_type in INTANGIBLE_ASSET_TYPES else "depreciation"
+                expected = "amortization" if asset.account_type == INTANGIBLE_ASSET else "depreciation"
                 if activity != expected:
                     raise ValueError(f"Use {expected} for this asset.")
 

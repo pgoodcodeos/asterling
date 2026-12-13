@@ -8,9 +8,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from .models import LEGACY_ASSET_ACCOUNT_TYPES
+
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 REQUIRED_TABLES = frozenset(
@@ -125,6 +127,7 @@ class Database:
                 self.path.touch(mode=0o600)
 
         initialize_schema = initialize and not self.path.stat().st_size
+        initialized_here = False
         self.connection = sqlite3.connect(f"{self.path.as_uri()}?mode=rw", uri=True, factory=FinanceConnection)
         self.connection.row_factory = sqlite3.Row
         try:
@@ -132,6 +135,7 @@ class Database:
             if initialize_schema and self.schema_version == 0:
                 try:
                     self.connection.executescript(Path(__file__).with_name("schema.sql").read_text("utf-8"))
+                    initialized_here = True
                 except sqlite3.OperationalError:
                     self.connection.rollback()
 
@@ -139,7 +143,7 @@ class Database:
                     if not OLDEST_SCHEMA_VERSION <= self.schema_version <= CURRENT_SCHEMA_VERSION:
                         raise
 
-            self._upgrade_schema()
+            self._upgrade_schema(preserve_legacy=not initialized_here)
             if not parent_existed or self.path.parent == DEFAULT_DATA_DIR.expanduser().resolve():
                 _restrict_permissions(self.path.parent, 0o700)
 
@@ -381,15 +385,18 @@ class Database:
         if connection.execute("PRAGMA foreign_key_check").fetchone():
             raise sqlite3.DatabaseError("The selected backup contains broken references and cannot be restored safely.")
 
-    def _upgrade_schema(self) -> None:
-        self._validate_schema(self.connection, allow_older=True)
-        if self.schema_version < CURRENT_SCHEMA_VERSION:
+    def _upgrade_schema(self, *, preserve_legacy: bool = False) -> None:
+        version = self._validate_schema(self.connection, allow_older=True)
+        if version < CURRENT_SCHEMA_VERSION:
             with self.connection.atomic():
-                if self.schema_version == 1:
-                    self.connection.execute(Path(__file__).with_name("asset_transactions.sql").read_text("utf-8"))
-                    self.connection.execute("PRAGMA user_version = 2")
+                version = self.schema_version
+                if preserve_legacy and version < CURRENT_SCHEMA_VERSION:
+                    self._back_up_legacy_schema()
 
-                if self.schema_version == 2:
+                if version == 1:
+                    self.connection.execute(Path(__file__).with_name("asset_transactions.sql").read_text("utf-8"))
+
+                if version <= 2:
                     self.connection.execute("""CREATE TABLE equity_accounts (
                         id INTEGER PRIMARY KEY,
                         name TEXT NOT NULL COLLATE NOCASE UNIQUE
@@ -411,17 +418,35 @@ class Database:
                     )""")
                     self.connection.execute("""CREATE INDEX equity_transfers_date
                         ON equity_transfers(transaction_date, id)""")
-                    self.connection.execute("PRAGMA user_version = 3")
 
-                if self.schema_version == 3:
+                if version <= 3:
                     self.connection.execute("""ALTER TABLE transaction_splits ADD COLUMN equity_account_id INTEGER
                         REFERENCES equity_accounts(id) ON DELETE RESTRICT""")
-                    self.connection.execute("PRAGMA user_version = 4")
+
+                if version <= 4:
+                    self.connection.executemany(
+                        "UPDATE accounts SET account_type = ? WHERE account_type = ? COLLATE NOCASE",
+                        [(current, previous) for previous, current in LEGACY_ASSET_ACCOUNT_TYPES.items()])
+                    self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
                 self._validate_schema(self.connection)
 
+    def _back_up_legacy_schema(self) -> None:
+        destination = self._next_safety_backup_path("upgrade")
+        destination.touch(mode=0o600, exist_ok=False)
+        try:
+            # The migration has the write lock. Read the committed book through a separate connection.
+            with (
+                closing(sqlite3.connect(f"{self.path.as_uri()}?mode=ro", uri=True)) as source,
+                closing(sqlite3.connect(destination)) as output,
+            ):
+                source.backup(output)
+        except BaseException:
+            destination.unlink(missing_ok=True)
+            raise
+
     @staticmethod
-    def _validate_schema(connection: sqlite3.Connection, *, allow_older: bool = False) -> None:
+    def _validate_schema(connection: sqlite3.Connection, *, allow_older: bool = False) -> int:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version != CURRENT_SCHEMA_VERSION and not (
             allow_older and OLDEST_SCHEMA_VERSION <= version < CURRENT_SCHEMA_VERSION
@@ -472,6 +497,8 @@ class Database:
             asset_columns = {row[1] for row in connection.execute("PRAGMA table_info(asset_transactions)")}
             if not {"transaction_id", "activity", "original_cost", "tax_basis", "fair_market_value"} <= asset_columns:
                 raise sqlite3.DatabaseError("The selected database is missing its asset transaction details.")
+
+        return version
 
 
 def _restrict_permissions(path: Path, mode: int) -> None:

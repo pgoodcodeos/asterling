@@ -38,27 +38,36 @@ def action_account(session, values, context):
     item = session.service.get_account(account_id(context)) if editing else None
     title = "Edit Account" if item else "New Account"
     if not values:
+        offers_equity = not editing and bool(session.service.business.name())
+        types = (*ACCOUNT_TYPES, "Equity") if offers_equity else ACCOUNT_TYPES
+        ledger_fields = {"visible_when": "type", "visible_values": ACCOUNT_TYPES} if offers_equity else {}
         fields = [
             field("name", "Account name", item.name if item else ""),
             field("type", "Account type", item.account_type if item else "Checking", kind="choice",
-                options=ACCOUNT_TYPES),
-            field("balance", "Opening balance", cents_to_dollars(item.opening_balance) if item else "0"),
-            field("last_four", "Account number ending (optional)", (item.account_last_four or "") if item else ""),
+                options=types),
+            field("balance", "Opening balance", cents_to_dollars(item.opening_balance) if item else "0",
+                hint="For a credit card, enter a negative balance if you owe money or a positive balance if "
+                    "the card has a credit. For a loan, enter the amount owed.", **ledger_fields),
+            field("last_four", "Account number ending (optional)", (item.account_last_four or "") if item else "",
+                **ledger_fields),
         ]
         if not item:
             fields.append(
                 field("setup", "After creating", "", kind="choice",
-                    options=[choice("", "Open ledger"), choice("file", "Import opening history")])
+                    options=[choice("", "Open ledger"), choice("file", "Import opening history")], **ledger_fields)
             )
 
         return form(
             title,
             "ledger.account",
             fields,
-            detail="For a credit card, enter a negative balance if you owe money or a positive balance if "
-            "the card has a credit. For a loan, enter the amount owed.",
             context={"editing": editing, "account": context.get("account")},
         )
+
+    if not editing and values["type"] == "Equity":
+        from . import equity
+
+        return equity.action_account(session, {"name": values["name"]}, {})
 
     arguments = (values["name"], values["type"], dollars_to_cents(values["balance"]))
     last_four = values.get("last_four")
@@ -88,7 +97,11 @@ def action_archive(session, values, context):
             if not options:
                 raise ValueError("There are no archived accounts.")
 
-            fields = [field("account", "Account", options[0]["value"], kind="choice", options=options)]
+            selected = str(context.get("account", ""))
+            if not any(option["value"] == selected for option in options):
+                selected = options[0]["value"]
+
+            fields = [field("account", "Account", selected, kind="choice", options=options)]
             return form("Restore Archived Account", "ledger.archive", fields, context={"restore": True},
                 button="Restore")
 
@@ -209,6 +222,10 @@ def transaction_editor(session, values, context, item):
     identity = {"transaction": item.id, "account": account} if item else {"account": account}
     recorded_asset = bool(item and service.asset_transaction_ids([item.id]))
     if not values:
+        ledger_account = service.get_account(account)
+        if item is None and ledger_account.is_archived:
+            raise ValueError("Restore this account before adding transactions.")
+
         draft = context.get("draft", {})
         fields = [
             field("date", "Date", str(item.date if item else draft.get("date", date.today())), kind="date"),
@@ -230,7 +247,7 @@ def transaction_editor(session, values, context, item):
             )
             fields.append(field("apply", "Apply category and labels to similar transactions", False, kind="toggle"))
 
-        return form(title, action, fields, detail=service.get_account(account).name, context=identity)
+        return form(title, action, fields, detail=ledger_account.name, context=identity)
 
     inline = context.get("inline") or context.get("quick")
     if (
@@ -300,6 +317,9 @@ def transaction_editor(session, values, context, item):
 
     saved_id = item.id if item else None
     with session.edit(expected_version=context.get("edit_version")):
+        if item is None and service.get_account(account).is_archived:
+            raise ValueError("Restore this account before adding transactions.")
+
         if match and decision in {"yes", "no"}:
             service.remember_payee_match(match.incoming_payee, match.candidate_payee, matches=decision == "yes")
             if decision == "yes":

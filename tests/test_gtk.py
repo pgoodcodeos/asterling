@@ -338,7 +338,7 @@ class GtkTests(unittest.TestCase):
         bank = self.app.account
         service.add_transaction(bank, date(2026, 2, 1), "Deposit", 50_000, "Income")
         self.open_workflow("ledger.account")
-        response = self.submit_workflow(name="Computer", type="Equipment")
+        response = self.submit_workflow(name="Computer", type="Tangible Asset")
         asset = response["account"]
         self.open_workflow("assets.record", account=asset)
         self.submit_workflow(activity="purchase")
@@ -352,6 +352,25 @@ class GtkTests(unittest.TestCase):
         self.open_workflow("assets.details", transaction=entry)
         self.assertEqual(self.app.workflow.inputs["fair_market_value"](), "150.00")
         self.assertEqual(self.app.workflow.inputs["tax_basis"](), "0.00")
+
+    def test_account_creation_hides_opening_balance_and_its_hint_for_equity(self):
+        self.app.session.service.business.configure("Studio")
+        self.open_workflow("ledger.account")
+        widgets = list(descendants(self.app.workflow))
+        balance = next(widget for widget in widgets if isinstance(widget, Gtk.Label)
+            and widget.get_text() == "Opening balance")
+        hint = next(widget for widget in widgets if isinstance(widget, Gtk.Label)
+            and widget.get_text().startswith("For a credit card"))
+        account_type = next(widget for widget in widgets if isinstance(widget, Gtk.DropDown)
+            and widget.get_model().get_string(0) == "Checking")
+        options = account_type.get_model()
+        equity = next(index for index in range(options.get_n_items()) if options.get_string(index) == "Equity")
+
+        self.assertTrue(balance.get_parent().get_visible())
+        self.assertTrue(hint.get_visible())
+        account_type.set_selected(equity)
+        self.assertFalse(balance.get_parent().get_visible())
+        self.assertFalse(hint.get_visible())
 
     def test_personal_journal_opens_posted_sources_and_ignores_opening_rows(self):
         service = self.app.session.service
@@ -399,6 +418,7 @@ class GtkTests(unittest.TestCase):
         self.open_workflow("equity.transfer", equity=partner)
         register = self.submit_workflow(date="2026-02-11", amount="30", memo="Reclassify")
         self.assertEqual(register["detail"], "Posted balance $70.00")
+        register = self.open_workflow("equity.register", equity=1)
         identity = register["table"]["ids"][-1]
         self.assertLess(identity, 0)
         table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
@@ -407,13 +427,14 @@ class GtkTests(unittest.TestCase):
             if isinstance(widget, Gtk.Button) and widget.get_label() == "Open Entry")
         self.app.request.reset_mock()
         open_entry.emit("clicked")
-        self.app.request.assert_called_once_with("equity.entry", context={"transaction": identity})
-        detail = self.open_workflow("equity.entry", transaction=identity)
+        self.app.request.assert_called_once_with("equity.entry", context={"transaction": identity, "equity": 1})
+        detail = self.open_workflow("equity.entry", transaction=identity, equity=1)
         self.assertEqual(detail["title"], "Equity Reclassification")
-        self.open_workflow("equity.transfer", transaction=identity)
-        self.assertEqual(self.submit_workflow(amount="35")["detail"], "Posted balance $65.00")
-        self.open_workflow("equity.delete", transaction=identity)
-        self.assertEqual(self.submit_workflow()["detail"], "Posted balance $100.00")
+        edit, delete = detail["buttons"]
+        self.open_workflow(edit["action"], **edit["context"])
+        self.assertEqual(self.submit_workflow(amount="35")["detail"], "Posted balance $35.00")
+        self.open_workflow(delete["action"], **delete["context"])
+        self.assertEqual(self.submit_workflow()["detail"], "Posted balance $0.00")
         self.assertEqual(service.get_account(self.app.account).balance, 10_000)
 
     def test_equity_split_destinations_preserve_renamed_categories_when_reopened(self):
@@ -652,6 +673,7 @@ class GtkTests(unittest.TestCase):
         self.assertIn("General Journal…", personal_titles)
         self.assertNotIn("Business Profit & Loss…", personal_titles)
         self.assertNotIn("Add Marketplace Clearing Account…", personal_titles)
+        self.assertNotIn("Equity Accounts…", personal_titles)
         window.present()
         self.settle()
         business = self.app.session.service.business
@@ -679,6 +701,7 @@ class GtkTests(unittest.TestCase):
                     first_menu_item = window.menu.get_first_child()
                     window.update(self.app.session.dashboard({"account": self.app.account}), {})
                     self.assertIs(window.menu.get_menu_model(), menu)
+                    self.assertIn("Equity Accounts…", {title for title, _ in menu_leaves(menu)})
                     if was_business and (enabled or not before):
                         self.assertIs(window.menu.get_first_child(), first_menu_item)
 

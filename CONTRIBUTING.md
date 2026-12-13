@@ -51,7 +51,7 @@ On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK comma
 
 ## macOS release images
 
-Build on the target architecture with macOS 15 or later and Python 3.13 linked against OpenSSL 3.
+Build on the target architecture with macOS 15 or later and Python 3.13 linked against OpenSSL 3. If the active Command Line Tools SDK lacks the SwiftUI macro plugin, build with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 
 ```sh
 python3.13 -m venv .venv-release
@@ -74,7 +74,7 @@ codesign --verify --deep --strict "/Volumes/ASterling Finance/ASterling Finance.
 To prepare the local Apple silicon DMG for upload, generate and check its checksum from the output directory. For Intel, use `x86_64` in both filenames.
 
 ```sh
-shasum -a 256 ASterling-Finance-0.2.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
+shasum -a 256 ASterling-Finance-0.3.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
 shasum -a 256 --check SHA256SUMS-macos-arm64.txt
 ```
 

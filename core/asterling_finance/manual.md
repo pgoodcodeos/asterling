@@ -2,9 +2,9 @@
 
 ## Accounts and the ledger
 
-Use the plus button beside Accounts or choose Accounts → New Account. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose Import opening history to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
+Use **New Account** in the macOS sidebar, the plus button beside **Accounts** on Linux, or **Accounts → New Account**. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose Import opening history to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
 
-Pick an account to see up to 250 of its latest entries. Choose Older Transactions to open an earlier page. Use the entry row to add a transaction, or double-click a saved row to edit it. The balance includes pending transactions. Voided transactions stay visible and have no effect on the balance. To keep an account's history while removing it from active totals, choose Accounts → Archive Current Account.
+Pick an account to see up to 250 of its latest entries. Choose Older Transactions to open an earlier page. Fill in the entry row and click **Add** or press Return. On macOS, press Shift-Command-N to focus the entry row, or choose **Transactions → New Transaction** for the full form. Double-click a saved row to edit it. The balance includes pending transactions. Voided transactions stay visible and have no effect on the balance. To keep an account's history while removing it from active totals, choose **Accounts → Archive Current Account**. Restore an archived account before adding transactions to it.
 
 A brief “Transaction saved” message confirms a saved entry, edit, or transfer. Right-click a saved row for transaction, status, and attachment actions. On Linux, you can also select a row and press Shift+F10 or the Menu key to open these actions.
 
@@ -45,7 +45,7 @@ Use Transactions → Add Attachment to attach a receipt to the selected entry. U
 
 ## Reports and small-business books
 
-Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export ledger activity for all accounts to CSV, or for the current account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
+Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export all non-equity accounts to CSV, or the current regular account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
 
 For separate business books, choose File → New Database and select Set up business bookkeeping. To set up an open database, choose Manage → Business Setup. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
 
@@ -53,7 +53,11 @@ In personal or business books, choose Reports → General Journal to inspect the
 
 Choose Reports → Owner Equity for direct contributions, owner-funded expenses, draws, and net owner equity activity for a date range. The report uses posted amounts from categories assigned the Owner Equity role. Positive amounts count as contributions and negative amounts count as draws. Expenses the owner funds without reimbursement appear separately. Choose View Chart to plot the totals or Transaction Detail to review the entries behind them.
 
-In business books, choose Accounts → Equity Accounts to open the Owner Capital register or create another capital account. Record cash contributions and draws from an equity register, where you can select both the bank account and the equity account. Use Reclassify Equity to move capital between equity accounts without affecting cash or profit. Open a reclassification from either register or the General Journal to inspect, edit, or delete it.
+In business books, open **Owner Capital** or another register under **Equity** in the macOS sidebar. On Linux, choose **Accounts → Equity Accounts**. To add a capital account on either platform, use **+** beside **Accounts** and choose **Equity** as the account type.
+
+Choose **Record Contribution** to add cash, an asset, or an expensed contribution. Use **Equity Actions** for cash draws, reclassification, and **Export Equity Register to CSV**. On macOS, **File → Export Current Account to CSV** also exports the selected equity register. The CSV contains posted entries in the requested date range with their running balances.
+
+Registers open on their newest entries. Choose **Older Entries** to browse back. On macOS, select a row and press Return or double-click it to open the entry. Use **Reclassify Equity** to move capital between two equity accounts without affecting cash or profit. Open a reclassification from either register or the General Journal to inspect, edit, or delete it.
 
 Transactions with an Owner Equity category go to Owner Capital by default. Select a posted transaction and choose Transactions → Assign Equity Account to change that default for the transaction. In Edit Transaction Split, choose an equity account as the destination on each applicable line. For a $1,000 deposit funded by two partners, enter $600 for one capital account and $400 for the other. A split line with a chosen equity account keeps its own destination. You can also choose an equity account when recording an asset contribution, a noncash draw, or an owner-funded expense. Financial Position lists each capital account alongside opening balance equity and accumulated profit or loss. Unclassified activity and unresolved transfers appear below equity under Items to Review.
 
@@ -69,7 +73,7 @@ Business databases also offer these reports:
 
 ## Track noncash assets
 
-Choose Accounts → New Account and select Equipment, Vehicle, Real Estate, Other Tangible Asset, Domain Name, or Other Intangible Asset. Use one account per asset if you want to see its carrying value and activity individually. For assets you plan to record as a dated purchase or contribution, start the account at zero. Use Financial Position to see posted book balances in personal or business books.
+Choose Accounts → New Account. Select **Tangible Asset** for property such as equipment, vehicles, and real estate, or **Intangible Asset** for assets such as domain names. Give each asset its own account to track its book value and activity separately. For assets you plan to record as a dated purchase or contribution, start the account at zero. Use Financial Position to see posted book balances in personal or business books.
 
 In personal books, use **Add Existing Asset** or **Remove Asset** under Record Asset Activity to record property entering or leaving your books without a payment. The General Journal offsets those entries against Personal Equity.
 

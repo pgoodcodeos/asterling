@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 
 @testable import ASterling
@@ -11,6 +13,136 @@ import Testing
     #expect(allocation.values["account"] == "equity:3")
     #expect(allocation.values["equity_category"] == "Member Funding")
     #expect(allocation.values["equity_direction"] == "credit")
+}
+
+@MainActor @Test func equityRegistersOpenInTheLedgerAndRefreshAfterPosting() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let client = try CoreClient()
+    defer { client.close(wait: true) }
+
+    let model = DesktopModel(client: client)
+    func settled() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while model.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+
+        try #require(!model.busy)
+        try #require(model.error == nil)
+    }
+
+    model.request("open", values: ["path": directory.appendingPathComponent("business.db").path, "create": true])
+    try await settled()
+    model.request("manage.business", values: ["name": "Studio", "seed": true, "default": true])
+    try await settled()
+    #expect(model.sidebarAccount == .equity(1))
+    model.request("equity.account", values: ["name": "Temporary Capital"])
+    try await settled()
+    #expect(model.sidebarAccount == .equity(2))
+    model.request("files.undo")
+    try await settled()
+    #expect(model.sidebarAccount == .equity(1))
+    #expect(model.equityAccounts.map(\.name) == ["Owner Capital"])
+    #expect(model.equityAccounts.map(\.balance) == ["$0.00"])
+    model.request("ledger.account", values: ["name": "Bank", "type": "Checking", "balance": "0"])
+    try await settled()
+    #expect(model.sidebarAccount == .ledger(1))
+
+    model.selectSidebarAccount(.equity(1))
+    try await settled()
+    #expect(model.sidebarAccount == .equity(1))
+    #expect(model.equityRegister?.title == "Owner Capital")
+    #expect(model.workflow == nil)
+    #expect(!model.canInvoke(DesktopCommand(["action": "files.export", "context": ["mode": "qfx"]])))
+    let export = DesktopCommand(["action": "files.export", "context": ["mode": "current"]])
+    #expect(model.canInvoke(export))
+    model.invoke(export)
+    try await settled()
+    #expect(model.workflow?.action == "equity.export")
+    model.dismiss()
+    #expect(model.canInvoke(DesktopCommand(["action": "files.export", "context": ["mode": "all"]])))
+    #expect(model.canInvoke(DesktopCommand(["action": "ledger.archive", "context": ["restore": true]])))
+
+    model.selectSidebarAccount(.ledger(1))
+    #expect(model.sidebarAccount == .ledger(1))
+    model.selectSidebarAccount(.equity(1))
+    try await settled()
+    model.request("equity.cash", context: ["equity": 1])
+    try await settled()
+    let form = try #require(model.workflow)
+    #expect(form.kind == "form")
+    let draft = WorkflowDraft(form)
+    draft.values["amount"] = "25.00"
+    model.request(form.action, values: draft.submission, context: form.context, submitted: true)
+    try await settled()
+    #expect(model.workflow == nil)
+    #expect(model.equityRegister?.detail == "Posted balance $25.00")
+    #expect(model.equityRegister?.postedBalance == "$25.00")
+    #expect(model.equityAccounts.map(\.balance) == ["$25.00"])
+
+    let entry = try #require((model.equityRegister?.table?["ids"] as? [Int])?.first)
+    model.request("equity.entry", context: ["transaction": entry])
+    try await settled()
+    #expect(model.equityRegister == nil)
+    #expect(model.sidebarAccount == .ledger(1))
+    #expect(model.revealed == entry)
+
+    model.request("ledger.archive", context: ["account": 1], submitted: true)
+    try await settled()
+    model.request("ledger.reveal", context: ["transaction": entry])
+    try await settled()
+    #expect(model.account?.archived == true)
+    #expect(!model.canStartTransaction)
+    model.request("ledger.archive", values: ["account": "1"], context: ["restore": true], submitted: true)
+    try await settled()
+    #expect(model.canStartTransaction)
+
+    model.request("ledger.account")
+    try await settled()
+    let accountForm = try #require(model.workflow)
+    let type = try #require(accountForm.fields.first { $0["key"] as? String == "type" })
+    #expect((type["options"] as? [Object])?.contains { $0["value"] as? String == "Equity" } == true)
+    model.request(accountForm.action, values: ["name": "Partner Capital", "type": "Equity"],
+        context: accountForm.context)
+    try await settled()
+    #expect(model.sidebarAccount == .equity(2))
+    model.request("assets.owner_contribution")
+    try await settled()
+    let contribution = try #require(model.workflow)
+    model.request(contribution.action, values: ["treatment": "cash"], context: contribution.context)
+    try await settled()
+    let contributionForm = try #require(model.workflow)
+    let target = contributionForm.fields.first { $0["key"] as? String == "equity" }
+    #expect(target?["value"] as? String == "2")
+}
+
+@MainActor @Test func equityTableOpensTheSingleSelectedEntryWithReturn() async throws {
+    _ = NSApplication.shared
+    var opened: Int?
+    let ids = Array(1...20)
+    let host = NSHostingView(rootView: NativeTable(
+        data: ["headers": ["Date"], "rows": ids.map { _ in ["2026-01-01"] }, "ids": ids], focus: ids.last,
+        ledgerStyle: true, singleEntrySelection: true, activate: { opened = $0 }))
+    host.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
+
+    func nativeTable(_ view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView { return table }
+
+        return view.subviews.lazy.compactMap(nativeTable).first
+    }
+
+    host.layoutSubtreeIfNeeded()
+    let table = try #require(nativeTable(host))
+    #expect(!table.allowsMultipleSelection)
+    #expect(NSLocationInRange(19, table.rows(in: table.visibleRect)))
+    table.selectRowIndexes(IndexSet(integer: 19), byExtendingSelection: false)
+    let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
+        keyCode: 36))
+    table.keyDown(with: enter)
+    #expect(opened == 20)
 }
 
 @MainActor @Test func mortgageSplitCanBeSavedAndReopenedFromItsDestinations() async throws {
