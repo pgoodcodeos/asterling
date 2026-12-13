@@ -289,7 +289,7 @@ def test_business_reviews_pending_adjustments_unlinked_transfers_and_tax_items(f
     assert business.month_end_review(day, day).transaction_count == 5
     following_day = date(2026, 12, 1)
     assert business.profit_and_loss(following_day, following_day).review_count == 0
-    assert business.month_end_review(following_day, following_day).transaction_count == 2
+    assert business.month_end_review(following_day, following_day).transaction_count == 5
 
 
 def test_clearing_settlements_do_not_consume_equal_and_opposite_expenses(finance):
@@ -424,6 +424,24 @@ def test_monthly_profit_reuses_business_roles_and_aligns_comparison_months(finan
     previous, _, period = business_reports.profit_trend(ledger, leap_day, leap_day, "previous")
     assert period == (date(2024, 1, 31), date(2024, 1, 31))
     assert previous.rows[0][4:] == ("2024-01", "$20.00", "$0.00", "$20.00")
+
+
+def test_monthly_comparison_shows_other_profit_separately_in_both_periods(finance):
+    ledger = finance.business
+    ledger.configure("Studio")
+    bank = finance.add_account("Cash", "Cash")
+    earlier, later = date(2026, 1, 1), date(2026, 2, 1)
+    finance.add_transaction(bank, earlier, "Bank", 125, "Interest")
+    finance.add_transaction(bank, later, "Client", 5000, "App Sales")
+    item = finance.add_account("Laptop", "Tangible Asset", 1200)
+    finance.assets.record(item, later, "write_off", 1200)
+    interest = next(key for key, name, _ in ledger.category_roles() if name == "Interest")
+    ledger.set_category_roles({interest: "other_income"})
+    result, series, _ = business_reports.profit_trend(ledger, later, later, "previous")
+    assert result.headers[-2:] == ("Other Income / Loss", "Comparison Other Income / Loss")
+    assert result.rows[0][-2:] == ("-$12.00", "$1.25")
+    assert result.net == ledger.profit_and_loss(later, later).summary.net == 3800
+    assert series["Comparison Profit"] == [("2026-02", 125)]
 
 
 def test_cash_flow_position_and_marketplace_reconcile_posted_ledger_balances(finance):

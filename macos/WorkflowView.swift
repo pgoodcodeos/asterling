@@ -186,7 +186,7 @@ struct WorkflowView: View {
             Button(workflow.object["button"] as? String ?? "Save") {
                 model.request(workflow.action, values: draft.submission, context: workflow.context, submitted: true)
             }.keyboardShortcut(.defaultAction).disabled(difference.map { $0 != 0 } ?? false)
-        } else if let action = workflow.table?["action"] as? String, ["ledger.reveal", "equity.entry"].contains(action) {
+        } else if let action = workflow.table?["action"] as? String, ["ledger.reveal", "equity.entry", "documents.details"].contains(action) {
             let result = selected.count == 1 ? selected.first : nil
             Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
             Button(action == "ledger.reveal" ? "Show in Ledger" : "Open Entry") {

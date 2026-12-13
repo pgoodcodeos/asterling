@@ -272,4 +272,27 @@ def test_damaged_split_balances_to_the_posted_amount_and_surfaces_the_difference
     assert dict(position.series)["Equity and Items to Review"] == 500
 
 
+def test_combined_statements_match_individual_reports_across_cutoffs(finance):
+    ledger = finance.business
+    bank = finance.add_account("Bank", "Checking", 12_000)
+    start, end = date(2026, 1, 31), date(2026, 2, 1)
+    savings = finance.add_account("Reserve", "Savings", 3_000, opening_date=start)
+    finance.add_transaction(bank, date.min, "Client", 700, "Service Revenue")
+    source = finance.add_transaction(bank, start, "Outgoing", -1000, "Uncategorized")
+    finance.add_transaction(savings, end, "Incoming", 1000, "Uncategorized")
+    finance.convert_transaction_to_transfer(source, savings, start, -1000)
+    finance.set_account_archived(savings, True)
+
+    for first, last in ((date.min, start), (start, start), (end, end), (start, end)):
+        bundle = business_reports.journal_reports(ledger, first, last)
+        assert bundle.trial_balance == business_reports.trial_balance(ledger, last)
+        assert bundle.financial_position == business_reports.financial_position(ledger, last)
+        assert bundle.general_journal == business_reports.general_journal(ledger, first, last)
+        assert bundle.general_ledger == business_reports.general_ledger(ledger, first, last)
+
+    first_day = business_reports.general_ledger(ledger, date.min, date.min)
+    assert [row[7] for row in first_day.rows if row[1] == "Bank"] == ["$120.00", "$127.00", "$127.00"]
+    assert not any(row[1] == "Transfer Clearing" for row in bundle.financial_position.rows)
+
+
 load_tests = make_load_tests(globals())

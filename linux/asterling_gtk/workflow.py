@@ -51,7 +51,7 @@ class WorkflowWindow(Gtk.Window):
             def open_result(identity):
                 self.app.request(action, context={"transaction": identity})
 
-            if action in {"ledger.reveal", "equity.entry"}:
+            if action in {"ledger.reveal", "equity.entry", "documents.details"}:
                 show_result = button(
                     "Show in Ledger" if action == "ledger.reveal" else "Open Entry",
                     lambda: open_result(selected_result[0]) if len(selected_result) == 1 else None,

@@ -9,17 +9,21 @@ SECTIONS = {
     "Accounts": [["ledger.account", "ledger.transfer", "equity.register"], ["ledger.archive", "ledger.delete_account"]],
     "Transactions": [
         ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record", "equity.assign"],
+        ["documents.list", "documents.new"], ["adjustments.post", "adjustments.reverse"],
         ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
         ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["assets.details", "ledger.attachment"],
     ],
     "Reports": [
         ["profit", "month_end", "owner_equity"],
         ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
+        ["trial_balance", "general_ledger", "handoff.asset_rollforward",
+            "handoff.marketplace_comparison", "handoff.accountant_package"],
         ["balance"], ["cash", "trend"], ["breakdown"], ["custom"],
     ],
     "Manage": [
         ["manage.business", "manage.roles", "manage.marketplace"],
         ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee"],
+        ["controls.periods", "controls.history"],
         ["manage.rule"], ["manage.duplicates", "manage.verify_transfers"],
         ["manage.local_data", "manage.log_retention"],
     ],

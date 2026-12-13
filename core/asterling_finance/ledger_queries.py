@@ -66,15 +66,18 @@ class LedgerQueries:
         with self.connection.read_snapshot():
             opening = self.connection.execute(
                 f"""SELECT {_amount_sum_sql("opening_balance", "opening")}
-                    FROM accounts WHERE id IN ({placeholders})""",
+                    FROM accounts WHERE id IN ({placeholders}) AND opening_date IS NULL""",
                 ids,
             ).fetchone()
             balance = _amount_sum(opening, "opening")
             rows = self.connection.execute(
-                f"""SELECT transaction_date, {_amount_sum_sql("amount", "activity")} FROM transactions
-                    WHERE account_id IN ({placeholders}) AND transaction_state != 'voided'
-                    GROUP BY transaction_date ORDER BY transaction_date""",
-                ids,
+                f"""SELECT transaction_date, {_amount_sum_sql("amount", "activity")} FROM (
+                        SELECT transaction_date, amount FROM transactions
+                        WHERE account_id IN ({placeholders}) AND transaction_state != 'voided'
+                        UNION ALL SELECT opening_date, opening_balance FROM accounts
+                        WHERE id IN ({placeholders}) AND opening_date IS NOT NULL AND opening_balance != 0
+                    ) GROUP BY transaction_date ORDER BY transaction_date""",
+                (*ids, *ids),
             )
             for row in rows:
                 balance += _amount_sum(row, "activity")
@@ -365,7 +368,7 @@ class LedgerQueries:
 def build_transaction_report(request: ReportRequest, search_transactions: Callable[..., list[tuple[str, Transaction]]]
 ) -> ReportResult:
     field_headers = {"account": "Account", "date": "Date", "month": "Month", "payee": "Payee", "amount": "Amount",
-        "debit": "Debit", "credit": "Credit", "category": "Category", "labels": "Labels", "memo": "Memo",
+        "debit": "Money out", "credit": "Money in", "category": "Category", "labels": "Labels", "memo": "Memo",
         "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
     group_fields = {"month", "account", "category", "payee", "label", "status"}
     if not request.fields:

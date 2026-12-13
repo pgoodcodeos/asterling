@@ -1,4 +1,6 @@
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from unicodedata import normalize
 
 from ..database import DEFAULT_DATABASE
@@ -125,8 +127,20 @@ def action_undo(session, values, context):
         session.discard_undo()
         raise ValueError("Another connection changed the database since this edit.")
 
-    session.database.restore_from(session.undo_path)
+    # Ordinary Undo restores a snapshot. Preserve the accounting history of
+    # the reverted edit and identify it as undone in the restored book.
+    backup = session.database.restore_from(session.undo_path)
     session.discard_undo()
+    if session.service.business.name():
+        connection = session.database.connection
+        with closing(sqlite3.connect(f"{backup.as_uri()}?mode=ro", uri=True)) as previous, connection.atomic():
+            last = connection.execute("SELECT COALESCE(MAX(id),0) FROM accounting_change_history").fetchone()[0]
+            history = previous.execute("SELECT * FROM accounting_change_history WHERE id > ? ORDER BY id", (last,))
+            connection.executemany("INSERT INTO accounting_change_history VALUES (?,?,?,?,?,?,?)", history)
+            through = connection.execute("SELECT COALESCE(MAX(id),0) FROM accounting_change_history").fetchone()[0]
+            if through > last:
+                connection.execute("""INSERT INTO accounting_change_history(action,entity,entity_id,details)
+                    VALUES ('UNDO','history',?,?)""", (str(through), f"Undid changes {last + 1} through {through}"))
 
 
 def action_export(session, values, context):

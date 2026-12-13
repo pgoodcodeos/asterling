@@ -11,8 +11,9 @@ from pathlib import Path
 
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
 from asterling_finance.desktop.imports import start_import
+from asterling_finance.desktop import reports as desktop_reports
 from asterling_finance.desktop.session import Session
-from asterling_finance.models import ReportRequest, TransactionSplit
+from asterling_finance.models import ReportRequest, ReportResult, TransactionSplit
 from asterling_finance.service import FinanceService
 from asterling_finance.transaction_import import ImportDocument, ImportedTransaction
 from scripts.create_demo_database import create_business_demo
@@ -323,7 +324,8 @@ def test_user_guide_is_available_before_opening_a_database():
         assert guide["title"] == "ASterling Finance User Guide"
         assert [topic["title"] for topic in guide["topics"]] == [
             "Accounts and the ledger", "Import a statement", "Transfers, splits, and receipts",
-            "Reconcile an account", "Reports and small-business books", "Track noncash assets", "Back up and restore",
+            "Reconcile an account", "Reports and small-business books", "Invoices, bills and sales tax",
+            "Adjustments, closing and accountant exports", "Track noncash assets", "Back up and restore",
         ]
         assert "1. Choose File → Import File" in guide["topics"][1]["body"]
         assert "## " not in guide["detail"]
@@ -754,7 +756,9 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
         values={"date": "2026-02-01", "payee": "Customer", "category": "App Sales", "credit": "117.25"})
     profit = open_form(desktop, "reports.run", mode="profit")
     result = submit(desktop, profit, start="2026-02-01", end="2026-02-28")
-    assert result["table"]["rows"][-1] == ["Result", "Operating Profit / Loss", "$117.25"]
+    assert result["table"]["rows"][-2] == ["Result", "Operating Profit / Loss", "$117.25"]
+    assert result["table"]["rows"][-1] == ["Result", "Net Profit / Loss", "$117.25"]
+    assert "Net revenue $117.25 · Operating expenses $0.00 · Net profit / loss $117.25" in result["detail"]
     detail = dispatch(desktop, "reports.business_detail")
     assert detail["table"]["ids"] == [1]
     assert detail["buttons"][0]["title"] == "Profit & Loss"
@@ -768,6 +772,49 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
     output = tmp_path / "cash.csv"
     submit(desktop, open_form(desktop, "reports.export"), path=str(output))
     assert output.read_text("utf-8").splitlines() == ["Month,Income,Spending,Net", "2026-02,117.25,0.00,117.25"]
+
+
+def test_provisional_profit_warning_is_visible_in_summary_detail_and_export(desktop, tmp_path):
+    checking = add_account(desktop, "Checking")
+    submit(desktop, open_form(desktop, "manage.business"), name="Demo Studio", seed=True)
+    transaction_id = desktop.service.add_transaction(checking, date(2026, 2, 1), "Customer", 1_000, "App Sales")
+    desktop.service.update_transaction_flags([transaction_id], state="pending")
+    summary = submit(desktop, open_form(desktop, "reports.run", mode="profit"),
+        start="2026-02-01", end="2026-02-28")
+    assert "Provisional · Transactions to review 1" in summary["detail"]
+    assert ["Provisional", "Transactions to review", "1"] in summary["table"]["rows"]
+    detail = dispatch(desktop, summary["buttons"][0]["action"])
+    assert "Provisional · Transactions to review 1" in detail["detail"]
+    output = tmp_path / "provisional-profit.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    rows = output.read_text("utf-8").splitlines()
+    assert rows[0].endswith(",Business,From,Through,Warning")
+    assert rows[1].endswith(",Demo Studio,2026-02-01,2026-02-28,Provisional · Transactions to review 1")
+
+
+def test_monthly_report_warning_is_shown_and_exported(desktop, tmp_path):
+    result = ReportResult(("Month", "Net"), (("2026-02", "$5.00"),), 0, 0, 0, 500,
+        warning="Includes provisional activity.")
+    view = desktop_reports.display(desktop, "Monthly Report", result, detail="2026-02")
+    assert "Includes provisional activity." in view["detail"]
+    output = tmp_path / "monthly-warning.csv"
+    submit(desktop, open_form(desktop, "reports.export"), path=str(output))
+    assert output.read_text("utf-8").splitlines() == [
+        "Month,Net,Warning", "2026-02,5.00,Includes provisional activity.",
+    ]
+
+
+def test_trial_balance_and_general_ledger_shared_report_modes(desktop, tmp_path):
+    checking = add_account(desktop, "Checking")
+    submit(desktop, open_form(desktop, "manage.business"), name="Demo Studio", seed=True)
+    desktop.service.add_transaction(checking, date(2026, 2, 1), "Customer", 1_000, "App Sales")
+    balance = submit(desktop, open_form(desktop, "reports.run", mode="trial_balance"), end="2026-02-28")
+    assert balance["title"] == "Demo Studio · Trial Balance"
+    assert "App Sales" in str(balance["table"]["rows"])
+    ledger = submit(desktop, open_form(desktop, "reports.run", mode="general_ledger"),
+        start="2026-02-01", end="2026-02-28")
+    assert ledger["title"] == "Demo Studio · General Ledger"
+    assert any(row[4] == "Customer" for row in ledger["table"]["rows"])
 
 
 def test_asset_workflows_in_personal_and_business_books(desktop, tmp_path):
@@ -1335,8 +1382,10 @@ def test_owner_equity_report_can_export_and_reveal_entries(desktop, tmp_path):
     output = tmp_path / "owner-equity.csv"
     submit(desktop, open_form(desktop, "reports.export"), path=str(output))
     assert output.read_text("utf-8").splitlines() == [
-        "Activity,Amount", "Direct Contributions,100.00", "Owner-Funded Expenses,0.00", "Owner Draws,-10.00",
-        "Net Owner Equity Activity,90.00",
+        "Activity,Amount,Business,From,Through", "Direct Contributions,100.00,Demo Studio,2026-02-01,2026-02-28",
+        "Owner-Funded Expenses,0.00,Demo Studio,2026-02-01,2026-02-28",
+        "Owner Draws,-10.00,Demo Studio,2026-02-01,2026-02-28",
+        "Net Owner Equity Activity,90.00,Demo Studio,2026-02-01,2026-02-28",
     ]
 
 
@@ -1399,8 +1448,8 @@ def test_additional_business_reports_use_standard_detail_export_and_chart_workfl
     output = tmp_path / "tax-detail.csv"
     submit(desktop, open_form(desktop, "reports.export"), path=str(output))
     tax_rows = output.read_text("utf-8").splitlines()
-    assert tax_rows[0].endswith(",From,Through")
-    assert tax_rows[1].endswith(",2026-01-01,2026-01-31")
+    assert tax_rows[0].endswith(",Business,From,Through")
+    assert tax_rows[1].endswith(",Studio,2026-01-01,2026-01-31")
 
     submit(desktop, reports["marketplace_settlement"], start="2026-01-01", end="2026-01-31",
         marketplace=str(marketplace))
@@ -1497,7 +1546,7 @@ def test_llc_statement_import_reconciliation_and_reports_agree(desktop, tmp_path
 
     profit = open_form(desktop, "reports.run", mode="profit")
     result = submit(desktop, profit, start="2026-12-01", end="2026-12-31")
-    assert "Income $3,200.00 · Spending $554.00 · Net $2,646.00" in result["detail"]
+    assert "Net profit / loss $2,646.00" in result["detail"]
     review = open_form(desktop, "reports.run", mode="month_end")
     rows = submit(desktop, review, start="2026-12-01", end="2026-12-31")["table"]["rows"]
     assert any(row[0] == "Pending" and row[4] == "$270.00" for row in rows)

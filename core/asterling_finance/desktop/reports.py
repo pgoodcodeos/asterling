@@ -1,7 +1,7 @@
 import csv
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from .. import business_reports
@@ -13,12 +13,15 @@ from .views import (STATUSES, choice, date_fields, dates, day, destination_path,
     private_output, table)
 
 REPORT_FIELDS = {"account": "Account", "date": "Date", "month": "Month", "payee": "Payee", "amount": "Amount",
-    "debit": "Debit", "credit": "Credit", "category": "Category", "labels": "Labels", "memo": "Memo",
+    "debit": "Money out", "credit": "Money in", "category": "Category", "labels": "Labels", "memo": "Memo",
     "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
 MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending", "Net", "Balance",
     "Revenue", "Expenses", "Profit", "Comparison Revenue", "Comparison Expenses", "Comparison Profit",
     "Opening Balance", "Gross Sales", "Refunds", "Fees & Expenses", "Payouts", "Other Activity", "Remaining Balance",
-    "Balance Difference"}
+    "Balance Difference", "Open balance", "Money in", "Money out", "Other Income / Loss", "Comparison Other Income / Loss",
+    "Balance (debit positive)", "Book", "Statement", "Difference", "Opening Book Value", "Additions",
+    "Depreciation / Amortization", "Disposals / Write-offs", "Other Change", "Closing Book Value",
+    "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis"}
 CHART_TYPES = ("line", "bar", "pie")
 BUSINESS_SUMMARY_MODES = {"profit", "owner_equity", "month_end"}
 
@@ -127,12 +130,26 @@ def action_run(session, values, context):
             )
             detail_title = "Owner Equity Detail"
 
-        report = BusinessReport(business, title, detail_title, period, summary, detail, is_profit)
+        csv_period = (("Business", business), ("From", str(start)), ("Through", str(end)))
+        if is_profit:
+            headline = (
+                f"Net revenue {cents_to_dollars(summary.income)} · "
+                f"Operating expenses {cents_to_dollars(summary.spending)} · "
+                f"Net profit / loss {cents_to_dollars(summary.net)}"
+            )
+            period += f" · {headline}"
+            if result.review_count:
+                warning = f"Provisional · Transactions to review {result.review_count}"
+                summary = replace(summary, warning=warning)
+                detail = replace(detail, warning=warning)
+
+        report = BusinessReport(business, title, detail_title, period, summary, detail, False, csv_period)
         return display_business_report(session, report)
 
     if mode == "month_end":
         result = service.business.month_end_review(start, end)
-        return display(session, f"{business} · {title}", result, detail=period, review=True, summary=False)
+        return display(session, f"{business} · {title}", result, detail=period, review=True, summary=False,
+            csv_period=(("Business", business), ("From", str(start)), ("Through", str(end))))
 
     ids = [account_id(context)] if scoped else service.active_account_ids()
     if mode == "breakdown":
@@ -175,7 +192,7 @@ def run_book_report(session, values, context):
     qualified_title = f"{business} · {title}" if business else title
     if not values:
         today = date.today()
-        if mode == "financial_position":
+        if mode in {"financial_position", "trial_balance"}:
             fields = [field("end", "As of", today.isoformat(), kind="date")]
         else:
             start = today.replace(day=1) if mode == "marketplace_settlement" else today.replace(month=1, day=1)
@@ -202,9 +219,20 @@ def run_book_report(session, values, context):
         return display(session, qualified_title, business_reports.financial_position(ledger, through), chart="bar",
             detail=f"As of {through} · Posted ledger balances", summary=False, csv_period=(("As of", str(through)),))
 
+    if mode == "trial_balance":
+        through = day(values["end"])
+        return display(session, qualified_title, business_reports.trial_balance(ledger, through), detail=f"As of {through}",
+            summary=False, csv_period=(("Business", business), ("As of", str(through))))
+
     start, end = dates(values)
     period = f"{start} to {end}"
     csv_period = (("From", str(start)), ("Through", str(end)))
+    business_period = (("Business", business), ("From", str(start)), ("Through", str(end)))
+    if mode == "general_ledger":
+        result = business_reports.general_ledger(ledger, start, end)
+        return display(session, qualified_title, result, detail=period, summary=False,
+            csv_period=(("Business", business), *csv_period))
+
     if mode == "journal":
         result = business_reports.general_journal(ledger, start, end, include_opening=values.get("opening", False))
         return display(session, qualified_title, result, detail=period, summary=False, csv_period=csv_period,
@@ -234,7 +262,7 @@ def run_book_report(session, values, context):
             summary=False, csv_period=csv_period)
 
     summary, detail = business_reports.tax_review(ledger, start, end)
-    report = BusinessReport(business, title, "Tax Review Detail", period, summary, detail, False, csv_period)
+    report = BusinessReport(business, title, "Tax Review Detail", period, summary, detail, False, business_period)
     return display_business_report(session, report)
 
 
@@ -250,6 +278,10 @@ def display(session, title, result, *, chart="", charts=(), detail="", summary=T
     if summary:
         totals = f"Income {cents_to_dollars(result.income)} · Spending {cents_to_dollars(result.spending)}"
         detail = " · ".join(filter(None, (detail, totals, f"Net {cents_to_dollars(result.net)}")))
+
+    warning = result.warning
+    if warning:
+        detail = " · ".join(filter(None, (warning, detail)))
 
     session.report = ReportOutput(title, result, detail, datasets, chart, charts, csv_period)
     session.business_report = business_report
@@ -285,22 +317,30 @@ def action_export(session, values, context):
     return notice("Report Exported", str(destination), buttons=[back_to_report()])
 
 
+def write_csv(output, result: ReportResult, *, csv_period=()):
+    """Use the same numeric cells and spreadsheet text escaping in reports and ZIP exports."""
+    writer = csv.writer(output)
+    suffix_headers = [column for column, _ in csv_period]
+    suffix = [csv_text(value) for _, value in csv_period]
+    if result.warning:
+        suffix_headers.append("Warning")
+        suffix.append(csv_text(result.warning))
+    writer.writerow([*map(csv_text, result.headers), *suffix_headers])
+    monetary = tuple(header in MONETARY for header in result.headers)
+    for row in result.rows:
+        cells = [
+            value.replace("$", "").replace(",", "")
+            if money and re.fullmatch(r"-?\$[\d,]+\.\d{2}", value) else csv_text(value)
+            for money, value in zip(monetary, row, strict=True)
+        ]
+        writer.writerow(cells + suffix)
+
+
 def write_report(title, result, detail, destination, *, csv_period=()):
     extension = destination.suffix.lower()
     if extension == ".csv":
         with destination.open("w", newline="", encoding="utf-8") as output:
-            writer = csv.writer(output)
-            writer.writerow((*result.headers, *(column for column, _ in csv_period)))
-            period_values = tuple(csv_text(value) for _, value in csv_period)
-            monetary_columns = tuple(header in MONETARY for header in result.headers)
-            for row in result.rows:
-                cells = (
-                    value.replace("$", "").replace(",", "")
-                    if monetary and re.fullmatch(r"-?\$[\d,]+\.\d{2}", value)
-                    else csv_text(value)
-                    for monetary, value in zip(monetary_columns, row)
-                )
-                writer.writerow((*cells, *period_values))
+            write_csv(output, result, csv_period=csv_period)
     elif extension == ".html":
         heading = "".join(f"<th>{html.escape(item)}</th>" for item in result.headers)
         rows = "".join(
@@ -359,11 +399,13 @@ def export_pdf(title, result, detail, destination):
     if current or not pages:
         pages.append(current)
 
+    # Leave space for a second line when the summary includes a review warning.
+    subtitle = "\n".join(wrap(detail, int((width - 1.4) * 12)))
     with PdfPages(destination) as pdf:
         for page_number, page in enumerate(pages, start=1):
             figure = Figure(figsize=(width, 8.3))
-            figure.text(0.055, 0.935, title, fontsize=18, weight="bold")
-            figure.text(0.055, 0.89, detail, fontsize=9)
+            figure.text(0.055, 0.935, title, fontsize=18, weight="bold", parse_math=False)
+            figure.text(0.055, 0.922, subtitle, fontsize=9, va="top", parse_math=False)
             figure.text(0.945, 0.05, str(page_number), ha="right", fontsize=8)
             axes = figure.add_axes((0.7 / width, 0.62 / 8.3, (width - 1.4) / width, 6.55 / 8.3))
             axes.set(xlim=(0, width - 1.4), ylim=(0, 6.55))

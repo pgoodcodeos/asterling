@@ -94,14 +94,14 @@ def test_business_asset_lifecycle_reconciles_position_equity_cash_and_profit(fin
     profit = report.summary
     assert any(row[0] == str(purchase) and row[6] == "Capitalized Asset Purchase" for row in report.detail.rows)
     assert any(row[0] == str(sale) and row[6] == "Asset Sale Proceeds" for row in report.detail.rows)
-    assert profit.net == -23_800
+    assert profit.net == -46_800
     assert ("Operating Expenses", "Depreciation", "-$200.00") in profit.rows
     assert ("Operating Expenses", "Amortization", "-$20.00") in profit.rows
     assert ("Non-Operating Asset Activity", "Asset Write-Off", "-$180.00") in profit.rows
     assert ("Non-Operating Asset Activity", "Gain or Loss on Asset Sale", "-$50.00") in profit.rows
     assert business_reports.profit_trend(business, start, end, "none")[0].net == profit.net
     opening = business_reports.financial_position(business, earlier).net
-    assert position.net == opening + equity.net + profit.net - 18_000 - 5_000
+    assert position.net == opening + equity.net + profit.net
 
     preview = finance.reconciliation_preview(cash, end, 222_000)
     finance.reconcile_account(cash, end, 222_000, [item.id for item in preview.transactions])
