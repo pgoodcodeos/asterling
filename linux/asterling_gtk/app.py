@@ -84,15 +84,26 @@ class FinanceApplication(Gtk.Application):
         Gtk.Application.do_shutdown(self)
 
     def invoke(self, command):
+        if not command.get("enabled", True):
+            return
+
         action = command["action"]
+        context = command.get("context", {})
+        equity = self.window.equity_id
         if action == "ledger.new_transaction":
             self.window.focus_quick()
         elif action == "ledger.edit_transaction":
-            self.window.edit_transaction(command.get("context", {}).get("transaction"))
+            self.window.edit_transaction(context.get("transaction"))
+        elif action == "equity.register" and "equity" not in context:
+            if equity is None and self.window.equity_rows:
+                self.request(action, context={"equity": next(iter(self.window.equity_rows))})
+        elif (action == "files.export" and context.get("mode") == "current" and context.get("account") is None
+            and equity is not None):
+            self.request("equity.export", context={"equity": equity})
         elif action == "manage.about":
             self.window.show_about()
         else:
-            self.request(action, context=command.get("context", {}))
+            self.request(action, context=context)
 
     def filter(self, *, immediate=False):
         raw = self.window.search.get_text().strip()
@@ -121,6 +132,7 @@ class FinanceApplication(Gtk.Application):
             self.filter_pending
             and not self.filter_source
             and not self.busy
+            and self.window.equity_id is None
             and not self.window.inline
             and not self.workflow.get_visible()
         ):
@@ -166,12 +178,20 @@ class FinanceApplication(Gtk.Application):
         if self.busy:
             return
 
-        inline_save = action == "ledger.edit_transaction" and values and (context or {}).get("inline")
+        context = context or {}
+        inline_save = action == "ledger.edit_transaction" and values and context.get("inline")
         if self.window.inline and not inline_save and not self.workflow.get_visible():
             return
 
         requested = {"account": self.account, "selected": self.selected, "query": self.query, "status": self.status,
-            **(context or {})}
+            **context}
+        equity = self.window.equity_id
+        if equity is not None:
+            if action in {"assets.owner_contribution", "assets.record", "manage.owner_expense"}:
+                requested.setdefault("equity", equity)
+            if action == "imports.file" or (action == "reports.run" and requested.get("mode") == "custom"):
+                requested["account"] = context.get("account")
+
         if self.window.is_archived and requested["account"] == self.account:
             requested["show_archived"] = self.account
 
@@ -183,14 +203,18 @@ class FinanceApplication(Gtk.Application):
 
         request = {"action": action, "values": values or {}, "context": requested}
         self.busy = True
-        self.window.set_busy(True)
+        workflow_focus = None
         if self.workflow and self.workflow.get_visible():
+            # Release text focus before disabling the dialog so GTK stops blinking the caret.
+            workflow_focus = self.workflow.get_focus()
+            self.workflow.set_focus(None)
             self.workflow.set_sensitive(False)
 
+        self.window.set_busy(True)
         future = self.executor.submit(self.session.dispatch, request)
-        future.add_done_callback(lambda result: GLib.idle_add(self._complete, action, requested, result))
+        future.add_done_callback(lambda result: GLib.idle_add(self._complete, action, requested, result, workflow_focus))
 
-    def _complete(self, action, requested, result):
+    def _complete(self, action, requested, result, workflow_focus=None):
         self.busy = False
         self.window.set_busy(False)
         self.workflow.set_sensitive(True)
@@ -199,12 +223,17 @@ class FinanceApplication(Gtk.Application):
             self._receive(response, action, requested)
         except Exception as exc:
             report_exception("Desktop action failed", exc)
+            if action == "equity.register":
+                self.window.sync_sidebar_selection()
+
             if self.smoke_path:
                 print(str(exc), file=sys.stderr)
                 self.exit_status = 1
                 self.quit()
             elif self.workflow.get_visible():
                 self.workflow.show_error(str(exc))
+                if workflow_focus is not None and workflow_focus.get_root() is self.workflow:
+                    workflow_focus.grab_focus()
             else:
                 self.workflow.show_workflow({"kind": "notice", "title": "ASterling Finance", "detail": str(exc)})
 
@@ -223,35 +252,7 @@ class FinanceApplication(Gtk.Application):
         elif kind == "welcome":
             self.open_pending()
         elif kind == "dashboard":
-            if action == "ledger" and (requested["account"], requested["query"], requested["status"]) != (self.account,
-                self.query, self.status):
-                self.filter(immediate=True)
-                return
-
-            self.page_context = {key: response[key] for key in ("ledger_before", "ledger_through") if key in response}
-            self.window.update(response, requested)
-            if self.smoke_path:
-                if not response["accounts"]:
-                    self.request("ledger.account")
-                elif not response["ledger"]["rows"]:
-                    self.request("ledger.new_transaction")
-                else:
-                    self.quit()
-
-                return
-
-            if action != "ledger":
-                self.workflow.set_visible(False)
-
-            saved = response.get("saved_transaction_id", requested.get("saved_transaction_id"))
-            if saved is not None:
-                self.window.confirm_transaction(saved, wait=bool(response.get("followup")))
-
-            if followup := response.get("followup"):
-                self.workflow.show_workflow(followup)
-            else:
-                self.window.resume_save_confirmation()
-                self.open_pending()
+            self._receive_dashboard(response, action, requested)
         elif kind == "inline_edit":
             self.workflow.set_visible(False)
             self.window.start_edit(response)
@@ -270,13 +271,15 @@ class FinanceApplication(Gtk.Application):
             self.request("dashboard", context=context)
         else:
             if action == "files.restore" and kind == "notice":
+                self.window.clear_equity_register()
                 self.window.clear_save_confirmation()
                 self.window.clear_drafts()
                 self.window.clear_filters(request=False)
+                self.account = None
                 self.selected = []
                 self.page_context = {}
 
-            self.workflow.show_workflow(response)
+            self._present(response)
             if self.smoke_path and kind == "form":
                 values = {item["key"]: item["value"] for item in response["fields"]}
                 if action == "ledger.account":
@@ -285,6 +288,60 @@ class FinanceApplication(Gtk.Application):
                     values.update(payee="Smoke Deposit", category="Income", date=str(date.today()), credit="1.23")
 
                 GLib.idle_add(self._submit_smoke_form, response, values)
+
+    def _receive_dashboard(self, response, action, requested):
+        if action == "ledger":
+            requested_view = (requested["account"], requested["query"], requested["status"])
+            if requested_view != (self.account, self.query, self.status):
+                self.filter(immediate=True)
+                return
+
+        self.page_context = {key: response[key] for key in ("ledger_before", "ledger_through") if key in response}
+        select_ledger = action == "ledger.account" or (action == "ledger.archive" and requested.get("restore"))
+        self.window.update(response, requested, select_ledger=select_ledger)
+        if self.smoke_path:
+            if not response["accounts"]:
+                self.request("ledger.account")
+            elif not response["ledger"]["rows"]:
+                self.request("ledger.new_transaction")
+            else:
+                self.quit()
+
+            return
+
+        if action != "ledger":
+            self.workflow.set_visible(False)
+
+        followup = response.get("followup")
+        saved = response.get("saved_transaction_id", requested.get("saved_transaction_id"))
+        if saved is not None:
+            self.window.confirm_transaction(saved, wait=bool(followup))
+
+        if followup:
+            self._present(followup)
+            return
+
+        self.window.resume_save_confirmation()
+        equity = self.window.equity_id
+        if self.account is None and equity is None:
+            equity = next(iter(self.window.equity_rows), None)
+
+        if "accounts" in response and equity is not None and not self.workflow.get_visible():
+            self.request("equity.register", context={"equity": equity})
+            return
+
+        if self.window.has_account_ledger and self.window.displayed_filter != (self.query, self.status):
+            self.filter(immediate=True)
+
+        self.open_pending()
+
+    def _present(self, response):
+        if "equity_register_id" in response:
+            self.workflow.set_visible(False)
+            self.window.show_equity_register(response)
+            self.open_pending()
+        else:
+            self.workflow.show_workflow(response)
 
     def _submit_smoke_form(self, response, values):
         self.request(response["action"], {**values, "_confirmed": True}, context=response["context"])

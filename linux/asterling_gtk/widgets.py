@@ -1,6 +1,6 @@
 from datetime import date
 
-from gi.repository import Gio, GLib, GObject, Gtk
+from gi.repository import Gio, GLib, GObject, Gtk, Pango
 
 MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance"}
 
@@ -47,14 +47,21 @@ class TableRow(GObject.Object):
 
 
 class NativeTable(Gtk.ColumnView):
-    def __init__(self, data=None, on_activate=None, on_select=None):
+    def __init__(self, data=None, on_activate=None, on_select=None, *, ledger_style=False):
         rows = Gio.ListStore.new(TableRow)
-        selection = Gtk.MultiSelection.new(rows)
-        super().__init__(model=selection, show_column_separators=True)
+        if ledger_style:
+            selection = Gtk.SingleSelection(model=rows, autoselect=False, can_unselect=True)
+        else:
+            selection = Gtk.MultiSelection.new(rows)
+
+        super().__init__(model=selection, show_column_separators=not ledger_style,
+            show_row_separators=ledger_style)
         self.rows = rows
         self.selection = selection
+        self.ledger_style = ledger_style
         self.add_css_class("data-table")
         self.headers = []
+        self.ledger_column_texts = []
         self.updating = False
         self.on_select = on_select
         if on_select:
@@ -62,6 +69,11 @@ class NativeTable(Gtk.ColumnView):
 
         if on_activate:
             self.connect("activate", lambda _, index: self._activate(index, on_activate))
+
+        if ledger_style:
+            settings = self.get_settings()
+            settings.connect_object("notify::gtk-font-name", NativeTable._resize_ledger_columns, self)
+            settings.connect_object("notify::gtk-xft-dpi", NativeTable._resize_ledger_columns, self)
 
         if data:
             self.load(data)
@@ -99,10 +111,43 @@ class NativeTable(Gtk.ColumnView):
         finally:
             self.updating = False
 
-    @staticmethod
-    def _setup(_, item, title):
+        if self.ledger_style:
+            columns = self.get_columns()
+            self.ledger_column_texts = [
+                (columns.get_item(index), {row[index] for row in data["rows"]} | {title})
+                for index, title in enumerate(headers) if title == "Date" or title in MONETARY
+            ]
+            self._resize_ledger_columns()
+
+    def _resize_ledger_columns(self, *_):
+        if not self.ledger_column_texts:
+            return
+
+        font = Pango.FontDescription.from_string(self.get_settings().get_property("gtk-font-name"))
+        layout = self.create_pango_layout("")
+        layout.set_font_description(font)
+        digits = Pango.AttrList()
+        digits.insert(Pango.attr_font_features_new("tnum"))
+        layout.set_attributes(digits)
+        widths = {}
+        for column, texts in self.ledger_column_texts:
+            width = 0
+            for text in texts:
+                if text not in widths:
+                    layout.set_text(text, -1)
+                    widths[text] = layout.get_pixel_size()[0]
+
+                width = max(width, widths[text])
+
+            # Allow room for the label margins and the column's cell padding.
+            column.set_fixed_width(max(105, width + 32))
+
+    def _setup(self, _, item, title):
         widget = label("")
         widget.set_ellipsize(3)
+        if self.ledger_style:
+            widget.set_single_line_mode(True)
+
         widget.set_margin_start(7)
         widget.set_margin_end(7)
         widget.set_margin_top(5)
@@ -113,15 +158,17 @@ class NativeTable(Gtk.ColumnView):
 
         item.set_child(widget)
 
-    @staticmethod
-    def _bind(_, item, index, title):
+    def _bind(self, _, item, index, title):
         text = item.get_item().cells[index]
         widget = item.get_child()
         widget.set_text(text)
         widget.set_tooltip_text(text or None)
         widget.remove_css_class("error")
         widget.remove_css_class("success")
-        if title in MONETARY and (text.startswith("-") or title == "Debit" and text):
+        if self.ledger_style:
+            if title == "Change" and text.startswith("-"):
+                widget.add_css_class("error")
+        elif title in MONETARY and (text.startswith("-") or title == "Debit" and text):
             widget.add_css_class("error")
         elif title in {"Balance", "Credit"} and text.startswith("$") and text != "$0.00":
             widget.add_css_class("success")

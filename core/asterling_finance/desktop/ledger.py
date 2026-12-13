@@ -80,6 +80,9 @@ def action_account(session, values, context):
             selected = session.service.add_account(*arguments, account_last_four=last_four)
 
     context = {"account": selected}
+    if item and item.is_archived:
+        context["show_archived"] = selected
+
     if values.get("setup") == "file":
         from . import imports
 
