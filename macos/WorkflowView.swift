@@ -141,7 +141,9 @@ struct WorkflowView: View {
             if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
 
             HStack {
-                ForEach(workflow.buttons) { command in Button(command.title) { model.invoke(command) } }
+                ForEach(workflow.buttons) { command in
+                    Button(command.title) { model.invoke(command) }.disabled(!command.enabled)
+                }
 
                 Spacer()
                 if let difference {
@@ -156,6 +158,10 @@ struct WorkflowView: View {
 
     private func isVisible(_ field: Object) -> Bool {
         guard let key = field["visible_when"] as? String else { return true }
+        if let allowed = field["visible_values"] as? [String], let value = values[key] as? String {
+            return allowed.contains(value)
+        }
+
         if let expected = field["visible_value"] as? Bool {
             return values[key] as? Bool == expected
         }

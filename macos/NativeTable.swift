@@ -6,7 +6,8 @@ struct NativeTable: NSViewRepresentable {
     var selected: Set<Int> = []
     var focus: Int?
     var savedTransactionID: Int?
-    var fitLedgerColumns = false
+    var ledgerStyle = false
+    var singleEntrySelection = false
     var draftModel: DesktopModel?
     var navigateToDraft = false
     var select: (Set<Int>) -> Void = { _ in }
@@ -18,21 +19,24 @@ struct NativeTable: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
         let table = MenuTable()
-        table.style = fitLedgerColumns ? .plain : .inset
-        table.usesAlternatingRowBackgroundColors = !fitLedgerColumns
-        table.allowsMultipleSelection = true
-        table.allowsColumnReordering = !fitLedgerColumns
+        table.style = ledgerStyle ? .plain : .inset
+        table.usesAlternatingRowBackgroundColors = !ledgerStyle
+        table.allowsMultipleSelection = !singleEntrySelection
+        table.opensEntryOnReturn = singleEntrySelection
+        table.allowsColumnReordering = !ledgerStyle
         table.columnAutoresizingStyle =
-            fitLedgerColumns ? .uniformColumnAutoresizingStyle : .lastColumnOnlyAutoresizingStyle
+            ledgerStyle ? .uniformColumnAutoresizingStyle : .lastColumnOnlyAutoresizingStyle
         table.rowHeight = 26
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
-        if fitLedgerColumns {
+        if ledgerStyle {
             table.activateRow = { [weak coordinator = context.coordinator] row in coordinator?.activateRow(row) ?? false
             }
+        }
 
+        if draftModel != nil {
             table.menuForEvent = { [weak coordinator = context.coordinator, weak table] event in
                 guard let table else { return nil }
 
@@ -73,58 +77,21 @@ struct NativeTable: NSViewRepresentable {
         let ids = (data["ids"] as? [Any] ?? []).map { $0 as? Int }
 
         let details = (data["details"] as? [Object] ?? []).map(LedgerDetails.init)
-        let draftAccount = headers.isEmpty ? nil : draftModel?.account?.id
+        let account = draftModel?.account
+        let draftAccount = headers.isEmpty ? nil : account?.id
         let editing = draftModel?.inlineTransaction
-        let accountType = draftModel?.account?.groupType
+        let accountType = account?.groupType
         let headersChanged = coordinator.headers != headers || coordinator.accountType != accountType
         coordinator.accountType = accountType
         if headersChanged {
             for column in table.tableColumns { table.removeTableColumn(column) }
 
-            for (index, title) in headers.prefix(fitLedgerColumns ? 6 : headers.count).enumerated() {
-                let identifier = NSUserInterfaceItemIdentifier(fitLedgerColumns ? title : String(index))
-                let column = NSTableColumn(identifier: identifier)
-                column.title = title
-                if fitLedgerColumns {
-                    switch title {
-                    case "Debit": column.title = draftModel?.account?.debitLabel ?? title
-                    case "Credit": column.title = draftModel?.account?.creditLabel ?? title
-                    default: break
-                    }
-                }
-
-                column.minWidth = 70
-                if fitLedgerColumns {
-                    column.resizingMask = [.autoresizingMask, .userResizingMask]
-                    switch title {
-                    case "Date":
-                        column.minWidth = 108
-                        column.width = 108
-                    case "Debit", "Credit": column.width = 94
-                    case "Balance":
-                        column.minWidth = 91
-                        column.width = 100
-                    case "Payee": column.width = 138
-                    case "Category / Labels": column.width = 132
-                    case "Memo": column.width = 140
-                    default: column.width = 90
-                    }
-
-                    if ["Debit", "Credit", "Balance"].contains(title) { column.headerCell.alignment = .right }
-                } else {
-                    switch title {
-                    case "Date", "Debit", "Credit", "Balance", "Amount": column.width = 108
-                    case "Payee", "Category / Labels": column.width = 180
-                    case "Memo": column.width = 220
-                    default: column.width = 132
-                    }
-                }
-
-                table.addTableColumn(column)
+            for (index, title) in headers.prefix(draftModel != nil ? 6 : headers.count).enumerated() {
+                table.addTableColumn(makeColumn(title, at: index, account: account))
             }
 
             coordinator.headers = headers
-            if fitLedgerColumns && !headers.isEmpty { table.sizeToFit() }
+            if ledgerStyle && !headers.isEmpty { table.sizeToFit() }
         }
 
         let editingChanged = coordinator.editing != editing
@@ -185,7 +152,56 @@ struct NativeTable: NSViewRepresentable {
         }
     }
 
+    private func makeColumn(_ title: String, at index: Int, account: LedgerAccount?) -> NSTableColumn {
+        let identifier = NSUserInterfaceItemIdentifier(draftModel != nil ? title : String(index))
+        let column = NSTableColumn(identifier: identifier)
+        column.title = title
+        column.minWidth = 70
+        if !ledgerStyle {
+            switch title {
+            case "Date", "Debit", "Credit", "Balance", "Amount": column.width = 108
+            case "Payee", "Category / Labels": column.width = 180
+            case "Memo": column.width = 220
+            default: column.width = 132
+            }
+
+            return column
+        }
+
+        column.resizingMask = [.autoresizingMask, .userResizingMask]
+        switch title {
+        case "Date":
+            column.minWidth = 108
+            column.width = 108
+        case "Debit", "Credit", "Change":
+            column.width = 94
+            column.headerCell.alignment = .right
+            if title == "Debit" { column.title = account?.debitLabel ?? title }
+
+            if title == "Credit" { column.title = account?.creditLabel ?? title }
+        case "Balance":
+            column.minWidth = 91
+            column.width = 100
+            column.headerCell.alignment = .right
+        case "Payee": column.width = 138
+        case "Description": column.width = 180
+        case "Category / Labels": column.width = 132
+        case "Memo": column.width = 140
+        default: column.width = 90
+        }
+
+        if draftModel == nil, ["Date", "Change", "Balance"].contains(title) {
+            column.resizingMask = .userResizingMask
+        }
+
+        return column
+    }
+
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
+        private static let moneyHeaders: Set<String> = [
+            "Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance",
+        ]
+
         var parent: NativeTable
         var headers: [String] = []
         var rows: [[String]] = []
@@ -211,7 +227,7 @@ struct NativeTable: NSViewRepresentable {
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count + (draftAccount == nil ? 0 : 1) }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            parent.fitLedgerColumns ? QuickEntry.lineHeight * 2 : tableView.rowHeight
+            draftAccount == nil ? tableView.rowHeight : QuickEntry.lineHeight * 2
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -278,7 +294,7 @@ struct NativeTable: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard !parent.fitLedgerColumns, let tableColumn, let column = Int(tableColumn.identifier.rawValue),
+            guard parent.draftModel == nil, let tableColumn, let column = Int(tableColumn.identifier.rawValue),
                 rows.indices.contains(row), rows[row].indices.contains(column)
             else { return nil }
 
@@ -290,13 +306,15 @@ struct NativeTable: NSViewRepresentable {
             label.stringValue = text
             label.toolTip = text
             label.lineBreakMode = .byTruncatingTail
-            let isMoney = ["Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance"]
-                .contains(headers[column])
+            let header = headers[column]
+            let isMoney = Self.moneyHeaders.contains(header) || (parent.ledgerStyle && header == "Change")
             label.alignment = isMoney ? .right : .left
             label.font = isMoney ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12)
-            if isMoney && (text.hasPrefix("-") || (headers[column] == "Debit" && !text.isEmpty)) {
+            if parent.ledgerStyle {
+                label.textColor = header == "Change" && text.hasPrefix("-") ? .systemRed : .labelColor
+            } else if isMoney && (text.hasPrefix("-") || (header == "Debit" && !text.isEmpty)) {
                 label.textColor = .systemRed
-            } else if headers[column] == "Credit" || (headers[column] == "Balance" && text != "$0.00") {
+            } else if header == "Credit" || (header == "Balance" && text != "$0.00") {
                 label.textColor = .systemGreen
             } else {
                 label.textColor = .labelColor
@@ -412,6 +430,7 @@ struct NativeTable: NSViewRepresentable {
         var menuForEvent: (@MainActor (NSEvent) -> NSMenu?)?
         var activateRow: ((Int) -> Bool)?
         var cancelEdit: (() -> Bool)?
+        var opensEntryOnReturn = false
 
         override func menu(for event: NSEvent) -> NSMenu? { menuForEvent?(event) ?? super.menu(for: event) }
 
@@ -437,6 +456,17 @@ struct NativeTable: NSViewRepresentable {
             if event.clickCount == 2, activateRow?(clicked) == true { return }
 
             super.mouseDown(with: event)
+        }
+
+        override func keyDown(with event: NSEvent) {
+            let modified = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            if opensEntryOnReturn, modified.isEmpty, selectedRowIndexes.count == 1,
+                ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers ?? ""), activateRow?(selectedRow) == true
+            {
+                return
+            }
+
+            super.keyDown(with: event)
         }
     }
 

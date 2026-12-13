@@ -19,8 +19,8 @@ from .classifications import (Classifications, ClassificationSummary, PayeeMatch
 from .database import SQLITE_BATCH_SIZE, Database
 from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES, LedgerQueries,
     build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
-from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, Attachment,
-    ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
+from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, INTANGIBLE_ASSET, LEGACY_ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES,
+    Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
     cents_to_decimal)
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
 from .transaction_import import ImportBatch, ImportDocument, ImportedTransaction, ImportPreview, ImportResult
@@ -41,6 +41,7 @@ ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 TRANSACTION_STATES = frozenset({"posted", "pending", "voided"})
 EDITABLE_CLEARANCE_STATES = frozenset({"", "cleared"})
 ACCOUNT_TYPE_BY_NAME = {account_type.casefold(): account_type for account_type in ACCOUNT_TYPES}
+ACCOUNT_TYPE_BY_NAME.update((name.casefold(), account_type) for name, account_type in LEGACY_ASSET_ACCOUNT_TYPES.items())
 
 
 def _id_batches(ids: Iterable[int]) -> Iterable[list[int]]:
@@ -77,6 +78,16 @@ class FinanceService:
             f"{ACCOUNT_BALANCES} {archived_filter} GROUP BY a.id ORDER BY a.name COLLATE NOCASE"
         )
         return [self._account(row) for row in rows]
+
+    def active_ordinary_accounts(self, account_types: tuple[str, ...]) -> tuple[sqlite3.Row, ...]:
+        """Read account choices without calculating balances."""
+        placeholders = ", ".join("?" for _ in account_types)
+        return tuple(self.db.connection.execute(
+            f"""SELECT id, name, account_type FROM accounts
+                WHERE is_archived = 0 AND business_role IS NULL AND account_type IN ({placeholders})
+                ORDER BY name COLLATE NOCASE""",
+            account_types,
+        ))
 
     def get_account(self, account_id: int) -> Account:
         row = self.db.connection.execute(f"{ACCOUNT_BALANCES} WHERE a.id = ? GROUP BY a.id", (account_id,)).fetchone()
@@ -122,13 +133,8 @@ class FinanceService:
             if current.business_role and account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
                 raise ValueError("Choose an ordinary account for noncash assets.")
 
-            if current.account_type in ASSET_ACCOUNT_TYPES and account_type not in ASSET_ACCOUNT_TYPES:
-                if self.db.connection.execute(
-                    """SELECT 1 FROM asset_transactions asset JOIN transactions t ON t.id = asset.transaction_id
-                       WHERE t.account_id = ? LIMIT 1""",
-                    (account_id,),
-                ).fetchone():
-                    raise ValueError("Choose a noncash asset type for an account with recorded asset activity.")
+            if current.account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
+                self._check_asset_type_change(account_id, account_type)
 
             if opening_balance != current.opening_balance:
                 self._check_opening_balance_edit(account_id)
@@ -185,6 +191,20 @@ class FinanceService:
             raise ValueError(f"Account type must be one of: {', '.join(ACCOUNT_TYPES)}.")
 
         return normalized
+
+    def _check_asset_type_change(self, account_id: int, account_type: str) -> None:
+        incompatible = None if account_type not in ASSET_ACCOUNT_TYPES else (
+            "depreciation" if account_type == INTANGIBLE_ASSET else "amortization"
+        )
+        if self.db.connection.execute(
+            """SELECT 1 FROM asset_transactions asset JOIN transactions t ON t.id = asset.transaction_id
+               WHERE t.account_id = ? AND (? IS NULL OR asset.activity = ?) LIMIT 1""",
+            (account_id, incompatible, incompatible),
+        ).fetchone():
+            if incompatible is None:
+                raise ValueError("Choose a noncash asset type for an account with recorded asset activity.")
+
+            raise ValueError(f"This account's recorded {incompatible} is incompatible with {account_type}.")
 
     @staticmethod
     def _normalized_opening_balance(account_type: str, opening_balance: int) -> int:

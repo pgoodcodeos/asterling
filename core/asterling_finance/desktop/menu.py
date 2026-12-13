@@ -17,7 +17,7 @@ def menus():
             command("Check & Repair Database…", "files.repair"), command("Import File…", "imports.file"),
             command("Undo Last Import…", "imports.undo"), command("Undo Last Ordinary Change", "files.undo"),
             command("Export Current Account to CSV…", "files.export", mode="current"),
-            command("Export All Accounts to CSV…", "files.export", mode="all"),
+            command("Export All Non-Equity Accounts to CSV…", "files.export", mode="all"),
             command("Export Current Account to QFX…", "files.export", mode="qfx")],
         "Accounts": [command("New Account…", "ledger.account"),
             command("Edit Current Account…", "ledger.account", editing=True),

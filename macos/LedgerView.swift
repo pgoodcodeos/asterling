@@ -60,33 +60,37 @@ struct LedgerView: View {
                 HStack {
                     Text("Accounts").font(.system(size: 15, weight: .semibold))
                     Spacer()
-                    Button {
+                    Button("New Account", systemImage: "plus") {
                         model.request("ledger.account")
-                    } label: {
-                        Image(systemName: "plus")
-                    }.buttonStyle(.borderless).accessibilityLabel("New Account").help("New Account").disabled(
-                        actionsDisabled)
+                    }.labelStyle(.titleAndIcon).buttonStyle(.borderless).disabled(actionsDisabled)
                 }.padding(14)
-                List(selection: Binding(get: { model.selectedAccount }, set: model.selectAccount)) {
+                List(selection: Binding(get: { model.sidebarAccount }, set: model.selectSidebarAccount)) {
                     ForEach(accountGroups, id: \.type) { group in
                         Section(group.type) {
                             ForEach(group.accounts) { account in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(account.archived ? "\(account.name) · Archived" : account.name).font(
-                                        .system(size: 14, weight: .medium)
-                                    ).lineLimit(1)
-                                    Text(account.balance).font(.system(size: 13)).monospacedDigit().frame(
-                                        maxWidth: .infinity, alignment: .trailing)
-                                }.padding(.vertical, 4).tag(account.id).contextMenu {
+                                sidebarAccountRow(
+                                    account.archived ? "\(account.name) · Archived" : account.name,
+                                    balance: account.balance
+                                ).tag(SidebarAccount.ledger(account.id)).contextMenu {
                                     Button("Edit Account…") {
                                         model.request(
                                             "ledger.account", context: ["editing": true, "account": account.id])
                                     }
 
-                                    Button("Archive Account…") {
-                                        model.request("ledger.archive", context: ["account": account.id])
+                                    Button(account.archived ? "Restore Account…" : "Archive Account…") {
+                                        model.request("ledger.archive", context: ["account": account.id,
+                                            "restore": account.archived])
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if !model.equityAccounts.isEmpty {
+                        Section("Equity") {
+                            ForEach(model.equityAccounts) { account in
+                                sidebarAccountRow(account.name, balance: account.balance)
+                                    .help(account.name).tag(SidebarAccount.equity(account.id))
                             }
                         }
                     }
@@ -115,9 +119,18 @@ struct LedgerView: View {
         }
     }
 
+    private func sidebarAccountRow(_ name: String, balance: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+            Text(balance).font(.system(size: 13)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+        }.padding(.vertical, 4)
+    }
+
     private var detail: some View {
         Group {
-            if let account = model.account {
+            if let register = model.equityRegister, let id = register.equityRegisterID {
+                EquityLedgerView(model: model, register: register).id(id)
+            } else if let account = model.account {
                 if model.ledger.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
                         accountHeader(account) {}
@@ -142,16 +155,10 @@ struct LedgerView: View {
     private func accountHeader<Actions: View>(
         _ account: LedgerAccount, @ViewBuilder actions: () -> Actions
     ) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(account.name).font(.largeTitle.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                .help(account.name)
-            Spacer()
-            HStack(spacing: 8) {
-                Text(account.balanceCaption).foregroundStyle(.secondary)
-                Text(account.displayBalance).font(.title3.weight(.semibold)).monospacedDigit()
-            }.fixedSize().help("Pending entries count toward the balance. Voided entries have no effect on it.")
-            actions()
-        }
+        ledgerHeader(
+            name: account.name, balanceCaption: account.balanceCaption, balance: account.displayBalance,
+            balanceHelp: "Pending entries count toward the balance. Voided entries have no effect on it.",
+            actions: actions)
     }
 
     private var unavailableLedger: some View {
@@ -183,7 +190,7 @@ struct LedgerView: View {
             } else {
                 NativeTable(
                     data: model.ledger, selected: model.selectedTransactions, focus: model.revealed,
-                    savedTransactionID: model.saveConfirmation?.transactionID, fitLedgerColumns: true,
+                    savedTransactionID: model.saveConfirmation?.transactionID, ledgerStyle: true,
                     draftModel: model, navigateToDraft: !model.historicalLedger && !model.isFiltering,
                     select: { model.selectedTransactions = $0 }, activate: model.edit)
             }
@@ -192,11 +199,9 @@ struct LedgerView: View {
                 if !rows.isEmpty { transactionActions }
             }
         }.toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(placement: .primaryAction) {
                 Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }
                     .disabled(actionsDisabled || !model.canTransfer).help("Transfer money between accounts")
-                Button("New Transaction", systemImage: "plus", action: model.focusNewTransaction)
-                    .disabled(!model.canStartTransaction).help("Focus the transaction entry row (⇧⌘N)")
             }
         }
     }
@@ -240,7 +245,7 @@ struct LedgerView: View {
     }
 
     private var newTransactionForm: some View {
-        Button("New Transaction in Form…", action: model.openTransactionForm)
+        Button("New Transaction…", action: model.openTransactionForm)
             .disabled(!model.canStartTransaction)
     }
 
@@ -255,7 +260,7 @@ struct LedgerView: View {
                     Label("No Transactions", systemImage: "list.bullet.rectangle")
                 }
             } description: {
-                if !filtering {
+                if !filtering && !account.archived {
                     Text("Fill in the entry row and press Return.")
                 }
             } actions: {
@@ -265,7 +270,7 @@ struct LedgerView: View {
                             .buttonStyle(.borderedProminent).disabled(actionsDisabled)
                     }
 
-                    newTransactionForm
+                    if !account.archived { newTransactionForm }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -319,5 +324,88 @@ struct LedgerView: View {
                     .disabled(!model.commandAvailable(command, for: details))
             }
         }.menuOrder(.fixed).fixedSize().disabled(details.isEmpty)
+    }
+}
+
+private func ledgerHeader<Actions: View>(
+    name: String, balanceCaption: String, balance: String, balanceHelp: String, @ViewBuilder actions: () -> Actions
+) -> some View {
+    HStack(alignment: .firstTextBaseline) {
+        Text(name).font(.largeTitle.weight(.semibold)).lineLimit(1).truncationMode(.tail).help(name)
+        Spacer()
+        HStack(spacing: 8) {
+            Text(balanceCaption).foregroundStyle(.secondary)
+            Text(balance).font(.title3.weight(.semibold)).monospacedDigit()
+        }.fixedSize().help(balanceHelp)
+        actions()
+    }
+}
+
+private struct EquityLedgerView: View {
+    @ObservedObject var model: DesktopModel
+    let register: Workflow
+    @State private var selection: Set<Int> = []
+
+    var body: some View {
+        let table = register.table ?? [:]
+        let ids = table["ids"] as? [Int] ?? []
+        let selected = selection.count == 1 ? selection.first.flatMap { ids.contains($0) ? $0 : nil } : nil
+        let pageActions = register.buttons.filter { $0.action == "equity.register" && $0.context["equity"] != nil }
+        VStack(alignment: .leading, spacing: 12) {
+            ledgerHeader(
+                name: register.title, balanceCaption: "Posted balance", balance: register.postedBalance,
+                balanceHelp: "Includes posted entries."
+            ) {
+                Menu("Equity Actions") {
+                    ForEach(register.buttons.filter { $0.action != "equity.register" }) { command in
+                        Button(command.title) { model.invoke(command) }.disabled(!command.enabled)
+                    }
+                }.fixedSize()
+            }
+
+            if ids.isEmpty {
+                ContentUnavailableView {
+                    Label("No Posted Entries", systemImage: "list.bullet.rectangle")
+                } actions: {
+                    Button("Record Contribution…", action: recordContribution).buttonStyle(.borderedProminent)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                NativeTable(
+                    data: table, selected: selection, focus: ids.last, ledgerStyle: true, singleEntrySelection: true,
+                    select: { selection = $0 }, activate: openEntry)
+            }
+
+            if !pageActions.isEmpty || !ids.isEmpty {
+                HStack {
+                    ForEach(pageActions) { command in Button(command.title) { model.invoke(command) } }
+
+                    Spacer()
+                    if !ids.isEmpty {
+                        Button(selected.map { $0 > 0 } == true ? "Show in Ledger" : "Open Entry") {
+                            if let selected { openEntry(selected) }
+                        }.disabled(selected == nil)
+                    }
+                }
+            }
+        }.disabled(model.busy).toolbar {
+            if !ids.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Record Contribution…", action: recordContribution)
+                        .disabled(model.busy).help("Record a cash, asset, or expensed contribution")
+                }
+            }
+        }
+    }
+
+    private func recordContribution() {
+        guard let equity = register.equityRegisterID else { return }
+
+        model.request("assets.owner_contribution", context: ["equity": equity])
+    }
+
+    private func openEntry(_ id: Int) {
+        guard let equity = register.equityRegisterID else { return }
+
+        model.request("equity.entry", context: ["transaction": id, "equity": equity])
     }
 }

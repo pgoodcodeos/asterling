@@ -105,10 +105,29 @@ def test_equity_split_line_overrides_the_transaction_default_and_keeps_other_off
     assert finance.get_account(bank).balance == 4_000
     assert finance.get_account(savings).balance == 1_000
     assert business.owner_capital_balance(when) == -5_000
+    assert business.equity_account_balances() == [(1, "Owner Capital", -2_000), (partner, "Partner Capital", -3_000)]
 
     finance.update_transaction_flags([draw], state="voided")
     assert not business.journal.entries(when, when)
     assert business.owner_capital_balance(when) == 0
+
+
+def test_equity_account_totals_keep_large_signed_balances_and_empty_accounts_exact(finance):
+    business = finance.business
+    business.configure("Studio")
+    bank = finance.add_account("Bank", "Checking")
+    savings = finance.add_account("Savings", "Savings")
+    partner = business.save_equity_account("Partner Capital")
+    empty = business.save_equity_account("Empty Capital")
+    day = date(2026, 2, 10)
+    maximum = 2**63 - 1
+    business.record_cash_equity(bank, 1, day, maximum, "")
+    business.record_cash_equity(savings, 1, day, maximum, "")
+    business.transfer_equity(partner, 1, day, 1, "")
+
+    assert business.equity_account_balances() == [
+        (1, "Owner Capital", 2 * maximum + 1), (partner, "Partner Capital", -1), (empty, "Empty Capital", 0),
+    ]
 
 
 def test_posted_equity_splits_survive_duplicate_review(finance):

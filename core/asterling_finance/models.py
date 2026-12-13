@@ -6,9 +6,13 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Iterable
 
 CASH_ACCOUNT_TYPES = ("Checking", "Savings", "Cash")
-TANGIBLE_ASSET_TYPES = ("Equipment", "Vehicle", "Real Estate", "Other Tangible Asset")
-INTANGIBLE_ASSET_TYPES = ("Domain Name", "Other Intangible Asset")
-ASSET_ACCOUNT_TYPES = (*TANGIBLE_ASSET_TYPES, *INTANGIBLE_ASSET_TYPES)
+TANGIBLE_ASSET = "Tangible Asset"
+INTANGIBLE_ASSET = "Intangible Asset"
+ASSET_ACCOUNT_TYPES = (TANGIBLE_ASSET, INTANGIBLE_ASSET)
+LEGACY_ASSET_ACCOUNT_TYPES = {
+    "Equipment": TANGIBLE_ASSET, "Vehicle": TANGIBLE_ASSET, "Real Estate": TANGIBLE_ASSET,
+    "Other Tangible Asset": TANGIBLE_ASSET, "Domain Name": INTANGIBLE_ASSET, "Other Intangible Asset": INTANGIBLE_ASSET,
+}
 ACCOUNT_TYPES = ("Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", *ASSET_ACCOUNT_TYPES)
 LIABILITY_ACCOUNT_TYPES = frozenset({"credit card", "loan"})
 SYSTEM_CATEGORY_NAMES = frozenset({"transfer", "balance adjustment"})

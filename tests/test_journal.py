@@ -23,7 +23,7 @@ def test_owner_capital_and_earnings_reconcile_with_existing_posted_accounts(fina
     ledger = finance.business
     bank = finance.add_account("Bank", "Checking", 100_000)
     loan = finance.add_account("Loan", "Loan", 20_000)
-    equipment = finance.add_account("Computer", "Equipment")
+    equipment = finance.add_account("Computer", "Tangible Asset")
     first, last = date(2026, 1, 3), date(2026, 1, 31)
     cash = finance.add_transaction(bank, first, "Owner", 10_000, "Owner Contributions")
     contributed = finance.assets.record(equipment, first, "contribution", 30_000)
@@ -77,7 +77,7 @@ def test_owner_capital_and_earnings_reconcile_with_existing_posted_accounts(fina
 def test_owner_capital_period_uses_effective_asset_roles_and_exact_prior_balances(finance):
     business = finance.business
     bank = finance.add_account("Bank", "Checking", 1_000)
-    equipment = finance.add_account("Computer", "Equipment")
+    equipment = finance.add_account("Computer", "Tangible Asset")
     first, prior, end = date.min, date(2025, 12, 31), date(2026, 1, 1)
     large = 2**62
     finance.add_transaction(bank, first, "Owner", large, "Owner Contributions")

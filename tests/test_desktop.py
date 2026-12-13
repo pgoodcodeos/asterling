@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import subprocess
@@ -771,7 +772,7 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
 
 def test_asset_workflows_in_personal_and_business_books(desktop, tmp_path):
     bank = add_account(desktop, "Bank", "500")
-    asset = add_account(desktop, "Computer", kind="Equipment")
+    asset = add_account(desktop, "Computer", kind="Tangible Asset")
     when = "2026-02-01"
     with raises(ValueError, match="Configure a business"):
         open_form(desktop, "assets.owner_contribution")
@@ -791,11 +792,11 @@ def test_asset_workflows_in_personal_and_business_books(desktop, tmp_path):
 
     position = submit(desktop, open_form(desktop, "reports.run", mode="financial_position"), end=when)
     assert position["title"] == "Financial Position"
-    assert ["Assets", "Equipment", "Computer", "$125.00"] in position["table"]["rows"]
+    assert ["Assets", "Tangible Asset", "Computer", "$125.00"] in position["table"]["rows"]
     assert not desktop.service.business.name()
 
     submit(desktop, open_form(desktop, "manage.business"), name="Studio")
-    domain = add_account(desktop, "Existing Domain", kind="Domain Name")
+    domain = add_account(desktop, "Existing Domain", kind="Intangible Asset")
     note = tmp_path / "transfer.txt"
     note.write_text("Registration transferred to Studio", "utf-8")
     owner_contribution = open_form(desktop, "assets.owner_contribution", account=domain)
@@ -828,7 +829,7 @@ def test_asset_details_follow_linked_rows_and_reject_stale_valuation_edits(deskt
     from asterling_finance.assets import AssetValuation
 
     bank = add_account(desktop, "Bank")
-    asset = add_account(desktop, "Computer", "30", "Equipment")
+    asset = add_account(desktop, "Computer", "30", "Tangible Asset")
     when = date(2026, 2, 1)
     sale = desktop.service.assets.record(asset, when, "sale", 4_000, settlement_account_id=bank)
     receipt = desktop.service.transaction_splits(sale)[0].counterpart_id
@@ -897,7 +898,7 @@ def test_journal_title_and_postings_use_the_same_business_snapshot(desktop, monk
 
 
 def test_personal_asset_workflows_post_equity_and_depreciation(desktop):
-    asset = add_account(desktop, "Computer", kind="Equipment")
+    asset = add_account(desktop, "Computer", kind="Tangible Asset")
     picker = open_form(desktop, "assets.record", account=asset)
     options = {item["value"]: item["label"] for item in picker["fields"][0]["options"]}
     assert options["contribution"] == "Add Existing Asset"
@@ -953,24 +954,151 @@ def test_general_journal_reports_opening_entries_and_reveals_posted_sources(desk
     assert dispatch(desktop, "ledger.reveal", transaction=destination)["account"] == savings
 
 
+def test_account_creation_offers_equity_only_for_business_books(desktop):
+    setup = open_form(desktop, "ledger.account")
+    assert [option["value"] for option in setup["fields"][1]["options"]] == [
+        "Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", "Tangible Asset", "Intangible Asset",
+    ]
+    with raises(ValueError, match="Configure a business"):
+        dispatch(desktop, "ledger.account", values={"name": "Partner Capital", "type": "Equity"})
+
+    desktop.service.business.configure("Studio")
+    setup = open_form(desktop, "ledger.account")
+    assert any(option["value"] == "Equity" for option in setup["fields"][1]["options"])
+    for spec in setup["fields"][2:]:
+        assert spec["visible_when"] == "type" and "Equity" not in spec["visible_values"]
+
+    capital = submit(desktop, setup, name="Partner Capital", type="Equity", balance="123", setup="file")
+    assert capital["title"] == "Partner Capital" and capital["posted_balance"] == "$0.00"
+    assert not desktop.service.list_accounts()
+    bank = add_account(desktop, "Bank")
+    editor = open_form(desktop, "ledger.account", account=bank, editing=True)
+    assert not any(option["value"] == "Equity" for option in editor["fields"][1]["options"])
+
+
+def test_archived_account_blocks_new_entries_and_restore_preselects_the_requested_account(desktop):
+    first = add_account(desktop, "First")
+    second = add_account(desktop, "Second")
+    new = open_form(desktop, "ledger.new_transaction", account=second)
+    for account in (first, second):
+        desktop.service.set_account_archived(account, True)
+
+    with raises(ValueError, match="Restore this account"):
+        open_form(desktop, "ledger.new_transaction", account=second)
+
+    with raises(ValueError, match="Restore this account"):
+        submit(desktop, new, date="2026-02-10", payee="Deposit", credit="5")
+
+    assert not desktop.service.transactions(second)
+    restore = open_form(desktop, "ledger.archive", account=second, restore=True)
+    assert restore["fields"][0]["value"] == str(second)
+    submit(desktop, restore)
+    submit(desktop, new, date="2026-02-10", payee="Deposit", credit="5")
+    assert desktop.service.get_account(second).balance == 500
+
+
+def test_contribution_guide_only_offers_available_workflows(desktop):
+    business = desktop.service.business
+    business.configure("Studio", seed_categories=False)
+    owner = dispatch(desktop, "equity.register", equity=1)
+    cash_button = next(button for button in owner["buttons"] if button["action"] == "equity.cash")
+    assert not cash_button["enabled"]
+    with raises(ValueError, match="Add a cash, bank, or noncash asset account"):
+        open_form(desktop, "assets.owner_contribution")
+
+    add_account(desktop, "Bank")
+    treatment = open_form(desktop, "assets.owner_contribution")["fields"][0]
+    assert treatment["value"] == "cash"
+    assert [option["value"] for option in treatment["options"]] == ["cash"]
+    add_account(desktop, "Laptop", kind="Tangible Asset")
+    business.configure("Studio")
+    treatment = open_form(desktop, "assets.owner_contribution")["fields"][0]
+    assert [option["value"] for option in treatment["options"]] == ["cash", "asset", "expense"]
+
+
+def test_stale_equity_register_does_not_commit_a_reclassification(desktop):
+    business = desktop.service.business
+    business.configure("Studio")
+    partner = business.save_equity_account("Partner")
+    temporary = business.save_equity_account("Temporary")
+    transfer = open_form(desktop, "equity.transfer", equity=temporary)
+    with desktop.database.connection:
+        desktop.database.connection.execute("DELETE FROM equity_accounts WHERE id = ?", (temporary,))
+
+    with raises(ValueError, match="Choose an existing equity account"):
+        submit(desktop, transfer, source="1", destination=str(partner), date="2026-02-10", amount="25")
+
+    assert not desktop.database.connection.execute("SELECT id FROM equity_transfers").fetchall()
+
+
+def test_equity_register_pages_through_same_day_entries_and_exports_complete_history(desktop, tmp_path):
+    desktop.ledger_page_size = 2
+    business = desktop.service.business
+    business.configure("Studio")
+    bank = add_account(desktop, "Bank")
+    day = date(2026, 2, 10)
+    opening = business.record_cash_equity(bank, 1, date(2026, 2, 9), 1_000, "Earlier")
+    first = business.record_cash_equity(bank, 1, day, 2_000, "First contribution")
+    second = business.record_cash_equity(bank, 1, day, 3_000, "Second contribution")
+    owner = dispatch(desktop, "equity.register", equity=1)
+    assert not next(button for button in owner["buttons"] if button["action"] == "equity.transfer")["enabled"]
+    partner = business.save_equity_account("Partner Capital")
+    transfer = business.transfer_equity(1, partner, day, 500, "=formula")
+
+    latest = dispatch(desktop, "equity.register", equity=1)
+    assert latest["table"]["ids"] == [second, -transfer]
+    assert latest["posted_balance"] == "$55.00"
+    older = next(button for button in latest["buttons"] if button["title"] == "Older Entries")
+    earlier = dispatch(desktop, older["action"], **older["context"])
+    assert earlier["table"]["ids"] == [opening, first]
+    assert earlier["table"]["rows"][-1][3] == "$30.00"
+    assert earlier["posted_balance"] == "$55.00"
+    assert any(button["title"] == "Newest Entries" for button in earlier["buttons"])
+    assert not any(button["title"] == "Older Entries" for button in earlier["buttons"])
+
+    export = open_form(desktop, "equity.export", equity=1)
+    destination = tmp_path / "equity.csv"
+    submit(desktop, export, start=str(day), end=str(day), path=str(destination))
+    with destination.open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.reader(stream))
+
+    assert rows[0] == latest["table"]["headers"]
+    assert [row[2:] for row in rows[1:]] == [
+        ["20.00", "30.00", "First contribution"], ["30.00", "60.00", "Second contribution"],
+        ["-5.00", "55.00", "'=formula"],
+    ]
+
+
 def test_equity_registers_and_reclassifications_reconcile_with_cash_and_journal(desktop):
     with raises(ValueError, match="Configure a business"):
         open_form(desktop, "equity.register")
 
+    assert dispatch(desktop, "dashboard")["equity_accounts"] == []
     submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    assert dispatch(desktop, "dashboard")["equity_accounts"] == [
+        {"id": 1, "name": "Owner Capital", "balance": "$0.00"},
+    ]
     bank = add_account(desktop, "Bank")
     register = open_form(desktop, "equity.register")
     owner = submit(desktop, register)
     assert owner["title"] == "Owner Capital"
+    assert owner["equity_register_id"] == 1
     assert owner["detail"] == "Posted balance $0.00"
     partner = submit(desktop, open_form(desktop, "equity.account"), name="Partner Capital")
     partner_id = next(row["id"] for row in desktop.service.business.equity_accounts() if row["name"] == partner["title"])
+    assert partner["equity_accounts"] == [
+        {"id": 1, "name": "Owner Capital", "balance": "$0.00"},
+        {"id": partner_id, "name": "Partner Capital", "balance": "$0.00"},
+    ]
     cash = open_form(desktop, "equity.cash", equity=partner_id)
     saved = submit(desktop, cash, account=str(bank), date="2026-02-10", amount="100", memo="Funding")
     assert saved["kind"] == "dashboard"
     assert saved["account"] == bank
     assert saved["net"] == "$100.00"
+    assert [account["balance"] for account in saved["equity_accounts"]] == ["$0.00", "$100.00"]
     partner = saved["followup"]
+    assert "equity_accounts" not in partner
+    assert partner["equity_register_id"] == partner_id
     assert partner["detail"] == "Posted balance $100.00"
     cash_id, = partner["table"]["ids"]
     assert dispatch(desktop, "equity.entry", transaction=cash_id)["account"] == bank
@@ -979,9 +1107,11 @@ def test_equity_registers_and_reclassifications_reconcile_with_cash_and_journal(
     transfer = open_form(desktop, "equity.transfer", equity=partner_id)
     partner = submit(desktop, transfer, date="2026-02-12", amount="30", memo="Reclassify")
     assert partner["detail"] == "Posted balance $60.00"
+    assert [account["balance"] for account in partner["equity_accounts"]] == ["$30.00", "$60.00"]
     assert submit(desktop, register)["detail"] == "Posted balance $30.00"
     transfer_id = partner["table"]["ids"][-1]
-    detail = dispatch(desktop, "equity.entry", transaction=transfer_id)
+    detail = dispatch(desktop, "equity.entry", transaction=transfer_id, equity=1)
+    assert "equity_register_id" not in detail
     assert detail["table"]["rows"] == [["Partner Capital", "$30.00", ""], ["Owner Capital", "", "$30.00"]]
 
     journal = open_form(desktop, "reports.run", mode="journal")
@@ -994,14 +1124,44 @@ def test_equity_registers_and_reclassifications_reconcile_with_cash_and_journal(
     assert desktop.service.get_account(bank).balance == 9_000
     assert desktop.service.business.profit_and_loss(date(2026, 2, 1), date(2026, 2, 28)).summary.net == 0
 
-    edit = open_form(desktop, "equity.transfer", transaction=transfer_id)
-    partner = submit(desktop, edit, amount="35")
-    assert partner["table"]["ids"][-1] == transfer_id
-    assert partner["detail"] == "Posted balance $55.00"
-    delete = open_form(desktop, "equity.delete", transaction=transfer_id)
-    assert submit(desktop, delete)["detail"] == "Posted balance $90.00"
+    edit_command, delete_command = detail["buttons"]
+    edit = open_form(desktop, edit_command["action"], **edit_command["context"])
+    owner = submit(desktop, edit, amount="35")
+    assert owner["equity_register_id"] == 1
+    assert owner["table"]["ids"][-1] == transfer_id
+    assert owner["detail"] == "Posted balance $35.00"
+    delete = open_form(desktop, delete_command["action"], **delete_command["context"])
+    assert submit(desktop, delete)["detail"] == "Posted balance $0.00"
     dispatch(desktop, "files.undo")
+    sidebar = dispatch(desktop, "dashboard")["equity_accounts"]
+    assert [account["balance"] for account in sidebar] == ["$35.00", "$55.00"]
     assert submit(desktop, register)["detail"] == "Posted balance $35.00"
+
+
+def test_equity_register_combines_split_lines_for_the_same_transaction(desktop):
+    service = desktop.service
+    service.business.configure("Studio")
+    bank = add_account(desktop, "Bank")
+    when = date(2026, 2, 10)
+    deposit = service.add_transaction(bank, when, "Funding", 1_000, "Uncategorized")
+    service.set_transaction_splits(deposit, (
+        TransactionSplit("", 600, equity_account_id=1), TransactionSplit("", 400, equity_account_id=1),
+    ))
+
+    register = dispatch(desktop, "equity.register", equity=1)
+    assert register["table"]["ids"] == [deposit]
+    assert register["table"]["rows"] == [[str(when), "Funding", "$10.00", "$10.00", ""]]
+    entry, = service.business.journal.entries(when, when)
+    assert [posting.amount for posting in entry.postings] == [1_000, -600, -400]
+
+    pending = service.add_transaction(bank, when, "Pending contribution", 3_000, "Owner Contributions")
+    voided = service.add_transaction(bank, when, "Voided contribution", 2_000, "Owner Contributions")
+    service.update_transaction_flags([pending], state="pending")
+    service.update_transaction_flags([voided], state="voided")
+    service.add_transaction(bank, when, "Owner draw", -2_000, "Owner Draws")
+    sidebar, = dispatch(desktop, "dashboard")["equity_accounts"]
+    assert sidebar["balance"] == "-$10.00"
+    assert dispatch(desktop, "equity.register", equity=1)["posted_balance"] == sidebar["balance"]
 
 
 def test_equity_rename_rejects_stale_names_and_refreshes_ledger_splits(desktop):
@@ -1021,6 +1181,10 @@ def test_equity_rename_rejects_stale_names_and_refreshes_ledger_splits(desktop):
     current = open_form(desktop, "equity.account", equity=partner, account=bank)
     saved = submit(desktop, current, name="Member Capital")
     assert saved["kind"] == "dashboard"
+    assert saved["equity_accounts"] == [
+        {"id": 1, "name": "Owner Capital", "balance": "$1.00"},
+        {"id": partner, "name": "Member Capital", "balance": "$9.00"},
+    ]
     assert "Equity: Member Capital" in saved["ledger"]["details"][0]["split_categories"]
     assert saved["followup"]["title"] == "Member Capital"
 
@@ -1104,18 +1268,21 @@ def test_one_bank_deposit_can_credit_two_equity_accounts(desktop):
 
 def test_guided_noncash_and_expensed_contributions_use_selected_equity_account(desktop):
     submit(desktop, open_form(desktop, "manage.business"), name="Studio")
-    equipment = add_account(desktop, "Computer", kind="Equipment")
+    equipment = add_account(desktop, "Computer", kind="Tangible Asset")
     ledger = desktop.service.business
     partner = ledger.save_equity_account("Partner Capital")
-    contribution = open_form(desktop, "assets.owner_contribution", account=equipment)
+    contribution = open_form(desktop, "assets.owner_contribution", account=equipment, equity=partner)
     asset = submit(desktop, contribution, treatment="asset")
-    submit(desktop, asset, date="2026-02-10", amount="60", equity=str(partner))
+    assert next(item for item in asset["fields"] if item["key"] == "equity")["value"] == str(partner)
+    submit(desktop, asset, date="2026-02-10", amount="60")
     expense = submit(desktop, contribution, treatment="expense")
+    assert next(item for item in expense["fields"] if item["key"] == "equity")["value"] == str(partner)
     category = next(key for key, name, _ in ledger.category_roles() if name == "Professional Fees")
-    submit(desktop, expense, date="2026-02-10", payee="Vendor", amount="15", category=str(category), equity=str(partner))
+    submit(desktop, expense, date="2026-02-10", payee="Vendor", amount="15", category=str(category))
 
     register = dispatch(desktop, "equity.register", equity=partner)
     assert register["detail"] == "Posted balance $75.00"
+    assert [account["balance"] for account in register["equity_accounts"]] == ["$0.00", "$75.00"]
     assert desktop.service.get_account(equipment).balance == 6_000
     when = date(2026, 2, 10)
     assert ledger.profit_and_loss(when, when).summary.net == -1_500

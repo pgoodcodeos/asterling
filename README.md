@@ -45,7 +45,7 @@ sha256sum --check --ignore-missing SHA256SUMS-linux.txt
 Once the check reports `OK` for the `.deb`, install it using the filename you downloaded.
 
 ```sh
-sudo apt install ./asterling-finance_0.2.0_all.deb
+sudo apt install ./asterling-finance_0.3.0_all.deb
 ```
 
 Launch **ASterling Finance** from your application menu. If you use the source archive, check that it is marked `OK` by the same checksum command before extracting it. See the [source installation instructions](CONTRIBUTING.md#install-linux-from-source).
@@ -59,6 +59,8 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 5. **Review your finances.** Open **Reports** to see balances, spending, and cash flow. Export reports as PDF, HTML, or CSV.
 
 ## Your data and backups
+
+When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database.
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 

@@ -362,10 +362,13 @@ class Session:
                     }
                     for account in accounts
                 ]
+                business = self.service.business
+                business_name, default_report = business.settings()
                 result.update(menus=menus(), accounts=visible, path=str(self.database.path),
+                    equity_accounts=equity.equity_accounts_payload(business) if business_name else [],
                     assets=cents_to_dollars(assets), liabilities=cents_to_dollars(liabilities),
-                    net=cents_to_dollars(assets + liabilities), business=self.service.business.name() or "",
-                    business_default=self.service.business.default_report_enabled())
+                    net=cents_to_dollars(assets + liabilities), business=business_name or "",
+                    business_default=default_report)
                 available = {item.id for item in accounts}
                 archived = context.get("show_archived")
                 if archived is not None and archived not in available:

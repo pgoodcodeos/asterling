@@ -407,8 +407,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.new.set_visible(item is not None)
         self.account_name.set_text(item.info["name"] if item else "")
         self.balance.set_text(f"{item.info['balance_caption']}   {item.info['display_balance']}" if item else "")
-        self.quick = self.entry_drafts.get(self.app.account)
-        if item and self.quick is None:
+        self.quick = None if self.is_archived else self.entry_drafts.get(self.app.account)
+        if item and not self.is_archived and self.quick is None:
             self.quick = QuickEntry(self.app)
             self.entry_drafts[self.app.account] = self.quick
 
@@ -437,9 +437,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if show_empty:
             filtered = bool(self.app.query) or self.app.status != "All"
             self.clear_button.set_visible(filtered)
-            self.empty_text.set_text(
-                "No matching transactions." if filtered else "No transactions yet. Add one or import a statement."
-            )
+            if self.is_archived:
+                self.empty_text.set_text("Restore this account to add transactions.")
+            else:
+                self.empty_text.set_text(
+                    "No matching transactions." if filtered else "No transactions yet. Add one or import a statement.")
 
         show_newest = loaded and self.historical
         show_older = loaded and bool(self.older)
@@ -484,7 +486,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.new_account.set_sensitive(available)
         self.empty_new_account.set_sensitive(available)
         self.import_button.set_sensitive(available)
-        self.transaction_form.set_enabled(available and account)
+        self.transaction_form.set_enabled(available and account and not self.is_archived)
         self.edit.set_label("Edit Original Split…" if split_allocation else "Edit")
         if linked:
             edit_help = "To change a linked transfer, delete it and record it again."
@@ -582,7 +584,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         action = command["action"]
         context = command.get("context", {})
         if action == "ledger.new_transaction":
-            return self.has_account_ledger
+            return self.has_account_ledger and not self.is_archived
 
         if action == "ledger.reconcile":
             return self.has_account_ledger and not self.is_archived
@@ -754,7 +756,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         # Retire the accelerator before its menu item is hidden.
         self._update_profit_shortcut(bool(self.business and response["business_default"]))
         if menus_loaded and business_changed:
-            for name in ("Reports", "Manage"):
+            for name in ("Accounts", "Reports", "Manage"):
                 self._refresh_menu(name)
 
         if self.statuses != response["statuses"]:

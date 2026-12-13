@@ -104,7 +104,7 @@ struct FileMenu: View {
     static let documentGroups = [
         ["Save As…"],
         ["Import File…", "Undo Last Import…"],
-        ["Export All Accounts to CSV…", "Export Current Account to CSV…", "Export Current Account to QFX…"],
+        ["Export All Non-Equity Accounts to CSV…", "Export Current Account to CSV…", "Export Current Account to QFX…"],
         ["Back Up Database…", "Check & Repair Database…", "Restore Database…"]
     ]
     private static let shortcuts = ["New Database…": KeyboardShortcut("n"), "Open…": KeyboardShortcut("o")]
@@ -146,12 +146,13 @@ struct DesktopMenu: View {
         MenuGroups(groups: groups, id: \.id) { command in
             switch command.action {
             case "ledger.new_transaction":
-                Button("New Transaction", action: model.focusNewTransaction).keyboardShortcut(
+                Button("Focus Transaction Entry Row", action: model.focusNewTransaction).keyboardShortcut(
                     "n", modifiers: [.command, .shift]
                 ).disabled(!model.canStartTransaction)
-                Button("New Transaction in Form…", action: model.openTransactionForm)
+                Button("New Transaction…", action: model.openTransactionForm)
                     .disabled(!model.canStartTransaction)
             case "ledger.search": menuButton(command).keyboardShortcut("f")
+            case "equity.register": menuButton(command, title: "Equity Accounts")
             case "reports.run" where model.businessDefault && command.context["mode"] as? String == "profit":
                 menuButton(command).keyboardShortcut("r", modifiers: [.command, .shift])
             default:

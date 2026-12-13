@@ -21,11 +21,11 @@ def test_business_asset_lifecycle_reconciles_position_equity_cash_and_profit(fin
     business.configure("Studio")
     cash = finance.add_account("Checking", "Checking", 250_000)
     card = finance.add_account("Card", "Credit Card")
-    equipment = finance.add_account("Shop Equipment", "Equipment")
-    laptop = finance.add_account("Laptop", "Equipment")
-    domain = finance.add_account("Existing Domain", "Domain Name")
-    vehicle = finance.add_account("Vehicle", "Vehicle")
-    retired = finance.add_account("Retired Equipment", "Other Tangible Asset")
+    equipment = finance.add_account("Shop Equipment", "Tangible Asset")
+    laptop = finance.add_account("Laptop", "Tangible Asset")
+    domain = finance.add_account("Existing Domain", "Intangible Asset")
+    vehicle = finance.add_account("Vehicle", "Tangible Asset")
+    retired = finance.add_account("Retired Equipment", "Tangible Asset")
     start, end = date(2026, 1, 1), date(2026, 1, 31)
     earlier = date(2025, 12, 31)
 
@@ -70,9 +70,9 @@ def test_business_asset_lifecycle_reconciles_position_equity_cash_and_profit(fin
     assert finance.get_account(card).balance == -9_000
 
     position = business_reports.financial_position(business, end)
-    assert ("Assets", "Equipment", "Shop Equipment", "$100.00") in position.rows
-    assert ("Assets", "Domain Name", "Existing Domain", "$0.00") in position.rows
-    assert ("Assets", "Vehicle", "Vehicle", "$120.00") in position.rows
+    assert ("Assets", "Tangible Asset", "Shop Equipment", "$100.00") in position.rows
+    assert ("Assets", "Intangible Asset", "Existing Domain", "$0.00") in position.rows
+    assert ("Assets", "Tangible Asset", "Vehicle", "$120.00") in position.rows
     assert position.net == 285_000
 
     cash_flow = business_reports.business_cash_flow(business, start, end)
@@ -112,7 +112,7 @@ def test_business_asset_lifecycle_reconciles_position_equity_cash_and_profit(fin
 @parametrize("proceeds", [3_000, 5_000, 7_000])
 def test_personal_asset_sale_uses_book_value_and_full_proceeds(finance, proceeds):
     cash = finance.add_account("Wallet", "Cash", 10_000)
-    asset = finance.add_account("Camera", "Equipment")
+    asset = finance.add_account("Camera", "Tangible Asset")
     day = date(2026, 2, 1)
     finance.assets.record(asset, day, "purchase", 5_000, settlement_account_id=cash)
     sale = finance.assets.record(asset, day, "sale", proceeds, settlement_account_id=cash)
@@ -132,7 +132,7 @@ def test_personal_asset_sale_uses_book_value_and_full_proceeds(finance, proceeds
 
 def test_asset_state_changes_keep_sale_postings_together(finance):
     cash = finance.add_account("Cash", "Cash")
-    asset = finance.add_account("Printer", "Equipment", 5_000)
+    asset = finance.add_account("Printer", "Tangible Asset", 5_000)
     day = date(2026, 2, 1)
     sale = finance.assets.record(asset, day, "sale", 7_000, settlement_account_id=cash)
     cash_receipt = finance.transaction_splits(sale)[0].counterpart_id
@@ -154,7 +154,7 @@ def test_asset_state_changes_keep_sale_postings_together(finance):
 
 def test_asset_settlements_match_statement_rows_and_do_not_link_owner_property_transfers(finance):
     bank = finance.add_account("Bank", "Checking", 10_000)
-    asset = finance.add_account("Camera", "Equipment")
+    asset = finance.add_account("Camera", "Tangible Asset")
     bought, sold = date(2026, 2, 1), date(2026, 2, 5)
     finance.assets.record(asset, bought, "purchase", 5_000, settlement_account_id=bank, payee="Camera Store")
     finance.assets.record(asset, sold, "sale", 7_000, settlement_account_id=bank, payee="C. Buyer")
@@ -176,7 +176,7 @@ def test_asset_settlements_match_statement_rows_and_do_not_link_owner_property_t
 def test_asset_validation_uses_posted_book_value_and_preserves_existing_activity(finance):
     old = finance.add_account("Other", "Other", 4_000)
     cash = finance.add_account("Cash", "Cash")
-    domain = finance.add_account("Website", "Other Intangible Asset")
+    domain = finance.add_account("Website", "Intangible Asset")
     day = date(2026, 2, 1)
     entry = finance.assets.record(domain, day, "contribution", 10_000)
     assert finance.assets.details(entry).valuation == AssetValuation()
@@ -211,7 +211,7 @@ def test_asset_validation_uses_posted_book_value_and_preserves_existing_activity
 
 def test_changes_cannot_leave_a_later_reduction_without_book_value(finance):
     bank = finance.add_account("Bank", "Checking", 40_000)
-    asset = finance.add_account("Camera", "Equipment")
+    asset = finance.add_account("Camera", "Tangible Asset")
     first, middle, last = [date(2026, 4, day) for day in (1, 5, 10)]
     purchase = finance.assets.record(asset, first, "purchase", 10_000, settlement_account_id=bank)
     group = finance.get_transaction(purchase).transfer_group
@@ -239,7 +239,7 @@ def test_changes_cannot_leave_a_later_reduction_without_book_value(finance):
 
 
 def test_removing_or_redating_an_asset_credit_preserves_reductions(finance):
-    asset = finance.add_account("Domain", "Domain Name", 200)
+    asset = finance.add_account("Domain", "Intangible Asset", 200)
     first, last, after = [date(2026, 4, day) for day in (1, 10, 20)]
     credit = finance.assets.record(asset, first, "contribution", 500)
     finance.assets.record(asset, last, "amortization", 650)
@@ -247,7 +247,7 @@ def test_removing_or_redating_an_asset_credit_preserves_reductions(finance):
         finance.update_transaction(credit, after, "Owner", 500, "Asset Contribution")
 
     with raises(ValueError, match="posted asset balance"):
-        finance.update_account(asset, "Domain", "Domain Name", 100)
+        finance.update_account(asset, "Domain", "Intangible Asset", 100)
 
     assert finance.get_transaction(credit).date == first
     assert finance.get_account(asset).opening_balance == 200
@@ -256,7 +256,7 @@ def test_removing_or_redating_an_asset_credit_preserves_reductions(finance):
 
 def test_split_and_import_undo_keep_the_basis_of_later_disposals(finance):
     bank = finance.add_account("Bank", "Checking")
-    asset = finance.add_account("Camera", "Equipment")
+    asset = finance.add_account("Camera", "Tangible Asset")
     first, last = date(2026, 4, 1), date(2026, 4, 10)
     entry = finance.add_transaction(bank, first, "Vendor", -5_500, "Supplies")
     finance.set_transaction_splits(entry, (
@@ -283,7 +283,7 @@ def test_split_and_import_undo_keep_the_basis_of_later_disposals(finance):
 
 
 def test_duplicate_merge_cannot_discard_asset_metadata_and_label_names_are_respected(finance):
-    asset = finance.add_account("Laptop", "Equipment")
+    asset = finance.add_account("Laptop", "Tangible Asset")
     day = date(2026, 4, 1)
     finance.add_label("Asset Contribution")
     finance.add_label("Asset Contribution (2)")
@@ -305,12 +305,12 @@ def test_duplicate_merge_cannot_discard_asset_metadata_and_label_names_are_respe
 
 def test_transfer_verification_and_renames_preserve_asset_statement_payees(finance):
     bank = finance.add_account("Bank", "Checking")
-    asset = finance.add_account("Camera", "Equipment")
+    asset = finance.add_account("Camera", "Tangible Asset")
     day = date(2026, 4, 1)
     purchase = finance.assets.record(asset, day, "purchase", 500, settlement_account_id=bank, payee="Shop")
     sale = finance.assets.record(asset, day, "sale", 700, settlement_account_id=bank, payee="Buyer")
     finance.update_account(bank, "Renamed Bank", "Checking", 0)
-    finance.update_account(asset, "Renamed Camera", "Equipment", 0)
+    finance.update_account(asset, "Renamed Camera", "Tangible Asset", 0)
     finance.verify_and_repair_transfer_links()
     payment = finance.transfer_entry_id(finance.get_transaction(purchase).transfer_group, bank)
     receipt = finance.transaction_splits(sale)[0].counterpart_id
@@ -327,9 +327,9 @@ def test_retyping_other_preserves_history_and_generic_transfers_are_not_reported
     asset = finance.add_account("Existing Account", "Other")
     group = finance.create_transfer(bank, asset, day, 500)
     entry = finance.get_transaction(finance.transfer_entry_id(group, asset))
-    finance.update_account(asset, "Existing Account", "Equipment", 0)
+    finance.update_account(asset, "Existing Account", "Tangible Asset", 0)
     assert finance.get_transaction(entry.id) == entry
-    assert ("Assets", "Equipment", "Existing Account", "$5.00") in (
+    assert ("Assets", "Tangible Asset", "Existing Account", "$5.00") in (
         business_reports.financial_position(finance.business, day).rows
     )
     cash = dict(business_reports.business_cash_flow(finance.business, day, day).series)
@@ -338,7 +338,23 @@ def test_retyping_other_preserves_history_and_generic_transfers_are_not_reported
     finance.business.configure("Studio", seed_categories=False)
     special = finance.business.add_marketplace_account("Marketplace")
     with raises(ValueError, match="ordinary account"):
-        finance.update_account(special, "Marketplace", "Equipment", 0)
+        finance.update_account(special, "Marketplace", "Tangible Asset", 0)
+
+
+@parametrize("initial,new,activity", [
+    ("Tangible Asset", "Intangible Asset", "depreciation"),
+    ("Intangible Asset", "Tangible Asset", "amortization"),
+])
+def test_asset_type_cannot_conflict_with_recorded_expense_activity(finance, initial, new, activity):
+    asset = finance.add_account("Asset", initial, 500)
+    entry = finance.assets.record(asset, date(2026, 4, 1), activity, 100)
+
+    with raises(ValueError, match=f"recorded {activity} is incompatible"):
+        finance.update_account(asset, "Asset", new, 500)
+
+    assert finance.get_account(asset).account_type == initial
+    assert finance.get_account(asset).balance == 400
+    assert finance.assets.details(entry).activity == activity
 
 
 load_tests = make_load_tests(globals())

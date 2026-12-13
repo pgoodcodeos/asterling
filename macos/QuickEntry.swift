@@ -175,8 +175,18 @@ struct QuickEntry: View {
 
     var body: some View {
         let editing = transaction != nil
-        let readyToFocus = draft.focusPayee && model.workflow == nil && !model.busy
-        Group { if standalone { standaloneFields } else { alignedFields } }.frame(height: Self.lineHeight * 2).overlay(
+        let archived = !editing && model.account?.archived == true
+        let readyToFocus = draft.focusPayee && model.workflow == nil && !model.busy && !archived
+        Group {
+            if archived {
+                Text("Restore this account to add transactions.").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
+            } else if standalone {
+                standaloneFields
+            } else {
+                alignedFields
+            }
+        }.frame(height: Self.lineHeight * 2).overlay(
             alignment: .bottom
         ) { Color.accentColor.opacity(0.45).frame(height: 1) }.font(.system(size: 12)).disabled(
             model.busy || (!editing && model.inlineTransaction != nil)
@@ -265,11 +275,16 @@ struct QuickEntry: View {
 
     private var creditEditor: some View { editor(model.account?.creditLabel ?? "Credit", "credit", money: true) }
 
+    private var hasDraftInput: Bool {
+        draft.fields.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
     private var submitButtons: some View {
         HStack(spacing: 8) {
             Button(transaction == nil ? "Add" : "Save", action: submit).foregroundStyle(
                 transaction == nil ? Color.accentColor : Color.primary
             ).help(transaction == nil ? "Add transaction (Return)" : "Save transaction (Return)")
+                .disabled(transaction == nil && !hasDraftInput)
             if transaction != nil { Button("Cancel", action: model.cancelInlineEdit).help("Cancel edit (Escape)") }
         }.buttonStyle(.borderless)
     }
@@ -320,7 +335,7 @@ struct QuickEntry: View {
     private func submit() {
         if transaction != nil {
             model.saveInlineEdit()
-        } else if draft.fields.values.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        } else if hasDraftInput {
             model.request("ledger.new_transaction", values: draft.values, context: ["quick": true])
         }
     }

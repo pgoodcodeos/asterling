@@ -47,12 +47,17 @@ class WorkflowWindow(Gtk.Window):
         if response.get("table"):
             table = response["table"]
             action = table.get("action")
+            entry_context = {}
+            if action == "equity.entry" and "equity_register_id" in response:
+                entry_context["equity"] = response["equity_register_id"]
+
+            def open_result(identity):
+                self.app.request(action, context={**entry_context, "transaction": identity})
+
             if action in {"ledger.reveal", "equity.entry"}:
                 show_result = button(
                     "Show in Ledger" if action == "ledger.reveal" else "Open Entry",
-                    lambda: self.app.request(action, context={"transaction": selected_result[0]})
-                    if len(selected_result) == 1
-                    else None,
+                    lambda: open_result(selected_result[0]) if len(selected_result) == 1 else None,
                     classes=("suggested-action",),
                 )
                 show_result.set_sensitive(False)
@@ -63,9 +68,7 @@ class WorkflowWindow(Gtk.Window):
 
             rows = NativeTable(
                 table,
-                on_activate=(lambda identity: self.app.request(action, context={"transaction": identity}))
-                if action
-                else None,
+                on_activate=open_result if action else None,
                 on_select=select_result if show_result else None,
             )
             view.append(scroller(rows, minimum=160))
@@ -82,6 +85,7 @@ class WorkflowWindow(Gtk.Window):
                 if spec.get("hint"):
                     hint = label(spec["hint"], secondary=True)
                     hint.set_wrap(True)
+                    self._bind_visibility(hint, spec, selectors)
                     items.append(hint)
 
             form_scroll = scroller(items, minimum=min(360, max(85, len(fields) * 53)))
@@ -116,7 +120,9 @@ class WorkflowWindow(Gtk.Window):
                 min_children_per_line=1, max_children_per_line=3)
 
         for item in commands:
-            actions.append(button(item["title"], lambda command=item: self.app.invoke(command)))
+            control = button(item["title"], lambda command=item: self.app.invoke(command))
+            control.set_sensitive(item.get("enabled", True))
+            actions.append(control)
 
         if actions is not footer:
             action_scroll = scroller(actions, minimum=80)
@@ -183,10 +189,10 @@ class WorkflowWindow(Gtk.Window):
 
         control, signal = selectors[key]
         read_value = self.inputs[key]
-        expected = spec.get("visible_value", True)
+        allowed = spec.get("visible_values", (spec.get("visible_value", True),))
 
         def update_visibility(*_):
-            widget.set_visible(read_value() == expected)
+            widget.set_visible(read_value() in allowed)
 
         update_visibility()
         control.connect(signal, update_visibility)
