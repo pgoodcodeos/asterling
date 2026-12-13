@@ -990,6 +990,11 @@ def test_archived_account_blocks_new_entries_and_restore_preselects_the_requeste
         submit(desktop, new, date="2026-02-10", payee="Deposit", credit="5")
 
     assert not desktop.service.transactions(second)
+    edit = open_form(desktop, "ledger.account", account=second, editing=True)
+    edited = submit(desktop, edit, name="Renamed")
+    assert edited["account"] == second
+    assert [(item["name"], item["type"]) for item in edited["accounts"]] == [("Renamed", "Checking · Archived")]
+
     restore = open_form(desktop, "ledger.archive", account=second, restore=True)
     assert restore["fields"][0]["value"] == str(second)
     submit(desktop, restore)

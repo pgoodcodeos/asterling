@@ -2,12 +2,14 @@
 
 import tempfile
 import unittest
+from concurrent.futures import Future
 from datetime import date
 from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+from asterling_finance.database import Database
 from asterling_finance.models import TransactionSplit
 
 try:
@@ -84,9 +86,13 @@ class GtkTests(unittest.TestCase):
         self.app.window.update(response, {})
 
     def close_windows(self):
-        table = self.app.window.table
-        table._close_context()
-        if table.context_popover.get_realized():
+        window = self.app.window
+        popovers = (window.table.context_popover, window.account_menu, window.equity_register.actions.get_popover())
+        for popover in popovers:
+            if popover.get_visible():
+                popover.popdown()
+
+        if any(popover.get_realized() for popover in popovers):
             # Let popover dismissal finish while its parent surface still exists.
             self.settle()
         self.app.workflow.destroy()
@@ -94,7 +100,7 @@ class GtkTests(unittest.TestCase):
 
     def open_workflow(self, action, **context):
         response = self.app.session.dispatch({"action": action, "context": context})
-        self.app.workflow.show_workflow(response)
+        self.app._present(response)
         return response
 
     def submit_workflow(self, **changes):
@@ -201,6 +207,25 @@ class GtkTests(unittest.TestCase):
         self.assertTrue(self.app.workflow._key_pressed(None, Gdk.KEY_Escape))
         self.app.dismiss.assert_called_once_with()
         self.assertFalse(self.app.workflow._key_pressed(None, Gdk.KEY_a))
+
+    def test_workflow_releases_text_focus_while_busy_and_restores_it_after_an_error(self):
+        self.open_workflow("ledger.account")
+        workflow = self.app.workflow
+        entry = next(widget for widget in descendants(workflow) if isinstance(widget, Gtk.Entry))
+        self.assertTrue(entry.grab_focus())
+        focus = workflow.get_focus()
+        self.assertIsNotNone(focus)
+        result = Future()
+        with patch.object(self.app.executor, "submit", return_value=result), patch(
+            "asterling_gtk.app.report_exception"
+        ):
+            FinanceApplication.request(self.app, "ledger.account", values={"name": ""})
+            self.assertIsNone(workflow.get_focus())
+            result.set_exception(ValueError("Account name is required."))
+            self.settle()
+
+        self.assertTrue(workflow.error.get_visible())
+        self.assertIs(workflow.get_focus(), focus)
 
     def test_report_reveals_one_transaction_from_multiple_allocations(self):
         self.app.workflow.show_workflow({
@@ -397,36 +422,69 @@ class GtkTests(unittest.TestCase):
         self.app.request.assert_called_once_with("equity.entry", context={"transaction": entry})
         self.assertFalse(service.business.name())
 
-    def test_equity_register_wraps_actions_and_opens_reclassifications(self):
+    def test_equity_sidebar_register_opens_posted_entries_and_reclassifications(self):
         service = self.app.session.service
         service.business.configure("Studio")
-        self.open_workflow("equity.account")
-        register = self.submit_workflow(name="Partner Capital")
+        window = self.app.window
+        window.update(self.app.session.dashboard({"account": self.app.account}), {})
+        bank = self.app.account
+        bank_row = window.account_rows[bank]
+        draft = window.quick
+        draft.fields["payee"].set_text("Unsaved payee")
+
+        window.new_account.emit("clicked")
+        self.app.request.assert_called_once_with("ledger.account")
+        self.open_workflow("ledger.account")
+        self.submit_workflow(name="Partner Capital", type="Equity")
         partner = next(row["id"] for row in service.business.equity_accounts() if row["name"] == "Partner Capital")
-        self.assertLessEqual(self.app.workflow.measure(Gtk.Orientation.HORIZONTAL, -1)[0], 920)
-        for command in register["buttons"]:
-            control = next(widget for widget in descendants(self.app.workflow)
-                if isinstance(widget, Gtk.Button) and widget.get_label() == command["title"])
-            with patch.object(self.app, "invoke") as invoke:
-                control.emit("clicked")
-                invoke.assert_called_once_with(command)
+        partner_row = window.equity_rows[partner]
+        register = window.equity_register
+        self.assertIs(window.accounts.get_selected_row(), partner_row)
+        self.assertIs(window.ledger_stack.get_visible_child(), register)
+        self.assertFalse(self.app.workflow.get_visible())
+        self.assertTrue(register.empty.is_ancestor(register.scroll))
+        self.assertFalse(window.transaction_form.get_enabled())
+        self.assertFalse(window.transfer.get_visible())
 
         self.open_workflow("equity.cash", equity=partner)
         saved = self.submit_workflow(date="2026-02-10", amount="100")
         self.assertEqual(saved["followup"]["detail"], "Posted balance $100.00")
-        self.assertEqual(self.app.workflow.response, saved["followup"])
-        self.open_workflow("equity.transfer", equity=partner)
-        register = self.submit_workflow(date="2026-02-11", amount="30", memo="Reclassify")
-        self.assertEqual(register["detail"], "Posted balance $70.00")
-        register = self.open_workflow("equity.register", equity=1)
-        identity = register["table"]["ids"][-1]
-        self.assertLess(identity, 0)
-        table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
-        table.get_model().select_item(len(register["table"]["ids"]) - 1, True)
-        open_entry = next(widget for widget in descendants(self.app.workflow)
-            if isinstance(widget, Gtk.Button) and widget.get_label() == "Open Entry")
+        self.assertIs(window.account_rows[bank], bank_row)
+        self.assertIs(window.equity_rows[partner], partner_row)
+        self.assertEqual(bank_row.balance_label.get_text(), "$100.00")
+        self.assertEqual(partner_row.balance_label.get_text(), "$100.00")
+        self.assertTrue(window.contribution.get_visible())
+        window.contribution.emit("clicked")
+        self.app.request.assert_called_once_with("assets.owner_contribution", context={"equity": partner})
         self.app.request.reset_mock()
-        open_entry.emit("clicked")
+        self.app.invoke({"action": "files.export", "context": {"mode": "current"}})
+        self.app.request.assert_called_once_with("equity.export", context={"equity": partner})
+
+        table = register.table
+        table.selection.select_item(0, True)
+        self.assertEqual(register.open_button.get_label(), "Show in Ledger")
+        entry = saved["followup"]["table"]["ids"][0]
+        self.app.request.reset_mock()
+        self.assertTrue(register._activate_selected(None, Gdk.KEY_Return, 0, Gdk.ModifierType(0)))
+        self.app.request.assert_called_once_with("equity.entry", context={"transaction": entry, "equity": partner})
+        self.assertTrue(table.selection.unselect_item(0))
+        self.app.request.reset_mock()
+        self.assertTrue(register._activate_selected(None, Gdk.KEY_Return, 0, Gdk.ModifierType(0)))
+        self.app.request.assert_not_called()
+        table.emit("activate", 0)
+        self.app.request.assert_called_once_with("equity.entry", context={"transaction": entry, "equity": partner})
+        self.open_workflow("equity.transfer", equity=partner)
+        transferred = self.submit_workflow(date="2026-02-11", amount="30", memo="Reclassify")
+        self.assertEqual(transferred["detail"], "Posted balance $70.00")
+        window.accounts.select_row(window.equity_rows[1])
+        self.app.request.assert_called_once_with("equity.register", context={"equity": 1})
+        owner = self.open_workflow("equity.register", equity=1)
+        identity = owner["table"]["ids"][-1]
+        self.assertLess(identity, 0)
+        table.selection.select_item(len(owner["table"]["ids"]) - 1, True)
+        self.assertEqual(register.open_button.get_label(), "Open Entry")
+        self.app.request.reset_mock()
+        register.open_button.emit("clicked")
         self.app.request.assert_called_once_with("equity.entry", context={"transaction": identity, "equity": 1})
         detail = self.open_workflow("equity.entry", transaction=identity, equity=1)
         self.assertEqual(detail["title"], "Equity Reclassification")
@@ -436,6 +494,81 @@ class GtkTests(unittest.TestCase):
         self.open_workflow(delete["action"], **delete["context"])
         self.assertEqual(self.submit_workflow()["detail"], "Posted balance $0.00")
         self.assertEqual(service.get_account(self.app.account).balance, 10_000)
+
+        window.accounts.select_row(window.account_rows[bank])
+        self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+        self.assertIs(window.quick, draft)
+        self.assertEqual(draft.fields["payee"].get_text(), "Unsaved payee")
+        self.open_workflow("equity.register", equity=partner)
+        revealed = self.app.session.dispatch({"action": "equity.entry", "context": {"transaction": entry}})
+        self.app._receive(revealed, "equity.entry", {"transaction": entry, "equity": partner})
+        self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+        self.assertEqual(self.app.selected, [entry])
+
+    def test_switching_back_from_equity_reapplies_the_ledger_filter_after_posting(self):
+        session = self.app.session
+        window = self.app.window
+        account = self.app.account
+        session.service.business.configure("Studio")
+        matching = session.service.add_transaction(account, date(2026, 2, 2), "Market", -500, "Groceries")
+        window.search.set_text("Market")
+        self.app.query = "Market"
+        filtered = {"account": account, "query": "Market", "status": "All"}
+        window.update(session.dashboard(filtered), {})
+        self.open_workflow("equity.register", equity=1)
+        self.open_workflow("equity.cash", equity=1)
+        self.submit_workflow(date="2026-02-10", amount="100")
+        self.assertEqual(len(window.table.data["ids"]), 2)
+        window.accounts.select_row(window.account_rows[account])
+        self.assertFalse(window.table.data["ids"])
+        self.settle()
+        self.app.request.assert_called_once_with("ledger")
+        self.app._receive(session.dashboard(filtered, include_accounts=False), "ledger", filtered)
+        self.assertEqual(window.table.data["ids"], [matching])
+        self.assertEqual(window.search.get_text(), "Market")
+
+    def test_failed_equity_load_restores_sidebar_selection_and_allows_retry(self):
+        session = self.app.session
+        window = self.app.window
+        session.service.business.configure("Studio")
+        window.update(session.dashboard({"account": self.app.account}), {})
+        bank = window.account_rows[self.app.account]
+        owner = window.equity_rows[1]
+        window.accounts.select_row(owner)
+        self.app.request.assert_called_once_with("equity.register", context={"equity": 1})
+        result = Future()
+        result.set_exception(ValueError("Choose an existing equity account."))
+        with patch("asterling_gtk.app.report_exception"):
+            self.app._complete("equity.register", {"equity": 1}, result)
+
+        self.assertIs(window.accounts.get_selected_row(), bank)
+        self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+        self.app.dismiss()
+        self.app.request.reset_mock()
+        window.accounts.select_row(owner)
+        self.app.request.assert_called_once_with("equity.register", context={"equity": 1})
+
+    def test_equity_current_account_actions_do_not_use_the_hidden_bank_ledger(self):
+        session = self.app.session
+        window = self.app.window
+        session.service.business.configure("Studio")
+        window.update(session.dashboard({"account": self.app.account}), {})
+        self.open_workflow("equity.register", equity=1)
+        for action, item in window.action_items:
+            mode = item["context"].get("mode")
+            if item["action"] == "imports.undo" or (item["action"] == "reports.run" and mode in {"balance", "breakdown"}):
+                self.assertEqual(action.get_enabled(), item["context"].get("all", False), item["title"])
+
+        for action, context in (("imports.file", {}), ("reports.run", {"mode": "custom"})):
+            result = Future()
+            with patch.object(self.app.executor, "submit", return_value=result) as submit:
+                FinanceApplication.request(self.app, action, context=context)
+                request = submit.call_args.args[1]
+                self.assertIsNone(request["context"]["account"])
+                result.set_result(session.dispatch(request))
+
+            self.settle()
+            self.app.dismiss()
 
     def test_equity_split_destinations_preserve_renamed_categories_when_reopened(self):
         service = self.app.session.service
@@ -472,6 +605,10 @@ class GtkTests(unittest.TestCase):
         service = self.app.session.service
         service.business.configure("Studio")
         partner = service.business.save_equity_account("Partner Capital " * 16)
+        window = self.app.window
+        window.update(self.app.session.dashboard({"account": self.app.account}), {})
+        window.set_default_size(800, 600)
+        window.present()
         settings = Gtk.Settings.get_default()
         original = settings.get_property("gtk-font-name")
         self.addCleanup(settings.set_property, "gtk-font-name", original)
@@ -479,26 +616,90 @@ class GtkTests(unittest.TestCase):
             with self.subTest(font=font):
                 settings.set_property("gtk-font-name", font)
                 response = self.open_workflow("equity.register", equity=partner)
-                self.app.workflow.set_default_size(800, 600)
                 self.settle()
-                self.assertLessEqual(self.app.workflow.get_height(), 600)
-                self.assertLessEqual(self.app.workflow.get_width(), 800)
-                for command in response["buttons"]:
-                    control = next(widget for widget in descendants(self.app.workflow)
-                        if isinstance(widget, Gtk.Button) and widget.get_label() == command["title"])
-                    self.assertTrue(control.grab_focus())
-                    self.settle()
-                    scroll = control.get_parent()
-                    while not isinstance(scroll, Gtk.ScrolledWindow):
-                        scroll = scroll.get_parent()
-
-                    positioned, bounds = control.compute_bounds(scroll)
-                    self.assertTrue(positioned)
-                    self.assertGreaterEqual(bounds.get_y(), -1)
-                    self.assertLessEqual(bounds.get_y() + bounds.get_height(), scroll.get_height() + 1)
+                self.assertLessEqual(window.get_height(), 600)
+                self.assertLessEqual(window.get_width(), 800)
+                actions = window.equity_register.actions
+                self.assertTrue(actions.grab_focus())
+                actions.popup()
+                self.settle()
+                commands = {item["title"]: item for item in response["buttons"] if item["action"] != "equity.register"}
+                self.assertEqual(set(dict(menu_leaves(actions.get_menu_model()))), set(commands))
+                for title, action in menu_leaves(actions.get_menu_model()):
                     with patch.object(self.app, "invoke") as invoke:
-                        control.emit("clicked")
-                        invoke.assert_called_once_with(command)
+                        self.assertTrue(actions.activate_action(action, None))
+                        invoke.assert_called_once_with(commands[title])
+                actions.popdown()
+                self.settle()
+
+    def test_empty_equity_register_adapts_the_sidebar_when_resized(self):
+        window = self.app.window
+        session = self.app.session
+        session.service.business.configure("Studio")
+        window.update(session.dashboard({"account": self.app.account}), {})
+        settings = Gtk.Settings.get_default()
+        self.addCleanup(settings.set_property, "gtk-font-name", settings.get_property("gtk-font-name"))
+        settings.set_property("gtk-font-name", "Sans 24")
+        window.set_default_size(800, 600)
+        window.present()
+        self.open_workflow("equity.register", equity=1)
+        self.settle()
+        self.assertFalse(window.sidebar.get_visible())
+        window.set_default_size(1300, 600)
+        self.settle()
+        self.assertTrue(window.sidebar.get_visible())
+
+    def test_equity_register_opens_at_latest_entry_and_pages_back(self):
+        session = self.app.session
+        session.service.business.configure("Studio")
+        session.ledger_page_size = 25
+        for index in range(30):
+            session.service.add_transaction(self.app.account, date(2026, 2, 10), f"Contribution {index}", 100,
+                "Owner Contributions")
+
+        window = self.app.window
+        window.update(session.dashboard({"account": self.app.account}), {})
+        window.set_default_size(800, 500)
+        window.present()
+        register = window.equity_register
+        adjustment = register.scroll.get_vadjustment()
+        latest = self.open_workflow("equity.register", equity=1)
+        self.settle()
+        self.assertGreater(adjustment.get_upper(), adjustment.get_page_size())
+        self.assertAlmostEqual(adjustment.get_value(), adjustment.get_upper() - adjustment.get_page_size())
+        older = next(item for item in latest["buttons"] if item["title"] == "Older Entries")
+        self.app.request.reset_mock()
+        register.pagination.get_last_child().emit("clicked")
+        self.app.request.assert_called_once_with("equity.register", context=older["context"])
+        previous = self.open_workflow("equity.register", **older["context"])
+        self.assertEqual(len(previous["table"]["ids"]), 5)
+        self.assertFalse(set(latest["table"]["ids"]) & set(previous["table"]["ids"]))
+        self.assertEqual(register.pagination.get_first_child().get_label(), "Newest Entries")
+
+    def test_equity_date_and_amount_columns_expand_with_the_configured_font(self):
+        session = self.app.session
+        session.service.business.configure("Studio")
+        session.service.add_transaction(self.app.account, date(2026, 2, 10), "Contribution", 456_789_123_456_789,
+            "Owner Contributions")
+        window = self.app.window
+        window.update(session.dashboard({"account": self.app.account}), {})
+        window.present()
+        self.open_workflow("equity.register", equity=1)
+        table = window.equity_register.table
+        columns = table.get_columns()
+        indexes = [table.headers.index(title) for title in ("Date", "Change", "Balance")]
+        before = [columns.get_item(index).get_fixed_width() for index in indexes]
+        settings = Gtk.Settings.get_default()
+        self.addCleanup(settings.set_property, "gtk-font-name", settings.get_property("gtk-font-name"))
+        settings.set_property("gtk-font-name", "Sans 24")
+        self.settle()
+        for index, width in zip(indexes, before):
+            value = table.rows.get_item(0).cells[index]
+            layout = table.create_pango_layout(value)
+            layout.set_font_description(Pango.FontDescription.from_string("Sans 24"))
+            fixed_width = columns.get_item(index).get_fixed_width()
+            self.assertGreater(fixed_width, width)
+            self.assertGreaterEqual(fixed_width, layout.get_pixel_size()[0] + 14)
 
     def test_renaming_equity_refreshes_split_names_under_the_register(self):
         service = self.app.session.service
@@ -513,7 +714,7 @@ class GtkTests(unittest.TestCase):
         self.open_workflow("equity.account", equity=partner, account=bank)
         self.submit_workflow(name="Member Capital")
         self.assertIn("Equity: Member Capital", self.app.window.details[entry]["split_categories"])
-        self.assertEqual(self.app.workflow.response["title"], "Member Capital")
+        self.assertEqual(self.app.window.equity_register.name.get_text(), "Member Capital")
 
     def test_split_allocation_disables_direct_deletion_and_state_changes(self):
         service = self.app.session.service
@@ -603,7 +804,7 @@ class GtkTests(unittest.TestCase):
     def test_account_and_row_controls_follow_the_ledger_context(self):
         window = self.app.window
         self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
-        self.assertTrue(window.new.get_visible())
+        self.assertTrue(window.empty_transaction_form.get_visible())
         self.assertFalse(window.row_actions.get_visible())
         self.assertFalse(window.pagination.get_visible())
         self.assertIs(window.table.quick, window.quick)
@@ -628,7 +829,6 @@ class GtkTests(unittest.TestCase):
         window.update(response, {})
         self.assertIs(window.ledger_stack.get_visible_child(), window.no_accounts)
         self.assertTrue(window.import_button.get_visible())
-        self.assertFalse(window.new.get_visible())
         self.assertFalse(window.transfer.get_visible())
         self.assertFalse(window.transaction_form.get_enabled())
         menu_actions = {item["action"]: action for action, item in window.action_items}
@@ -646,11 +846,50 @@ class GtkTests(unittest.TestCase):
             for index in range(menu.get_n_items())
             if menu.get_item_attribute_value(index, "label", None).get_string() == "Transactions"
         )
-        menu_actions = {action for _title, action in menu_leaves(transactions)}
-        self.assertIn("win.new-transaction-form", menu_actions)
+        menu_actions = dict(menu_leaves(transactions))
+        self.assertEqual(menu_actions["New Transaction…"], "win.new-transaction-form")
+        focus_action = menu_actions["Focus Transaction Entry Row"]
+        self.assertEqual(self.app.get_accels_for_action(focus_action), ["<Shift><Control>n"])
         self.assertTrue(window.transaction_form.get_enabled())
         window.transaction_form.activate(None)
         self.app.request.assert_called_once_with("ledger.new_transaction")
+
+    def test_quick_add_requires_input_beyond_the_date(self):
+        draft = self.app.window.quick
+        self.assertFalse(draft.submit_button.get_sensitive())
+        draft.fields["date"].set_text("2026-02-02")
+        draft.fields["payee"].set_text("  ")
+        draft.fields["payee"].emit("activate")
+        self.app.request.assert_not_called()
+        self.assertFalse(draft.submit_button.get_sensitive())
+        draft.fields["payee"].set_text("Market")
+        self.assertTrue(draft.submit_button.get_sensitive())
+        draft.clear()
+        self.assertFalse(draft.submit_button.get_sensitive())
+
+    def test_archived_ledger_offers_restore_in_its_sidebar_menu(self):
+        window = self.app.window
+        account = self.app.account
+        service = self.app.session.service
+        service.add_transaction(account, date(2026, 2, 2), "Market", -500, "Groceries")
+        service.set_account_archived(account, True)
+        window.update(self.app.session.dashboard({"account": account, "show_archived": account}), {})
+        window.present()
+        self.settle()
+        self.assertTrue(window.archived_note.get_visible())
+        self.assertFalse(window.transaction_form.get_enabled())
+        self.assertIsNone(window.table.quick)
+        self.assertTrue(window._popup_account_menu(window.account_rows[account], 20, 15))
+        self.assertEqual(dict(menu_leaves(window.account_menu.get_menu_model())), {
+            "Edit Account…": "account.edit", "Restore Account…": "account.archive",
+        })
+        self.assertTrue(window.account_menu.activate_action("account.archive", None))
+        self.app.request.assert_called_once_with("ledger.archive", context={"account": account, "restore": True})
+        window.account_menu.popdown()
+        self.open_workflow("ledger.archive", account=account, restore=True)
+        self.submit_workflow()
+        self.assertFalse(window.archived_note.get_visible())
+        self.assertTrue(window.transaction_form.get_enabled())
 
     def test_dashboard_refresh_reuses_status_choices_and_preserves_the_active_filter(self):
         window = self.app.window
@@ -673,7 +912,7 @@ class GtkTests(unittest.TestCase):
         self.assertIn("General Journal…", personal_titles)
         self.assertNotIn("Business Profit & Loss…", personal_titles)
         self.assertNotIn("Add Marketplace Clearing Account…", personal_titles)
-        self.assertNotIn("Equity Accounts…", personal_titles)
+        self.assertNotIn("Equity Accounts", personal_titles)
         window.present()
         self.settle()
         business = self.app.session.service.business
@@ -701,7 +940,7 @@ class GtkTests(unittest.TestCase):
                     first_menu_item = window.menu.get_first_child()
                     window.update(self.app.session.dashboard({"account": self.app.account}), {})
                     self.assertIs(window.menu.get_menu_model(), menu)
-                    self.assertIn("Equity Accounts…", {title for title, _ in menu_leaves(menu)})
+                    self.assertIn("Equity Accounts", {title for title, _ in menu_leaves(menu)})
                     if was_business and (enabled or not before):
                         self.assertIs(window.menu.get_first_child(), first_menu_item)
 
@@ -1001,6 +1240,30 @@ class GtkTests(unittest.TestCase):
         self.app._receive({"kind": "notice", "title": "Database Restored", "refresh": True}, "files.restore", {})
         self.assertIsNone(window.saved_transaction_id)
 
+    def test_restoring_a_book_without_the_selected_archived_account_reloads_the_sidebar(self):
+        session = self.app.session
+        window = self.app.window
+        account = self.app.account
+        session.service.set_account_archived(account, True)
+        window.update(session.dashboard({"account": account, "show_archived": account}), {})
+        path = Path(self.temporary.name) / "empty-backup.db"
+        Database(path).close()
+        restored = session.dispatch({"action": "files.restore", "values": {"path": str(path)}})
+        self.app._receive(restored, "files.restore", {})
+        future = Future()
+        request = FinanceApplication.request.__get__(self.app)
+        with patch.object(self.app, "request", request), patch.object(
+            self.app.executor, "submit", return_value=future
+        ) as submit:
+            self.app.dismiss()
+            payload = submit.call_args.args[1]
+            self.assertNotIn("show_archived", payload["context"])
+            future.set_result(session.dispatch(payload))
+            self.settle()
+
+        self.assertIs(window.ledger_stack.get_visible_child(), window.no_accounts)
+        self.assertFalse(window.account_rows)
+
     def test_compact_empty_ledgers_keep_entry_and_message_visible(self):
         window = self.app.window
         window.set_default_size(800, 330)
@@ -1042,14 +1305,13 @@ class GtkTests(unittest.TestCase):
         window.update(response, {})
         self.assertTrue(window.transfer.get_sensitive())
         menu_actions = {item["action"]: action for action, item in window.action_items}
-        for key, control in (("ledger.new_transaction", window.new), ("ledger.transfer", window.transfer),
-            ("ledger.reconcile", window.reconcile)):
+        for key, control in (("ledger.transfer", window.transfer), ("ledger.reconcile", window.reconcile)):
             self.assertEqual(control.get_action_name(), f"win.{menu_actions[key].get_name()}")
 
         with patch.object(self.app, "filter") as refresh, patch.object(window.table, "focus_editor") as focus:
             window.accounts.select_row(window.account_rows[checking])
             refresh.assert_called_once_with(immediate=True)
-            self.assertFalse(window.new.get_sensitive())
+            self.assertFalse(menu_actions["ledger.new_transaction"].get_enabled())
             self.assertFalse(window.transfer.get_sensitive())
             self.assertFalse(window.reconcile.get_sensitive())
             self.assertFalse(window.transaction_form.get_enabled())
@@ -1057,7 +1319,7 @@ class GtkTests(unittest.TestCase):
             focus.assert_not_called()
 
         window.update(self.app.session.dashboard({"account": checking}, include_accounts=False), {})
-        self.assertTrue(window.new.get_sensitive())
+        self.assertTrue(menu_actions["ledger.new_transaction"].get_enabled())
         self.assertTrue(window.transfer.get_sensitive())
         self.assertTrue(window.reconcile.get_sensitive())
         self.assertTrue(window.transaction_form.get_enabled())

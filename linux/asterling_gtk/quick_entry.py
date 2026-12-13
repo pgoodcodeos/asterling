@@ -35,9 +35,10 @@ class QuickEntry(Gtk.Box):
         self.layout.cell(self.grid, self._entry("credit", "Money in"), 4, 1)
         self.layout.cell(self.grid, label(""), 5, 1)
         actions = Gtk.Box(spacing=8)
-        submit = button("Save" if edit else "Add", self.submit, classes=("flat", "ledger-action"))
-        submit.set_tooltip_text("Save transaction (Return)" if edit else "Add transaction (Return)")
-        actions.append(submit)
+        self.submit_button = button("Save" if edit else "Add", self.submit, classes=("flat", "ledger-action"))
+        self.submit_button.set_tooltip_text("Save transaction (Return)" if edit else "Add transaction (Return)")
+        self.submit_button.set_sensitive(edit is not None)
+        actions.append(self.submit_button)
         if edit:
             cancel = button("Cancel", app.cancel_edit, classes=("flat", "ledger-action"))
             cancel.set_tooltip_text("Cancel edit (Escape)")
@@ -160,6 +161,7 @@ class QuickEntry(Gtk.Box):
         self.automatic = {key: response[key] for key in ("category", "labels") if key not in self.manual}
         self._set_fields(self.automatic)
         self.previewed = values
+        self._update_submit()
 
     def _set_fields(self, values):
         self.updating = True
@@ -189,6 +191,14 @@ class QuickEntry(Gtk.Box):
             self._category_choices()
 
         self._update_label_button()
+        self._update_submit()
+
+    def _has_draft_input(self):
+        return any(widget.get_text().strip() for key, widget in self.fields.items() if key != "date")
+
+    def _update_submit(self):
+        if self.edit is None:
+            self.submit_button.set_sensitive(self._has_draft_input())
 
     def _additional_labels(self):
         existing = {name.casefold() for name in label_names(self.fields["labels"].get_text())}
@@ -208,7 +218,7 @@ class QuickEntry(Gtk.Box):
         if self.edit:
             self.app.request("ledger.edit_transaction", values,
                 {"transaction": self.edit["id"], "inline": True, "edit_version": self.edit.get("edit_version")})
-        elif any(value.strip() for key, value in values.items() if key != "date"):
+        elif self._has_draft_input():
             values["classification_previewed"] = (
                 self.previewed == self.classification_input() or "labels" in self.manual
             )
@@ -222,3 +232,4 @@ class QuickEntry(Gtk.Box):
         self.manual.clear()
         self.automatic.clear()
         self.previewed = None
+        self._update_submit()

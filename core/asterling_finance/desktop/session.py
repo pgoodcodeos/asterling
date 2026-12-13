@@ -386,6 +386,7 @@ class Session:
             result["account"] = account_id
             query = context.get("query", "")
             status = context.get("status", "All")
+            result.update(ledger_query=query, ledger_status=status)
             transactions = []
             if account_id is not None:
                 if self.ledger_page_size and not query.strip() and status == "All":

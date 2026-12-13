@@ -47,12 +47,9 @@ class WorkflowWindow(Gtk.Window):
         if response.get("table"):
             table = response["table"]
             action = table.get("action")
-            entry_context = {}
-            if action == "equity.entry" and "equity_register_id" in response:
-                entry_context["equity"] = response["equity_register_id"]
 
             def open_result(identity):
-                self.app.request(action, context={**entry_context, "transaction": identity})
+                self.app.request(action, context={"transaction": identity})
 
             if action in {"ledger.reveal", "equity.entry"}:
                 show_result = button(
