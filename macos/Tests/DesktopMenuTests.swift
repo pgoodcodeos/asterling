@@ -28,8 +28,8 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 3], .transactions: [5, 5, 2, 7, 4], .reports: [3, 6, 2, 2, 8, 1],
-        .manage: [3, 5, 2, 2, 2], .help: [1]
+        .accounts: [4, 3], .transactions: [5, 4, 2, 5, 2, 7, 4], .reports: [3, 6, 5, 2, 2, 8, 1],
+        .manage: [3, 5, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
         let commands = try #require(menus[layout.rawValue]).map(DesktopCommand.init)

@@ -1,6 +1,6 @@
 from datetime import date
 
-from ..models import ACCOUNT_TYPES, TransactionSplit, cents_to_dollars, dollars_to_cents, draft_to_transaction
+from ..models import ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, TransactionSplit, cents_to_dollars, dollars_to_cents, draft_to_transaction
 from .views import (LEDGER_HEADERS, STATUSES, choice, day, destination_path, field, form, labels, ledger_row, notice,
     optional_amount, private_output, table)
 
@@ -39,15 +39,20 @@ def action_account(session, values, context):
     title = "Edit Account" if item else "New Account"
     if not values:
         offers_equity = not editing and bool(session.service.business.name())
-        types = (*ACCOUNT_TYPES, "Equity") if offers_equity else ACCOUNT_TYPES
-        ledger_fields = {"visible_when": "type", "visible_values": ACCOUNT_TYPES} if offers_equity else {}
+        regular = (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES) if session.service.business.name() else ACCOUNT_TYPES
+        if item and item.business_role:
+            regular = tuple(dict.fromkeys((item.account_type, "Other")))
+        types = (*regular, "Equity") if offers_equity else regular
+        ledger_fields = {"visible_when": "type", "visible_values": regular} if offers_equity else {}
         fields = [
             field("name", "Account name", item.name if item else ""),
             field("type", "Account type", item.account_type if item else "Checking", kind="choice",
                 options=types),
             field("balance", "Opening balance", cents_to_dollars(item.opening_balance) if item else "0",
                 hint="For a credit card, enter a negative balance if you owe money or a positive balance if "
-                    "the card has a credit. For a loan, enter the amount owed.", **ledger_fields),
+                    "the card has a credit. Enter a positive amount owed for loans and negative balances for other liabilities.", **ledger_fields),
+            field("opening_date", "Opening date (YYYY-MM-DD, blank for undated)",
+                str(item.opening_date) if item and item.opening_date else "", **ledger_fields),
             field("last_four", "Account number ending (optional)", (item.account_last_four or "") if item else "",
                 **ledger_fields),
         ]
@@ -71,13 +76,14 @@ def action_account(session, values, context):
 
     arguments = (values["name"], values["type"], dollars_to_cents(values["balance"]))
     last_four = values.get("last_four")
+    opening_date = day(values["opening_date"]) if values.get("opening_date") else None
 
     with session.edit():
         if editing:
-            session.service.update_account(item.id, *arguments, account_last_four=last_four)
+            session.service.update_account(item.id, *arguments, account_last_four=last_four, opening_date=opening_date)
             selected = item.id
         else:
-            selected = session.service.add_account(*arguments, account_last_four=last_four)
+            selected = session.service.add_account(*arguments, account_last_four=last_four, opening_date=opening_date)
 
     context = {"account": selected}
     if item and item.is_archived:
@@ -155,6 +161,10 @@ def action_edit_transaction(session, values, context):
         return action_split(session, {}, {"transaction": parent_id})
 
     if item.transfer_group:
+        if session.database.connection.execute(
+            "SELECT 1 FROM document_payments WHERE transfer_group=?", (item.transfer_group,)
+        ).fetchone():
+            return notice("Document Activity", "This posted payment or credit is protected. Review it in Invoices or Bills.")
         return notice("Transfer", "To change a transfer, delete it and create it again.")
 
     if not values and context.get("inline"):
@@ -236,9 +246,9 @@ def transaction_editor(session, values, context, item):
                 options=service.list_payees()),
             field("category", "Category", item.category if item else draft.get("category", ""), kind="suggest",
                 options=service.list_categories()),
-            field("debit", "Debit",
+            field("debit", "Increase owed" if ledger_account.is_liability else "Money out",
                 cents_to_dollars(-item.amount) if item and item.amount < 0 else draft.get("debit", "")),
-            field("credit", "Credit",
+            field("credit", "Payment" if ledger_account.is_liability else "Money in",
                 cents_to_dollars(item.amount) if item and item.amount >= 0 else draft.get("credit", "")),
             field("labels", "Labels (comma separated)", ", ".join(item.labels) if item else draft.get("labels", "")),
             field("memo", "Memo", item.memo if item else draft.get("memo", "")),
@@ -279,6 +289,19 @@ def transaction_editor(session, values, context, item):
     allow_zero = bool(item and (item.split_categories or (recorded_asset and item.amount == 0)))
     when, payee, amount, category, memo = draft_to_transaction(values, allow_zero=allow_zero)
     assigned_labels = labels(values.get("labels", ""))
+    if not other and category.casefold() == "loan principal" and service.business.name():
+        from_loan = service.get_account(account).account_type == "Loan"
+        types = CASH_ACCOUNT_TYPES if from_loan else ("Loan",)
+        targets = service.active_ordinary_accounts(types)
+        if not targets:
+            if from_loan:
+                raise ValueError("Create a cash or bank account to link this loan payment.")
+            raise ValueError("Create a Loan account and transfer principal to it. Record interest as an expense.")
+        return form("Link Loan Principal", "ledger.transfer_draft",
+            [field("transfer", "Cash or bank account" if from_loan else "Loan account", "", kind="choice",
+                options=[choice("", "Choose an account"), *(choice(a["id"], a["name"]) for a in targets)])],
+            detail="Transfer principal only. For a combined payment, use a split with a separate interest expense.",
+            context={**context, **identity, "draft": values}, button="Record Transfer")
     if category.casefold() == "transfer" and not other and not (item and item.transfer_group):
         if transfer_draft:
             accounts = account_options(session, exclude=account)

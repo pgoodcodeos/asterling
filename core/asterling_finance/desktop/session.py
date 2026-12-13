@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 from contextlib import contextmanager
 from fcntl import LOCK_EX, flock
 from pathlib import Path
@@ -11,11 +12,12 @@ from ..database import DEFAULT_DATABASE, Database
 from ..error_reporting import report_exception
 from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, cents_to_dollars
 from ..service import FinanceService
-from . import assets, equity, files, imports, ledger, manage, reports
+from . import adjustments, assets, controls, documents, equity, files, handoff, imports, ledger, manage, reports
 from .menu import DATABASE_OPTIONAL_ACTIONS, menus
 from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
-DOMAINS = {"assets": assets, "equity": equity, "files": files, "imports": imports, "ledger": ledger,
+DOMAINS = {"adjustments": adjustments, "controls": controls, "documents": documents, "handoff": handoff,
+    "assets": assets, "equity": equity, "files": files, "imports": imports, "ledger": ledger,
     "manage": manage, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
@@ -464,5 +466,14 @@ class Session:
         if not operation:
             raise ValueError(f"Unknown action: {action}")
 
-        result = operation(self, values, context)
+        if domain in {"documents", "controls", "handoff", "adjustments"}:
+            self.service.business.require_configured()
+        try:
+            result = operation(self, values, context)
+        except sqlite3.IntegrityError as exc:
+            if "accounting period is locked" in str(exc):
+                raise ValueError("This entry affects a locked period. Reopen it under Manage → Accounting Periods.") from exc
+            if str(exc).startswith(("Posted document", "Transaction precedes", "Journal adjustment")):
+                raise ValueError(str(exc)) from exc
+            raise
         return result if result is not None else {"kind": "refresh"}

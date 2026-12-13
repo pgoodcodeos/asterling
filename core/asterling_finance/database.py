@@ -12,7 +12,7 @@ from .models import LEGACY_ASSET_ACCOUNT_TYPES
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 7
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 REQUIRED_TABLES = frozenset(
@@ -22,6 +22,17 @@ REQUIRED_TABLES = frozenset(
         "transaction_labels", "payee_default_labels", "transaction_rule_labels", "payee_match_decisions",
         "transaction_splits", "business_settings", "import_opening_balances"}
 )
+
+
+# Version 7 protects the opening balances carried into a locked period as well
+# as activity within it. Replace these version 6 triggers on existing books.
+PERIOD_GUARDS = {
+    "transactions_transfer_guard", "category_role_guard", "account_type_guard", "opening_balance_guard",
+    "opening_balance_insert_guard", "opening_balance_delete_guard",
+    *(f"transactions_b{event}_guard" for event in "iud"),
+    *(f"{table}_{event}_guard" for event in "iud" for table in
+        ("splits", "asset_transactions", "equity_sources", "equity_transfers", "category_roles_extra")),
+}
 
 
 class DatabaseVersionError(sqlite3.DatabaseError):
@@ -165,6 +176,9 @@ class Database:
         _restrict_permissions(self.path, 0o600)
 
     def backup_to(self, destination: str | Path) -> Path:
+        # sqlite3_backup waits indefinitely on a write held by its own connection.
+        if self.connection.in_transaction:
+            raise ValueError("Finish the current database transaction before backing up.")
         target = Path(destination).expanduser().resolve()
         database_files = (self.path, *(Path(f"{self.path}{suffix}") for suffix in ("-wal", "-shm", "-journal")))
         if target in database_files or (
@@ -427,6 +441,39 @@ class Database:
                     self.connection.executemany(
                         "UPDATE accounts SET account_type = ? WHERE account_type = ? COLLATE NOCASE",
                         [(current, previous) for previous, current in LEGACY_ASSET_ACCOUNT_TYPES.items()])
+
+                if version < 6:
+                    if not any(r[1] == "opening_date" for r in self.connection.execute("PRAGMA table_info(accounts)")):
+                        self.connection.execute("ALTER TABLE accounts ADD COLUMN opening_date TEXT")
+                    self.connection.execute("""CREATE TABLE IF NOT EXISTS category_roles_extra (
+                        category_id INTEGER PRIMARY KEY REFERENCES categories(id) ON DELETE CASCADE,
+                        role TEXT NOT NULL CHECK (role IN ('other_income','other_expense')))""")
+                    self.connection.execute("""CREATE TABLE IF NOT EXISTS journal_adjustments (
+                        transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE RESTRICT,
+                        reverses INTEGER UNIQUE REFERENCES journal_adjustments(transaction_id))""")
+                    # executescript commits the surrounding migration. Keep triggers and tables atomic.
+                    statement = ""
+                    for line in Path(__file__).with_name("documents.sql").read_text("utf-8").splitlines(True):
+                        statement += line
+                        if sqlite3.complete_statement(statement):
+                            self.connection.execute(statement)
+                            statement = ""
+                    if statement.strip():
+                        raise sqlite3.DatabaseError("Incomplete business schema.")
+                if version < 7:
+                    if version == 6:
+                        for trigger in PERIOD_GUARDS | {"adjustment_UPDATE"}:
+                            self.connection.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+                    from .adjustments import protect_entries
+                    from .controls import install_controls
+                    protect_entries(self.connection)
+                    install_controls(self.connection)
+                    for event in ("INSERT", "UPDATE OF transaction_date, account_id"):
+                        name = event.split()[0].lower()
+                        self.connection.execute(f"""CREATE TRIGGER IF NOT EXISTS transactions_opening_{name}
+                            BEFORE {event} ON transactions
+                            WHEN NEW.transaction_date < (SELECT opening_date FROM accounts WHERE id = NEW.account_id)
+                            BEGIN SELECT RAISE(ABORT, 'Transaction precedes the account opening date.'); END""")
                     self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
                 self._validate_schema(self.connection)
@@ -466,6 +513,26 @@ class Database:
             and "transaction_state" in columns["transactions"]
         ):
             raise sqlite3.DatabaseError("The selected file is not a complete ASterling Finance database.")
+
+        if version >= 6 and ("opening_date" not in columns["accounts"] or not
+                {"category_roles_extra", "journal_adjustments", "documents", "document_payments",
+                 "accounting_periods", "accounting_change_history"} <= tables):
+            raise sqlite3.DatabaseError("The selected database is missing business accounting records.")
+
+        if version >= 6:
+            required_guards = {"transactions_bi_guard", "transactions_bu_guard", "transactions_bd_guard",
+                "category_role_guard", "protect_document_transaction_update", "protect_document_transaction_delete",
+                "adjustment_UPDATE", "adjustment_DELETE", "opening_balance_guard"}
+            triggers = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+            if version >= 7:
+                required_guards.update(PERIOD_GUARDS)
+                required_guards.update({"transactions_opening_insert", "transactions_opening_update",
+                    "protect_document_update", "protect_document_delete", "protect_document_payment_update",
+                    "protect_document_payment_delete", "protect_document_split_insert", "protect_document_split_update",
+                    "protect_document_split_delete", "adjustment_split_INSERT", "adjustment_split_UPDATE",
+                    "adjustment_split_DELETE", "adjustment_journal_UPDATE", "adjustment_journal_DELETE"})
+            if not required_guards <= triggers:
+                raise sqlite3.DatabaseError("The selected database is missing accounting safeguards.")
 
         if version >= 3:
             equity_columns = {

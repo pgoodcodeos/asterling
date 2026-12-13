@@ -9,7 +9,7 @@ from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal
 
 from . import statement_exports
 from .assets import AssetLedger
@@ -17,9 +17,10 @@ from .business import BusinessLedger, validate_owner_allocation
 from .classifications import (Classifications, ClassificationSummary, PayeeMatchDecision, PayeeMatchSuggestion,
     PayeeSummary)
 from .database import SQLITE_BATCH_SIZE, Database
+from .documents import DocumentLedger
 from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES, LedgerQueries,
     build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
-from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, INTANGIBLE_ASSET, LEGACY_ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES,
+from .models import (ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, LEGACY_ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES,
     Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
     cents_to_decimal)
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
@@ -34,13 +35,16 @@ ACCOUNT_BALANCES = """
 TRANSFER_COUNTERPART_CATEGORY_FILTER = """
     NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
     AND (c.name = 'Transfer' OR (
-        c.business_role IS NULL AND a.business_role IS NULL AND source.business_role IS NULL
+        a.business_role IS NULL AND source.business_role IS NULL AND (
+            (c.name = 'Loan Principal' COLLATE NOCASE AND 'Loan' IN (a.account_type, source.account_type))
+            OR (c.business_role IS NULL AND c.name != 'Loan Principal' COLLATE NOCASE)
+        )
     ))
 """
 ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 TRANSACTION_STATES = frozenset({"posted", "pending", "voided"})
 EDITABLE_CLEARANCE_STATES = frozenset({"", "cleared"})
-ACCOUNT_TYPE_BY_NAME = {account_type.casefold(): account_type for account_type in ACCOUNT_TYPES}
+ACCOUNT_TYPE_BY_NAME = {account_type.casefold(): account_type for account_type in (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES)}
 ACCOUNT_TYPE_BY_NAME.update((name.casefold(), account_type) for name, account_type in LEGACY_ASSET_ACCOUNT_TYPES.items())
 
 
@@ -67,6 +71,7 @@ class FinanceService:
     def __init__(self, database: Database):
         self.db = database
         self.assets = AssetLedger(self)
+        self.documents = DocumentLedger(self)
         self.business = BusinessLedger(self)
         self._queries = LedgerQueries(database)
         self._classifications = Classifications(database)
@@ -100,49 +105,70 @@ class FinanceService:
         return [row[0] for row in self.db.connection.execute("SELECT id FROM accounts WHERE is_archived = 0")]
 
     def add_account(self, name: str, account_type: str, opening_balance: int = 0, *,
-        account_last_four: str | None = None) -> int:
+        account_last_four: str | None = None, opening_date: date | None = None) -> int:
         name = name.strip()
         if not name:
             raise ValueError("Account name is required.")
 
         account_type = self._normalized_account_type(account_type)
+        if account_type in BUSINESS_ACCOUNT_TYPES:
+            self.business.require_configured()
         opening_balance = self._normalized_opening_balance(account_type, opening_balance)
 
         account_last_four = self._normalized_account_last_four(account_last_four)
         with self.db.connection:
             cursor = self.db.connection.execute(
                 """INSERT INTO accounts
-                   (name, account_type, opening_balance, remote_account_id)
-                   VALUES (?, ?, ?, ?)""",
-                (name, account_type, opening_balance, account_last_four),
+                   (name, account_type, opening_balance, remote_account_id, opening_date)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (name, account_type, opening_balance, account_last_four, opening_date.isoformat() if opening_date else None),
             )
 
         return int(cursor.lastrowid)
 
     def update_account(self, account_id: int, name: str, account_type: str, opening_balance: int, *,
-        account_last_four: str | None = None) -> None:
+        account_last_four: str | None = None, opening_date: date | None | Literal[False] = False) -> None:
         name = name.strip()
         if not name:
             raise ValueError("Account name is required.")
 
         account_type = self._normalized_account_type(account_type)
+        if account_type in BUSINESS_ACCOUNT_TYPES:
+            self.business.require_configured()
         opening_balance = self._normalized_opening_balance(account_type, opening_balance)
         account_last_four = self._normalized_account_last_four(account_last_four)
         with self.db.connection.atomic():
             current = self.get_account(account_id)
-            if current.business_role and account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
-                raise ValueError("Choose an ordinary account for noncash assets.")
+            if current.account_type != account_type and self.db.connection.execute(
+                "SELECT 1 FROM documents WHERE ledger_account_id = ? OR tax_account_id = ? LIMIT 1",
+                (account_id, account_id)).fetchone():
+                raise ValueError("An account used by posted invoices or bills must keep its account type.")
+            if current.business_role and account_type not in {current.account_type, "Other"}:
+                raise ValueError("Choose an ordinary account to change its type. Special business registers use Other.")
+            if current.account_type in CASH_ACCOUNT_TYPES and account_type not in CASH_ACCOUNT_TYPES and self.db.connection.execute(
+                """SELECT 1 FROM transactions t JOIN document_payments p ON p.transfer_group=t.transfer_group
+                   WHERE t.account_id=? LIMIT 1""", (account_id,)
+            ).fetchone():
+                raise ValueError("An account used for document payments must remain a cash or bank account.")
 
             if current.account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
                 self._check_asset_type_change(account_id, account_type)
 
-            if opening_balance != current.opening_balance:
+            # Omitted keeps the existing date. An explicit None clears it.
+            if opening_date is False:
+                opening_date = current.opening_date
+            if opening_date != current.opening_date and opening_date and self.db.connection.execute(
+                "SELECT 1 FROM transactions WHERE account_id = ? AND transaction_date < ? LIMIT 1",
+                (account_id, opening_date.isoformat())).fetchone():
+                raise ValueError("Choose an opening date on or before the first transaction.")
+            if opening_balance != current.opening_balance or opening_date != current.opening_date:
                 self._check_opening_balance_edit(account_id)
 
             self.db.connection.execute(
                 """UPDATE accounts SET name = ?, account_type = ?, opening_balance = ?,
-                   remote_account_id = ? WHERE id = ?""",
-                (name, account_type, opening_balance, account_last_four, account_id),
+                   remote_account_id = ?, opening_date = ? WHERE id = ?""",
+                (name, account_type, opening_balance, account_last_four,
+                    opening_date.isoformat() if opening_date else None, account_id),
             )
             if opening_balance < current.opening_balance and account_type in ASSET_ACCOUNT_TYPES:
                 self.assets.check_book_values([account_id])
@@ -158,6 +184,9 @@ class FinanceService:
                              ON counterpart.transfer_group = own.transfer_group
                            WHERE own.account_id = ?
                              AND own.transfer_group IS NOT NULL
+                             AND NOT EXISTS (SELECT 1 FROM document_payments p WHERE p.transfer_group=own.transfer_group)
+                             AND NOT EXISTS (SELECT 1 FROM accounting_periods p WHERE p.status='locked'
+                                 AND counterpart.transaction_date <= p.end_date)
                              AND counterpart.account_id != ?
                              AND (
                                  own.payee_id != counterpart.payee_id OR NOT EXISTS (
@@ -175,6 +204,11 @@ class FinanceService:
                            JOIN transactions parent ON parent.id = link.transaction_id
                            JOIN transactions counterpart ON counterpart.id = link.counterpart_id
                            WHERE parent.account_id = ?
+                             AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id=parent.id)
+                             AND NOT EXISTS (SELECT 1 FROM document_payments p WHERE p.transaction_id=parent.id)
+                             AND NOT EXISTS (SELECT 1 FROM journal_adjustments j WHERE j.transaction_id=parent.id)
+                             AND NOT EXISTS (SELECT 1 FROM accounting_periods p WHERE p.status='locked'
+                                 AND counterpart.transaction_date <= p.end_date)
                              AND (
                                  parent.payee_id != counterpart.payee_id OR NOT EXISTS (
                                      SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = parent.id
@@ -1040,8 +1074,8 @@ class FinanceService:
     def _unlinked_transfer_counterpart(self, source_account_id: int, account_id: int, transaction_date: date | str,
         amount: int) -> sqlite3.Row | None:
         date_value = transaction_date.isoformat() if isinstance(transaction_date, date) else transaction_date
-        return self.db.connection.execute(
-            f"""SELECT t.id,
+        candidates = self.db.connection.execute(
+            f"""SELECT t.id, 'Loan' IN (a.account_type, source.account_type) AS loan_pair,
                       EXISTS (SELECT 1 FROM transaction_splits WHERE transaction_id = t.id)
                           AS is_split
                FROM transactions t
@@ -1057,9 +1091,12 @@ class FinanceService:
                      BETWEEN date(?, '-{TRANSFER_MATCH_DAY_WINDOW} days')
                          AND date(?, '+{TRANSFER_MATCH_DAY_WINDOW} days')
                ORDER BY ABS(julianday(t.transaction_date) - julianday(?)), t.id
-               LIMIT 1""",
+               LIMIT 2""",
             (source_account_id, account_id, amount, date_value, date_value, date_value),
-        ).fetchone()
+        ).fetchall()
+        if len(candidates) > 1 and candidates[0]["loan_pair"]:
+            raise ValueError("Multiple entries could match this loan transfer. Review the matching entries first.")
+        return candidates[0] if candidates else None
 
     def _link_existing_transfer_entries(self, transaction_id: int, counterpart_id: int, *,
         transfer_group: str | None = None, category_id: int | None = None, payee_ids: dict[str, int] | None = None
@@ -1216,7 +1253,7 @@ class FinanceService:
         month = transaction_date[:7]
         operator = "<=" if transaction_id is None else "<"
         partial_month = ""
-        parameters = {"account": account_id, "month": month}
+        parameters = {"account": account_id, "month": month, "through": transaction_date}
         if transaction_id is not None:
             state = "= 'posted'" if posted_only else "!= 'voided'"
             partial_month = f"""
@@ -1235,7 +1272,8 @@ class FinanceService:
                 ), totals AS (
                     SELECT COALESCE(SUM(high), 0) AS high, COALESCE(SUM(low), 0) AS low FROM amounts
                 )
-                SELECT opening_balance, high, low FROM accounts CROSS JOIN totals WHERE id = :account""",
+                SELECT CASE WHEN opening_date > :through THEN 0 ELSE opening_balance END, high, low
+                    FROM accounts CROSS JOIN totals WHERE id = :account""",
             parameters,
         ).fetchone()
         if row is None:
@@ -1988,7 +2026,10 @@ class FinanceService:
         if row and statement_date <= date.fromisoformat(row["statement_date"]):
             raise ValueError("The statement date must be after the latest reconciliation.")
 
-        opening = int(row["ending_balance"]) if row else self.get_account(account_id).opening_balance
+        account = self.get_account(account_id)
+        if account.opening_date and statement_date < account.opening_date:
+            raise ValueError("The statement precedes this account’s opening date.")
+        opening = int(row["ending_balance"]) if row else account.opening_balance
         candidates = tuple(
             transaction
             for transaction in self.transactions(account_id)
@@ -2354,4 +2395,5 @@ class FinanceService:
             opening_balance=row["opening_balance"],
             balance=row["opening_balance"] + row["balance_high"] * LEDGER_AMOUNT_BASE + row["balance_low"],
             account_last_four=row["remote_account_id"], is_archived=bool(row["is_archived"]),
-            business_role=row["business_role"])
+            business_role=row["business_role"],
+            opening_date=date.fromisoformat(row["opening_date"]) if row["opening_date"] else None)

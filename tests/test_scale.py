@@ -1,6 +1,7 @@
 from contextlib import closing
 from datetime import date, timedelta
 
+from asterling_finance import business_reports
 from asterling_finance.database import Database
 from asterling_finance.service import FinanceService
 from tests.unittest_support import make_load_tests
@@ -82,6 +83,44 @@ def test_recent_ledger_and_date_range_do_not_scan_accumulated_history(tmp_path):
         after, *balances = measure()
         assert balances == [-250_900, -250_900, -250_000]
         assert after <= before + 10
+
+
+def test_report_balance_queries_are_batched_and_exact_at_each_cutoff(tmp_path):
+    with closing(Database(tmp_path / "balances.db")) as db:
+        service = FinanceService(db)
+        ledger = service.business
+        ledger.configure("Studio")
+        first, mid, last = date(2024, 2, 1), date(2024, 2, 10), date(2024, 2, 29)
+        maximum = 2**63 - 1
+        bank = service.add_account("Bank", "Checking", maximum)
+        dated = service.add_account("Dated", "Savings", 175, opening_date=mid)
+        service.add_transaction(bank, first - timedelta(days=1), "Client", maximum, "App Sales")
+        service.add_transaction(bank, mid, "Client", maximum, "App Sales")
+        service.add_transaction(bank, last, "Fee", -100, "Professional Fees")
+        for state in ("pending", "voided"):
+            tx = service.add_transaction(dated, mid, state, 350, "App Sales")
+            service.update_transaction_flags([tx], state=state)
+        service.set_account_archived(dated, True)
+        assert business_reports.opening_balances(ledger, date.min) == {bank: maximum, dated: 0}
+        for cutoff in (date.min, first, mid, last):
+            assert business_reports.posted_balances(ledger, cutoff) == {
+                key: service.balance_on(key, cutoff, posted_only=True) for key in (bank, dated)
+            }
+
+        def query_count():
+            statements = []
+            db.connection.set_trace_callback(statements.append)
+            try:
+                business_reports.financial_position(ledger, mid)
+                business_reports.business_cash_flow(ledger, first, mid)
+            finally:
+                db.connection.set_trace_callback(None)
+            return len(statements)
+
+        before = query_count()
+        for number in range(25):
+            service.add_account(f"Extra {number}", "Checking", number)
+        assert query_count() == before
 
 
 load_tests = make_load_tests(globals())

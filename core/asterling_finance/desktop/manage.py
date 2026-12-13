@@ -331,7 +331,9 @@ def action_roles(session, values, context):
             "Business Category Roles",
             "manage.roles",
             [field(str(key), name, role or "", kind="choice", options=roles) for key, name,
-                role in business.category_roles()],
+                role in business.category_roles() if name.casefold() != "loan principal"],
+            detail="Roles affect all dates. Unassigned, Tax Review and unresolved activity are excluded from profit. "
+                "Use Other Income or Other Expense for amounts outside operations.",
         )
 
     with session.edit():

@@ -136,6 +136,13 @@ class Classifications:
 
         return pairs
 
+    def _check_principal_change(self, first: str, second: str) -> None:
+        names = {first.strip().casefold(), second.strip().casefold()}
+        if len(names) == 2 and "loan principal" in names and self.connection.execute(
+            "SELECT 1 FROM business_settings WHERE id=1"
+        ).fetchone():
+            raise ValueError("Loan Principal is reserved for linking loan payments. Reclassify individual entries instead.")
+
     def rename_classification(self, kind: str, old_name: str, new_name: str) -> None:
         table = self._classification_table(kind)
         old_name, new_name = old_name.strip(), new_name.strip()
@@ -143,6 +150,7 @@ class Classifications:
             raise ValueError("The new name is required.")
 
         if table == "categories":
+            self._check_principal_change(old_name, new_name)
             if self._category_is_system(old_name):
                 raise ValueError("This system category cannot be renamed.")
 
@@ -172,11 +180,12 @@ class Classifications:
                 raise ValueError("Choose two different names to merge.")
 
             if table == "categories":
+                self._check_principal_change(source, target)
                 if self._category_is_system(source) or self._category_is_system(target):
                     raise ValueError("System categories cannot be merged.")
 
                 roles = dict(
-                    self.connection.execute("SELECT id, business_role FROM categories WHERE id IN (?, ?)",
+                    self.connection.execute("SELECT id, COALESCE(extra.role, business_role) FROM categories LEFT JOIN category_roles_extra extra ON extra.category_id = categories.id WHERE id IN (?, ?)",
                         (source_id, target_id))
                 )
                 if roles[source_id] and roles[source_id] != roles[target_id]:

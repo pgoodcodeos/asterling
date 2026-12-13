@@ -14,7 +14,9 @@ LEGACY_ASSET_ACCOUNT_TYPES = {
     "Other Tangible Asset": TANGIBLE_ASSET, "Domain Name": INTANGIBLE_ASSET, "Other Intangible Asset": INTANGIBLE_ASSET,
 }
 ACCOUNT_TYPES = ("Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", *ASSET_ACCOUNT_TYPES)
-LIABILITY_ACCOUNT_TYPES = frozenset({"credit card", "loan"})
+BUSINESS_ACCOUNT_TYPES = ("Current Asset", "Current Liability", "Sales Tax Payable",
+    "Accounts Receivable", "Accounts Payable")
+LIABILITY_ACCOUNT_TYPES = frozenset({"credit card", "loan", "current liability", "sales tax payable", "accounts payable"})
 SYSTEM_CATEGORY_NAMES = frozenset({"transfer", "balance adjustment"})
 
 
@@ -97,10 +99,11 @@ class Account:
     account_last_four: str | None = None
     is_archived: bool = False
     business_role: str | None = None
+    opening_date: date | None = None
 
     @property
     def is_liability(self) -> bool:
-        return self.account_type.casefold() in LIABILITY_ACCOUNT_TYPES
+        return self.business_role == "owner_reimbursements" or self.account_type.casefold() in LIABILITY_ACCOUNT_TYPES
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,7 @@ class ReportResult:
     series: tuple[tuple[str, int], ...] = ()
     series_is_currency: bool = True
     row_ids: tuple[int | None, ...] = ()
+    warning: str = ""
 
 
 @dataclass(frozen=True)

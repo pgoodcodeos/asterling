@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from heapq import merge
 from itertools import groupby
 from typing import TYPE_CHECKING, Iterable, Iterator
@@ -33,7 +33,7 @@ TRANSFER_CLEARING = JournalAccount(("transfer_clearing", 0), "Transfers in Trans
 UNRESOLVED_TRANSFERS = JournalAccount(("unresolved_transfers", 0), "Unresolved Transfers", "Review")
 UNCLASSIFIED = JournalAccount(("unclassified", 0), "Unclassified and Review Activity", "Review")
 CATEGORY_ACCOUNT_TYPES = {"income": "Income", "sales_return": "Income", "expense": "Expense",
-    "non_operating": "Other Activity"}
+    "other_income": "Income", "other_expense": "Expense"}
 
 
 def capital_account(account_id: int, name: str) -> JournalAccount:
@@ -67,6 +67,28 @@ class JournalBalances:
 
     def credit_balance(self, account: JournalAccount) -> int:
         return -self.accounts.get(account, 0)
+
+
+class JournalTotals:
+    """Running debit balances and the unmatched side of each transfer in transit."""
+
+    def __init__(self):
+        self.accounts: dict[JournalAccount, int] = defaultdict(int)
+        self._transit: dict[tuple[int, int], int] = {}
+
+    def add(self, postings: Iterable[Posting]) -> None:
+        for posting in postings:
+            self.accounts[posting.account] += posting.amount
+            key = posting.transfer_key
+            if key is not None:
+                amount = self._transit.get(key, 0) + posting.amount
+                if amount:
+                    self._transit[key] = amount
+                else:
+                    self._transit.pop(key, None)
+
+    def snapshot(self) -> JournalBalances:
+        return JournalBalances(dict(self.accounts), tuple(self._transit.values()))
 
 
 def _ledger_account(account_id: int, name: str, kind: str, role: str | None,
@@ -108,15 +130,21 @@ class BusinessJournal:
     def _entries(self, start: date, end: date, *, include_opening: bool, include_memo: bool,
         equity_account_id: int | None) -> Iterator[JournalEntry]:
         accounts: dict[int, JournalAccount] = {}
-        if include_opening and equity_account_id is None:
-            for account_id, postings in self._opening_postings(accounts):
-                yield JournalEntry(f"Opening {account_id}", None, None, "Opening balance", "", postings)
+        dated = []
+        if equity_account_id is None:
+            for account_id, when, postings in self._opening_postings(accounts, end):
+                entry = JournalEntry(f"Opening {account_id}", when, None, "Opening balance", "", postings)
+                if when is None:
+                    if include_opening:
+                        yield entry
+                elif when >= start:
+                    dated.append(entry)
 
         lines = self.ledger._period_lines(start, end, posted_only=True, include_detail=include_memo, journal=True,
             equity_account_id=equity_account_id)
         transactions = self._transaction_entries(lines, accounts, include_memo=include_memo)
         transfers = self._equity_entries(start, end, include_memo=include_memo, equity_account_id=equity_account_id)
-        entries = merge(transactions, transfers, key=lambda entry: entry.date)
+        entries = merge(dated, transactions, transfers, key=lambda entry: entry.date)
         if equity_account_id is None:
             yield from entries
             return
@@ -156,16 +184,19 @@ class BusinessJournal:
                 "Equity Reclassification", row["memo"] if include_memo else "",
                 (Posting(source, row["amount"]), Posting(destination, -row["amount"])), equity_transfer_id=row["id"])
 
-    def _opening_postings(self, accounts: dict[int, JournalAccount]) -> Iterator[tuple[int, tuple[Posting, Posting]]]:
+    def _opening_postings(self, accounts: dict[int, JournalAccount], through: date | None):
+        # With no cutoff (before date.min), only undated openings qualify.
         rows = self.ledger.connection.execute(
-            """SELECT id, name, account_type, business_role, opening_balance
-               FROM accounts WHERE opening_balance != 0 ORDER BY name COLLATE NOCASE"""
+            """SELECT id, name, account_type, business_role, opening_balance, opening_date
+               FROM accounts WHERE opening_balance != 0 AND (opening_date IS NULL OR opening_date <= ?)
+               ORDER BY opening_date, name COLLATE NOCASE""", (through.isoformat() if through else None,)
         )
         for account in rows:
             source = _ledger_account(account["id"], account["name"], account["account_type"], account["business_role"],
                 accounts)
             amount = account["opening_balance"]
-            yield account["id"], (Posting(source, amount), Posting(OPENING_EQUITY, -amount))
+            when = date.fromisoformat(account["opening_date"]) if account["opening_date"] else None
+            yield account["id"], when, (Posting(source, amount), Posting(OPENING_EQUITY, -amount))
 
     def _posted_transactions(self, lines: Iterable[Row],
         accounts: dict[int, JournalAccount]) -> Iterator[tuple[Row, list[Posting], int]]:
@@ -280,32 +311,28 @@ class BusinessJournal:
 
         return not any((line["has_splits"], line["counterpart_has_splits"], line["counterpart_is_split_child"]))
 
-    def snapshot(self, through: date) -> JournalBalances:
-        balances: dict[JournalAccount, int] = defaultdict(int)
-        transit: dict[tuple[int, int], int] = {}
+    def _totals(self, through: date | None) -> JournalTotals:
+        totals = JournalTotals()
         accounts: dict[int, JournalAccount] = {}
         with self.ledger.connection.read_snapshot():
-            for _, postings in self._opening_postings(accounts):
-                for posting in postings:
-                    balances[posting.account] += posting.amount
+            for _, _, postings in self._opening_postings(accounts, through):
+                totals.add(postings)
+            if through is None:
+                return totals
 
             lines = self.ledger._period_lines(date.min, through, posted_only=True, include_detail=False, journal=True)
             for _, postings, _ in self._posted_transactions(lines, accounts):
-                for posting in postings:
-                    balances[posting.account] += posting.amount
-                    key = posting.transfer_key
-                    if key is not None:
-                        amount = transit.get(key, 0) + posting.amount
-                        if amount:
-                            transit[key] = amount
-                        else:
-                            del transit[key]
-
+                totals.add(postings)
             for entry in self._equity_entries(date.min, through, include_memo=False):
-                for posting in entry.postings:
-                    balances[posting.account] += posting.amount
+                totals.add(entry.postings)
+        return totals
 
-        return JournalBalances(dict(balances), tuple(transit.values()))
+    def opening_totals(self, start: date) -> JournalTotals:
+        """Carry unmatched transfers forward so a later posting clears the right pair."""
+        return self._totals(start - timedelta(days=1) if start > date.min else None)
+
+    def snapshot(self, through: date) -> JournalBalances:
+        return self._totals(through).snapshot()
 
     def balances(self, through: date) -> dict[JournalAccount, int]:
         return self.snapshot(through).accounts

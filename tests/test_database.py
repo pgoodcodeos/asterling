@@ -8,19 +8,26 @@ from datetime import date
 from unittest.mock import patch
 
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
-from asterling_finance.models import TransactionSplit
+from asterling_finance.models import TransactionSplit, cents_to_dollars
 from asterling_finance.service import FinanceService
 from tests.unittest_support import make_load_tests, parametrize, raises
 
 
+def _drop_split_equity(connection):
+    # Simulate the old schema without the v6 triggers that reference this column.
+    for event in "iud":
+        connection.execute(f"DROP TRIGGER splits_{event}_audit")
+    connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+
+
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 5
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 7
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 
 
-@parametrize("version", [0, 6, 7])
+@parametrize("version", [0, 8, 9])
 def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version):
     source = tmp_path / "unsupported.db"
     with closing(Database(source)) as database:
@@ -50,7 +57,7 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         group = finance.create_transfer(bank, other, day, 500)
         original_rows = finance.transactions(other)
         with legacy.connection:
-            legacy.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            _drop_split_equity(legacy.connection)
             for table in ("equity_transfers", "equity_sources", "equity_accounts"):
                 legacy.connection.execute(f"DROP TABLE {table}")
 
@@ -158,7 +165,7 @@ def test_version_two_business_books_keep_existing_owner_capital(tmp_path):
         bank = finance.add_account("Bank", "Checking")
         finance.add_transaction(bank, when, "Owner", 12_300, "Owner Contributions")
         with old.connection:
-            old.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            _drop_split_equity(old.connection)
             for table in ("equity_transfers", "equity_sources", "equity_accounts"):
                 old.connection.execute(f"DROP TABLE {table}")
 
@@ -189,7 +196,7 @@ def test_version_three_equity_defaults_are_preserved_for_existing_splits(tmp_pat
             TransactionSplit("App Sales", 500), TransactionSplit("Owner Contributions", 1_500),
         ))
         with old.connection:
-            old.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+            _drop_split_equity(old.connection)
             old.connection.execute("PRAGMA user_version = 3")
 
     with closing(Database(path, initialize=False)) as migrated:
@@ -206,6 +213,9 @@ def test_current_schema_rejects_an_incomplete_equity_schema(tmp_path):
     path = tmp_path / "broken-equity.db"
     with closing(Database(path)) as broken, broken.connection:
         FinanceService(broken).business.configure("Studio")
+        # Simulate damage to the table after removing the dependent audit triggers.
+        for event in "iud":
+            broken.connection.execute(f"DROP TRIGGER equity_transfers_{event}_audit")
         broken.connection.execute("ALTER TABLE equity_transfers DROP COLUMN memo")
 
     with raises(sqlite3.DatabaseError, match="missing its owner equity account details"):
@@ -215,7 +225,7 @@ def test_current_schema_rejects_an_incomplete_equity_schema(tmp_path):
 def test_current_schema_requires_a_foreign_key_for_split_equity(tmp_path):
     path = tmp_path / "unconstrained-split-equity.db"
     with closing(Database(path)) as broken, broken.connection:
-        broken.connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
+        _drop_split_equity(broken.connection)
         broken.connection.execute("ALTER TABLE transaction_splits ADD COLUMN equity_account_id INTEGER")
 
     with raises(sqlite3.DatabaseError, match="missing its split equity accounts"):
@@ -546,6 +556,46 @@ def test_balances_keep_exact_cents_beyond_sqlite_integer_range(tmp_path):
         assert service.list_accounts()[0].balance == expected
         service.update_transaction_flags([payment], state="voided")
         assert service.get_account(account).balance == 3 * maximum
+        service.business.configure("Studio")
+        assert service.business.month_end_review(january, february).rows[0][4] == cents_to_dollars(3 * maximum)
+
+
+def test_v6_upgrade_replaces_older_lock_guards_and_preserves_records(tmp_path):
+    from asterling_finance.controls import lock_period
+
+    path = tmp_path / "version-six.db"
+    with closing(Database(path)) as old:
+        service = FinanceService(old)
+        service.business.configure("Studio")
+        account = service.add_account("Bank", "Checking")
+        service.add_transaction(account, date(2026, 1, 1), "Client", 4200, "App Sales")
+        connection = old.connection
+        with connection.atomic():
+            lock_period(connection, "2026-02-01", "2026-02-28", "Done")
+            connection.execute("DROP TRIGGER transactions_bu_guard")
+            connection.execute("""CREATE TRIGGER transactions_bu_guard BEFORE UPDATE ON transactions
+                WHEN OLD.transaction_date BETWEEN '2026-02-01' AND '2026-02-28'
+                BEGIN SELECT RAISE(ABORT, 'old guard'); END""")
+            connection.execute("PRAGMA user_version=6")
+
+    with closing(Database(path)) as current:
+        assert current.schema_version == CURRENT_SCHEMA_VERSION
+        with raises(sqlite3.IntegrityError, match="accounting period is locked"), current.connection.atomic():
+            current.connection.execute("UPDATE transactions SET amount=100")
+        assert FinanceService(current).get_account(account).balance == 4200
+        assert not current.connection.execute("PRAGMA foreign_key_check").fetchall()
+    backup, = tmp_path.glob("version-six.db.before-upgrade-*.bak")
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert connection.execute("SELECT amount FROM transactions").fetchone()[0] == 4200
+
+
+def test_backup_cannot_wait_on_its_own_write_transaction(tmp_path):
+    with closing(Database(tmp_path / "books.db")) as db, db.connection.atomic():
+        FinanceService(db).add_account("Bank", "Checking")
+        with raises(ValueError, match="current database transaction"):
+            db.backup_to(tmp_path / "copy.db")
+        assert not (tmp_path / "copy.db").exists()
 
 
 load_tests = make_load_tests(globals())
