@@ -261,6 +261,41 @@ def test_desktop_draft_uses_party_defaults_and_edits_before_posting(tmp_path):
         session.shutdown()
 
 
+def test_desktop_requires_reselection_after_a_billing_account_is_archived(tmp_path):
+    from asterling_finance.desktop.session import Session
+
+    session = Session()
+    try:
+        session.open(tmp_path / "billing.db", create=True, business_name="Studio")
+        finance = session.service
+        receivable = finance.add_account("Receivables", "Accounts Receivable")
+        replacement = finance.add_account("New Receivables", "Accounts Receivable")
+        tax_account = finance.add_account("Tax", "Sales Tax Payable")
+        tax_replacement = finance.add_account("New Tax", "Sales Tax Payable")
+        draft = finance.documents.create_draft("invoice", "I-1", "Client", ISSUE, DUE, receivable)
+        tax = finance.documents.save_tax_table("State", "6", tax_account)
+        finance.documents.archive_tax_table(tax)
+        finance.set_account_archived(receivable, True)
+        finance.set_account_archived(tax_account, True)
+
+        for action, context, new_account in (
+            ("billing.edit_draft", {"draft": draft}, replacement),
+            ("billing.tax", {"tax_table": tax}, tax_replacement),
+        ):
+            form = session.dispatch({"action": action, "context": context})
+            account = next(field for field in form["fields"] if field["key"] == "account")
+            assert account["value"] == ""
+            assert [option["value"] for option in account["options"]] == ["", str(new_account)]
+            values = {field["key"]: field["value"] for field in form["fields"]}
+            with raises(ValueError, "Choose an active account"):
+                session.dispatch({"action": action, "values": values, "context": form["context"]})
+
+            session.dispatch({"action": action, "values": {**values, "account": str(new_account)},
+                "context": form["context"]})
+    finally:
+        session.shutdown()
+
+
 def test_desktop_post_confirmation_rejects_changes_in_the_same_session(tmp_path):
     from asterling_finance.desktop.session import Session
 

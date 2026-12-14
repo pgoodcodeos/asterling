@@ -379,23 +379,32 @@ class GtkTests(unittest.TestCase):
         self.assertEqual(self.app.workflow.inputs["fair_market_value"](), "150.00")
         self.assertEqual(self.app.workflow.inputs["tax_basis"](), "0.00")
 
-    def test_account_creation_hides_opening_balance_and_its_hint_for_equity(self):
+    def test_account_creation_shows_opening_balance_hints_for_the_selected_type(self):
         self.app.session.service.business.configure("Studio")
         self.open_workflow("ledger.account")
         widgets = list(descendants(self.app.workflow))
         balance = next(widget for widget in widgets if isinstance(widget, Gtk.Label)
             and widget.get_text() == "Opening balance")
-        hint = next(widget for widget in widgets if isinstance(widget, Gtk.Label)
-            and widget.get_text().startswith("For a credit card"))
         account_type = next(widget for widget in widgets if isinstance(widget, Gtk.DropDown)
             and widget.get_model().get_string(0) == "Checking")
         options = account_type.get_model()
-        equity = next(index for index in range(options.get_n_items()) if options.get_string(index) == "Equity")
-
-        self.assertTrue(balance.get_parent().get_visible())
+        by_name = {options.get_string(index): index for index in range(options.get_n_items())}
+        balance_editor = balance.get_parent()
+        balance_group = balance_editor.get_parent()
+        hint = balance_editor.get_next_sibling()
+        self.assertTrue(balance_group.get_visible())
+        self.assertFalse(hint.get_visible())
+        account_type.set_selected(by_name["Credit Card"])
         self.assertTrue(hint.get_visible())
-        account_type.set_selected(equity)
-        self.assertFalse(balance.get_parent().get_visible())
+        self.assertIn("credit", hint.get_text())
+        account_type.set_selected(by_name["Loan"])
+        self.assertTrue(hint.get_visible())
+        self.assertIn("positive number", hint.get_text())
+        account_type.set_selected(by_name["Checking"])
+        self.assertFalse(hint.get_visible())
+        account_type.set_selected(by_name["Loan"])
+        account_type.set_selected(by_name["Equity"])
+        self.assertFalse(balance_group.get_visible())
         self.assertFalse(hint.get_visible())
 
     def test_personal_journal_opens_posted_sources_and_ignores_opening_rows(self):

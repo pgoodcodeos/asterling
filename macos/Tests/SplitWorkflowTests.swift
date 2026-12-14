@@ -118,13 +118,14 @@ import Testing
     #expect(target?["value"] as? String == "2")
 }
 
-@MainActor @Test func equityTableOpensTheSingleSelectedEntryWithReturn() async throws {
+@MainActor @Test(arguments: [true, false]) func tableOpensTheSingleSelectedEntryWithReturn(ledgerStyle: Bool) throws {
     _ = NSApplication.shared
     var opened: Int?
     let ids = Array(1...20)
+    let rowIDs = [NSNull() as Any] + ids.map { $0 as Any }
     let host = NSHostingView(rootView: NativeTable(
-        data: ["headers": ["Date"], "rows": ids.map { _ in ["2026-01-01"] }, "ids": ids], focus: ids.last,
-        ledgerStyle: true, singleEntrySelection: true, activate: { opened = $0 }))
+        data: ["headers": ["Date"], "rows": rowIDs.map { _ in ["2026-01-01"] }, "ids": rowIDs], focus: ids.last,
+        ledgerStyle: ledgerStyle, singleEntrySelection: true, activate: { opened = $0 }))
     host.frame = NSRect(x: 0, y: 0, width: 360, height: 180)
 
     func nativeTable(_ view: NSView) -> NSTableView? {
@@ -136,8 +137,9 @@ import Testing
     host.layoutSubtreeIfNeeded()
     let table = try #require(nativeTable(host))
     #expect(!table.allowsMultipleSelection)
-    #expect(NSLocationInRange(19, table.rows(in: table.visibleRect)))
-    table.selectRowIndexes(IndexSet(integer: 19), byExtendingSelection: false)
+    #expect(NSLocationInRange(20, table.rows(in: table.visibleRect)))
+    #expect(table.delegate?.tableView?(table, shouldSelectRow: 0) == false)
+    table.selectRowIndexes(IndexSet(integer: 20), byExtendingSelection: false)
     let enter = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
         keyCode: 36))

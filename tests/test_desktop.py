@@ -1008,12 +1008,20 @@ def test_account_creation_offers_equity_only_for_business_books(desktop):
     assert [option["value"] for option in setup["fields"][1]["options"]] == [
         "Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", "Tangible Asset", "Intangible Asset",
     ]
+    balance = next(spec for spec in setup["fields"] if spec["key"] == "balance")
+    assert balance["hint"]["field"] == "type"
+    assert set(balance["hint"]["messages"]) == {"Credit Card", "Loan"}
+
     with raises(ValueError, match="Configure a business"):
         dispatch(desktop, "ledger.account", values={"name": "Partner Capital", "type": "Equity"})
 
     desktop.service.business.configure("Studio")
     setup = open_form(desktop, "ledger.account")
     assert any(option["value"] == "Equity" for option in setup["fields"][1]["options"])
+    balance = next(spec for spec in setup["fields"] if spec["key"] == "balance")
+    assert set(balance["hint"]["messages"]) == {
+        "Credit Card", "Loan", "Current Liability", "Sales Tax Payable", "Accounts Payable",
+    }
     for spec in setup["fields"][2:]:
         assert spec["visible_when"] == "type" and "Equity" not in spec["visible_values"]
 

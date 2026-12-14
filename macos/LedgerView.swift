@@ -24,8 +24,11 @@ struct LedgerView: View {
             } else {
                 ledgerView
             }
-        }.frame(minWidth: 960, minHeight: 575).sheet(item: $model.workflow, onDismiss: model.workflowDidDismiss) {
-            workflow in WorkflowView(model: model, workflow: workflow).id(workflow.id)
+        }.frame(minWidth: 960, minHeight: 575).sheet(
+            isPresented: Binding(get: { model.workflow != nil }, set: { if !$0 { model.dismiss() } }),
+            onDismiss: model.workflowDidDismiss
+        ) {
+            WorkflowSheet(model: model)
         }.alert(
             "ASterling Finance",
             isPresented: Binding(
@@ -228,19 +231,14 @@ struct LedgerView: View {
     private var transactionActions: some View {
         let selection = model.selectedEntryDetails
         let entry = selection.count == 1 ? selection.first : nil
-        let isLinkedTransfer = entry?.transfer == true
         let isSplitAllocation = entry?.splitAllocation == true
         return Group {
             Button(isSplitAllocation ? "Edit Original Split…" : "Edit") {
                 if let id = model.selectedTransactions.first { model.edit(id) }
-            }.disabled(entry == nil || isLinkedTransfer).help(
-                isLinkedTransfer
-                    ? "To change a linked transfer, delete it and record it again."
-                    : isSplitAllocation
-                        ? "Open the split that created this allocation." : "Edit the selected transaction.")
+            }.disabled(entry?.canEdit != true).help(entry?.editHelp ?? "Select one transaction to edit.")
             moreActions(for: selection)
             Button("Delete", role: .destructive) { model.request("ledger.delete_transactions") }
-                .disabled(selection.isEmpty || selection.contains(where: \.splitAllocation))
+                .disabled(selection.isEmpty || !selection.allSatisfy(\.canDelete))
         }.disabled(actionsDisabled)
     }
 

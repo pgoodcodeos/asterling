@@ -37,7 +37,8 @@ def action_list(session, values, context):
     return {"kind": "table", "refresh": True, "title": "Payments and Advances",
         "detail": "Unapplied after all postings · " + (detail or "None"),
         "table": table(("Date", "Name", "Type", "Account", "Amount", "Status"), rows,
-            [r[0] for r in payments], "settlements.reverse"),
+            [identity if status == "Posted" else None for identity, _, _, _, _, status, _ in payments],
+            "settlements.reverse"),
         "buttons": [{"title": title, "action": "settlements.new", "context": {"kind": kind}}
             for title, kind in (("Customer Receipt…", "invoice"), ("Vendor Payment…", "bill"))]
             + [{"title": "Refund Unapplied Funds…", "action": "settlements.refund"}]}

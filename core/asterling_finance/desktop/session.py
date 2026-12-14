@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..database import DEFAULT_DATABASE, Database
 from ..error_reporting import report_exception
-from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, cents_to_dollars
+from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, cents_to_dollars
 from ..service import FinanceService
 from . import (adjustments, assets, billing, controls, documents, equity, files, handoff, imports, ledger, manage,
     parties, reports, settlements)
@@ -25,6 +25,25 @@ LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
 DATABASE_HISTORY_PATH = DEFAULT_DATABASE.with_name("database-history.json")
 MAX_DATABASE_PREFERENCE_BYTES = 64 * 1024
+
+
+def _account_payload(account: Account) -> dict:
+    balance = cents_to_dollars(account.balance)
+    display_balance = balance
+    balance_caption = "Book value" if account.account_type in ASSET_ACCOUNT_TYPES else "Ledger balance"
+    if account.account_type == "Loan":
+        display_balance = cents_to_dollars(abs(account.balance))
+        balance_caption = "Amount owed" if account.balance <= 0 else "Credit balance"
+
+    return {
+        "id": account.id,
+        "name": account.name,
+        "type": f"{account.account_type} · Archived" if account.is_archived else account.account_type,
+        "balance": balance,
+        "is_liability": account.is_liability,
+        "display_balance": display_balance,
+        "balance_caption": balance_caption,
+    }
 
 
 def _read_database_preference(settings, *, max_bytes=None):
@@ -359,21 +378,7 @@ class Session:
                 accounts = self.service.list_accounts()
                 assets = sum(account.balance for account in accounts if not account.is_liability)
                 liabilities = sum(account.balance for account in accounts if account.is_liability)
-                visible = [
-                    {
-                        "id": account.id,
-                        "name": account.name,
-                        "type": account.account_type,
-                        "balance": cents_to_dollars(account.balance),
-                        "display_balance": cents_to_dollars(
-                            abs(account.balance) if account.account_type == "Loan" else account.balance
-                        ),
-                        "balance_caption": ("Amount owed" if account.balance <= 0 else "Credit balance")
-                        if account.account_type == "Loan"
-                        else "Book value" if account.account_type in ASSET_ACCOUNT_TYPES else "Ledger balance",
-                    }
-                    for account in accounts
-                ]
+                visible = [_account_payload(account) for account in accounts]
                 business = self.service.business
                 business_name, default_report = business.settings()
                 result.update(menus=menus(), accounts=visible, path=str(self.database.path),
@@ -385,11 +390,7 @@ class Session:
                 archived = context.get("show_archived")
                 if archived is not None and archived not in available:
                     item = self.service.get_account(archived)
-                    balance = cents_to_dollars(item.balance)
-                    visible.append(
-                        {"id": item.id, "name": item.name, "type": f"{item.account_type} · Archived",
-                            "balance": balance, "display_balance": balance, "balance_caption": "Ledger balance"}
-                    )
+                    visible.append(_account_payload(item))
                     available.add(item.id)
 
                 if account_id not in available:
@@ -423,6 +424,7 @@ class Session:
                 item.id for item in transactions if item.category == "Transfer" and not item.transfer_group
             )
             asset_transactions = self.service.asset_transaction_ids(item.id for item in transactions)
+            protected_postings = self.service.protected_posting_kinds(item.id for item in transactions)
             result["ledger"]["details"] = [
                 {
                     "category": item.display_category,
@@ -436,7 +438,8 @@ class Session:
                     "split": bool(item.split_categories),
                     "split_allocation": item.id in split_parents,
                     "asset_transaction": item.id in asset_transactions,
-                    "can_split": item.id not in asset_transactions and (
+                    "posting_kind": protected_postings.get(item.id, ""),
+                    "can_split": item.id not in asset_transactions and item.id not in protected_postings and (
                         item.id in split_parents or (
                             bool(item.amount)
                             and not item.transfer_group

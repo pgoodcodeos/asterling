@@ -24,14 +24,30 @@ def _party_field(documents, kind, party=""):
 
 
 def _header_fields(accounts, number, issue, due, account_id, memo):
-    options = [choice(a["id"], a["name"]) for a in accounts]
     return [
         field("number", "Number", number),
         field("issue", "Issue date", str(issue), kind="date"),
         field("due", "Due date", str(due), kind="date"),
-        field("account", "Receivable / payable account", str(account_id), kind="choice", options=options),
+        _account_field(accounts, account_id, "Receivable / payable account"),
         field("memo", "Private memo", memo),
     ]
+
+
+def _account_field(accounts, account_id, label):
+    choices = [choice(row["id"], row["name"]) for row in accounts]
+    selected = str(account_id)
+    if not any(option["value"] == selected for option in choices):
+        choices.insert(0, choice("", "Choose an active account…"))
+        selected = ""
+
+    return field("account", label, selected, kind="choice", options=choices)
+
+
+def _chosen_account(values):
+    if not values["account"]:
+        raise ValueError("Choose an active account.")
+
+    return int(values["account"])
 
 
 def _dates(values):
@@ -99,14 +115,16 @@ def action_setup_account(session, values, context):
     kind = context["kind"]
     with session.edit(expected_version=_expected_version(session, context)):
         session.service.add_account(values["name"], _ledger_type(kind))
-    return action_new(session, {}, context)
+    return {**action_new(session, {}, context), "refresh": True}
 
 
 def action_create_draft(session, values, context):
     issue, due = _dates(values)
+    account = _chosen_account(values)
     with session.edit(expected_version=_expected_version(session, context)):
         draft_id = session.service.documents.create_draft(context["kind"], values["number"], context["party"],
-            issue, due, int(values["account"]), memo=values.get("memo", ""))
+            issue, due, account, memo=values.get("memo", ""))
+
     return action_draft(session, {}, {"draft": draft_id})
 
 
@@ -181,9 +199,10 @@ def action_edit_draft(session, values, context):
                 draft["ledger_account_id"], draft["memo"]),
         ], context={"draft": key, "version": version})
     issue, due = _dates(values)
+    account = _chosen_account(values)
     with session.edit(expected_version=_expected_version(session, context)):
-        documents.update_draft(key, values["number"], values["party"], issue, due, int(values["account"]),
-            values.get("memo", ""))
+        documents.update_draft(key, values["number"], values["party"], issue, due, account, values.get("memo", ""))
+
     return action_draft(session, {}, {"draft": key})
 
 
@@ -352,20 +371,22 @@ def action_tax(session, values, context):
         fields = [
             field("name", "Name", record["name"] if record else ""),
             field("rate", "Rate (%)", record["rate"] if record else ""),
-            field("account", "Payable account", str(account), kind="choice",
-                options=[choice(row["id"], row["name"]) for row in accounts]),
+            _account_field(accounts, account, "Payable account"),
         ]
         if record:
             fields.append(field("archived", "Archived", bool(record["is_archived"]), kind="toggle"))
         return form("Edit Sales Tax Table" if record else "New Sales Tax Table", "billing.tax", fields,
             context={"tax_table": key, "version": version})
+
+    account = _chosen_account(values)
     with session.edit(expected_version=_expected_version(session, context)):
-        key = documents.save_tax_table(values["name"], values["rate"], int(values["account"]), table_id=key)
+        key = documents.save_tax_table(values["name"], values["rate"], account, table_id=key)
         documents.archive_tax_table(key, values.get("archived", False))
+
     return action_taxes(session, {}, {})
 
 
 def action_setup_tax_account(session, values, context):
     with session.edit(expected_version=_expected_version(session, context)):
         session.service.add_account(values["name"], "Sales Tax Payable")
-    return action_tax(session, {}, context)
+    return {**action_tax(session, {}, context), "refresh": True}
