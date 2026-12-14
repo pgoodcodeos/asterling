@@ -324,7 +324,8 @@ def test_user_guide_is_available_before_opening_a_database():
         assert guide["title"] == "ASterling Finance User Guide"
         assert [topic["title"] for topic in guide["topics"]] == [
             "Accounts and the ledger", "Import a statement", "Transfers, splits, and receipts",
-            "Reconcile an account", "Reports and small-business books", "Customers, vendors and statements",
+            "Reconcile an account", "Monthly budgets", "Reports and small-business books",
+            "Customers, vendors and statements",
             "Invoices, bills and sales tax", "Payments, advances and corrections",
             "Adjustments, closing and accountant exports", "Track noncash assets", "Back up and restore",
         ]

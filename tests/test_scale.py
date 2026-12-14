@@ -1,3 +1,4 @@
+import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
 
@@ -121,6 +122,28 @@ def test_report_balance_queries_are_batched_and_exact_at_each_cutoff(tmp_path):
         for number in range(25):
             service.add_account(f"Extra {number}", "Checking", number)
         assert query_count() == before
+
+
+def test_budget_spending_scales_beyond_the_sql_parameter_limit(tmp_path):
+    with closing(Database(tmp_path / "many-accounts.db")) as db:
+        service = FinanceService(db)
+        day = date(2024, 2, 29)
+        for index in range(20):
+            account = service.add_account(f"Bank {index}", "Checking")
+            service.add_transaction(account, day, "Vendor", -100, "Supplies", labels=["Work"])
+
+        service.set_account_archived(account, True)
+        service.budgets.set_limit("2024-02", "Supplies", 2_000)
+        # Python 3.11+ lets us simulate a low SQLite host parameter limit.
+        if hasattr(db.connection, "setlimit"):
+            db.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 10)
+
+        summary = service.budgets.summary("2024-02")
+        assert (summary.spent, summary.remaining) == (1_900, 100)
+        for dimension, name in (("category", "Supplies"), ("label", "Work"), ("payee", "Vendor")):
+            assert service.breakdown(None, dimension) == [(name, 1_900)]
+            assert service.breakdown([account], dimension) == [(name, 100)]
+            assert service.breakdown([], dimension) == []
 
 
 load_tests = make_load_tests(globals())

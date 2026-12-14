@@ -22,7 +22,7 @@ def _drop_split_equity(connection):
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 9
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 10
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 

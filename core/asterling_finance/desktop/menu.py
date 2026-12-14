@@ -59,6 +59,7 @@ def menus():
             command("Save Attachment As…", "ledger.attachment", mode="save"),
             command("Delete Attachment…", "ledger.attachment", mode="delete")],
         "Reports": [
+            command("Budget vs. Actual…", "reports.run", mode="budget"),
             command("Accountant Package…", "handoff.accountant_package", requires_business=True),
             command("Asset Rollforward…", "handoff.asset_rollforward", requires_business=True),
             command("Compare Marketplace Statement…", "handoff.marketplace_comparison", requires_business=True),
@@ -82,7 +83,8 @@ def menus():
             command("Category Spending Trends…", "reports.run", mode="trend"),
             command("Custom Report…", "reports.run", mode="custom"),
         ],
-        "Manage": [command("Business Setup…", "manage.business"),
+        "Manage": [command("Monthly Budget…", "manage.monthly_budget"),
+            command("Business Setup…", "manage.business"),
             command("Customers…", "parties.list", kind="customer", requires_business=True),
             command("Vendors…", "parties.list", kind="vendor", requires_business=True),
             command("Sales Tax Tables…", "billing.taxes", requires_business=True),

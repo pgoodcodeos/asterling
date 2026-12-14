@@ -45,6 +45,20 @@ Use Transactions → Add Attachment to attach a receipt to the selected entry. U
 3. Check that the selected entries match the statement. Previously cleared entries are selected for you. Use Select All if every listed entry belongs on the statement, or Clear Selection to start over.
 4. When the difference is zero, choose Reconcile to save. Use Undo Last Reconciliation to reopen the most recent statement for the selected account.
 
+## Monthly budgets
+
+Set monthly category limits in personal and business books.
+
+1. Choose **Manage → Monthly Budget…** and enter **Month (YYYY-MM)**.
+2. Choose **Add or edit a limit**, select a category, then choose **Continue**.
+3. Enter the limit in dollars and cents, then choose **Save Limit**.
+
+Use **Manage → New Category…** to create a category first. **View month** shows a saved month's limits and spending. Choose **Remove a limit** to delete a category's limit or **Copy previous month** to fill categories without a limit. Copying never replaces a limit already set for the selected month. Limits do not roll over automatically.
+
+For example, set Food to $500.00. If the month has $125.00 in spending, the report shows $125.00 actual and $375.00 remaining for Food. A $0 limit is a saved limit, while no limit means that category is unbudgeted. **Reports → Budget vs. Actual…** compares limits with actual spending and offers a chart and export.
+
+Actual spending includes outflows from all active accounts, including pending entries and split category amounts. Voided entries, transfers, and asset activity are excluded. Credits and refunds do not offset spending. Unbudgeted spending still reduces the total remaining amount, which is planned limits minus all spending. Category renames keep their limits, and merging categories combines limits for the same month. Choose **Undo Last Ordinary Change** to undo a saved limit change. This command is under File on Linux and Edit on macOS.
+
 ## Reports and small-business books
 
 Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export all non-equity accounts to CSV, or the current regular account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.

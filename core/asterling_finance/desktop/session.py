@@ -312,7 +312,7 @@ class Session:
     def edit(self, *, expected_version=None):
         version = self.version()
         if expected_version is not None and expected_version != version:
-            raise ValueError("Another window changed this database. Cancel the edit and reopen the transaction.")
+            raise ValueError("Another window changed this database. Cancel the edit and reopen the form.")
 
         staged = self.temporary / f"undo-{uuid4().hex}.db"
         try:

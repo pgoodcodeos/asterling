@@ -116,14 +116,15 @@ class GtkTests(unittest.TestCase):
                     if isinstance(widget, Gtk.CheckButton) and widget.get_label() == spec["label"]).set_active(value)
                 continue
 
-            caption = next(widget for widget in widgets
-                if isinstance(widget, Gtk.Label) and widget.get_text() == spec["label"])
-            controls = list(descendants(caption.get_parent()))
+            editor_type = Gtk.DropDown if spec["kind"] == "choice" else Gtk.Entry
+            # A table header can have the same text as a field caption.
+            control = next(editor for caption in widgets
+                if isinstance(caption, Gtk.Label) and caption.get_text() == spec["label"]
+                for editor in descendants(caption.get_parent()) if isinstance(editor, editor_type))
             if spec["kind"] == "choice":
-                control = next(widget for widget in controls if isinstance(widget, Gtk.DropDown))
                 control.set_selected([item["value"] for item in spec["options"]].index(str(value)))
             else:
-                next(widget for widget in controls if isinstance(widget, Gtk.Entry)).set_text(str(value))
+                control.set_text(str(value))
 
         self.app.request.reset_mock()
         workflow._submit()
@@ -421,6 +422,27 @@ class GtkTests(unittest.TestCase):
         open_entry.emit("clicked")
         self.app.request.assert_called_once_with("equity.entry", context={"transaction": entry})
         self.assertFalse(service.business.name())
+
+    def test_monthly_budget_workflow_edits_limit_and_reports_the_selected_month(self):
+        service = self.app.session.service
+        service.add_category("Food")
+        service.add_transaction(self.app.account, date(2026, 4, 12), "Grocer", -2_500, "Food")
+
+        self.open_workflow("manage.monthly_budget")
+        overview = self.submit_workflow(month="2026-04", operation="view")
+        self.assertEqual(overview["title"], "Monthly Budget · 2026-04")
+        self.assertIn(["Food", "—", "$25.00", "—", "Unbudgeted"], overview["table"]["rows"])
+
+        edit = self.submit_workflow(operation="edit", category="Food")
+        self.assertEqual(edit["action"], "manage.budget_limit")
+        saved = self.submit_workflow(amount="40.00")
+        self.assertIn(["Food", "$40.00", "$25.00", "$15.00", "Within budget"], saved["table"]["rows"])
+
+        self.open_workflow("reports.run", mode="budget")
+        report = self.submit_workflow(month="2026-04")
+        self.assertEqual(report["title"], "Budget vs. Actual")
+        self.assertIn("2026-04", report["detail"])
+        self.assertIn(["Food", "$40.00", "$25.00", "$15.00", "Within budget"], report["table"]["rows"])
 
     def test_equity_sidebar_register_opens_posted_entries_and_reclassifications(self):
         service = self.app.session.service

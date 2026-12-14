@@ -9,6 +9,7 @@ from ..cash_basis import CASH_BASIS_LIMITATION, CASH_BASIS_NOTE
 from ..journal import OWNER_CAPITAL
 from ..models import ReportRequest, ReportResult, cents_to_dollars
 from ..transaction_import import csv_text
+from .budgets import BUDGET_HEADERS, budget_display_rows
 from .ledger import account_id
 from .views import (STATUSES, choice, date_fields, dates, day, destination_path, field, form, notice, optional_amount,
     private_output, table)
@@ -24,7 +25,8 @@ MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending"
     "Comparison Non-Operating Income / Loss",
     "Balance (debit positive)", "Book", "Statement", "Difference", "Opening Book Value", "Additions",
     "Depreciation / Amortization", "Disposals / Write-offs", "Other Change", "Closing Book Value",
-    "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis"}
+    "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis",
+    "Limit", "Spent", "Remaining"}
 CHART_TYPES = ("line", "bar", "pie")
 PROFIT_MODES = {"profit", "cash_profit"}
 BUSINESS_SUMMARY_MODES = PROFIT_MODES | {"owner_equity", "month_end"}
@@ -56,6 +58,9 @@ class BusinessReport:
 def action_run(session, values, context):
     service = session.service
     mode = context["mode"]
+    if mode == "budget":
+        return _run_budget_report(session, values)
+
     if mode in business_reports.REPORT_TITLES:
         with session.database.connection.read_snapshot():
             return run_book_report(session, values, context)
@@ -164,13 +169,14 @@ def action_run(session, values, context):
         return display(session, f"{business} · {title}", result, detail=period, review=True, summary=False,
             csv_period=(("Business", business), ("From", str(start)), ("Through", str(end))))
 
-    ids = [account_id(context)] if scoped else service.active_account_ids()
     if mode == "breakdown":
+        ids = [account_id(context)] if scoped else None
         data = service.breakdown(ids, dimension, income, start, end)
         result = ReportResult((dimension.title(), "Income" if income else "Spending"), money_rows(data, 1), 0, 0, 0, 0,
             tuple(data))
         return display(session, title, result, chart="bar", charts=("bar", "pie"), detail=period, summary=False)
 
+    ids = service.active_account_ids()
     if mode == "cash":
         data = service.monthly_cash_flow(ids, start, end)
         incoming, outgoing = sum(row[1] for row in data), sum(row[2] for row in data)
@@ -195,6 +201,26 @@ def action_run(session, values, context):
 
     result = ReportResult(("Month", "Category", "Spending"), money_rows(data, 2), 0, 0, 0, 0)
     return display(session, title, result, chart="line", detail=period, datasets=series, summary=False)
+
+
+def _run_budget_report(session, values):
+    if not values:
+        month = date.today().strftime("%Y-%m")
+        return form("Budget vs. Actual", "reports.run", [field("month", "Month (YYYY-MM)", month)],
+            context={"mode": "budget"}, button="Run Report")
+
+    month = values.get("month")
+    summary = session.service.budgets.summary(month)
+    rows = budget_display_rows(summary)
+    rows.append(("TOTAL", cents_to_dollars(summary.planned), cents_to_dollars(summary.spent),
+        cents_to_dollars(summary.remaining), ""))
+    result = ReportResult(BUDGET_HEADERS, tuple(rows), 0, 0, summary.spent, -summary.spent)
+    detail = f"All active accounts · {month} · Unbudgeted spending {cents_to_dollars(summary.unbudgeted)}"
+    chart_rows = [(item.category, item.limit) for item in summary.rows if item.limit is not None]
+    spending_rows = [(item.category, item.spent) for item in summary.rows]
+    datasets = {"Limit": chart_rows, "Spent": spending_rows} if summary.rows else None
+    return display(session, "Budget vs. Actual", result, chart="bar" if datasets else "", detail=detail,
+        summary=False, datasets=datasets, csv_period=(("Period", month),))
 
 
 def run_book_report(session, values, context):

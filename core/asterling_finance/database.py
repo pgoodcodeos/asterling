@@ -12,9 +12,10 @@ from .models import LEGACY_ASSET_ACCOUNT_TYPES
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 9
+CURRENT_SCHEMA_VERSION = 10
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
+SQLITE_INTEGER_MAX = (1 << 63) - 1
 REQUIRED_TABLES = frozenset(
     {"accounts", "categories", "payees", "import_batches", "import_sources", "transactions", "transaction_external_ids",
         "imported_transactions", "reconciliations", "reconciliation_transactions", "transaction_rules", "attachments",
@@ -468,6 +469,23 @@ class Database:
 
                 if version < 9:
                     self._upgrade_documents()
+
+                if version < 10:
+                    self.connection.execute("""CREATE TABLE IF NOT EXISTS monthly_budgets (
+                        month TEXT NOT NULL CHECK (
+                            typeof(month) = 'text' AND length(month) = 7
+                            AND month GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]'
+                            AND substr(month, 1, 4) != '0000'
+                            AND substr(month, 6, 2) BETWEEN '01' AND '12'
+                        ),
+                        category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+                        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer' AND amount >= 0),
+                        PRIMARY KEY (month, category_id)
+                    )""")
+                    self.connection.execute("""CREATE INDEX IF NOT EXISTS monthly_budgets_category_month
+                        ON monthly_budgets(category_id, month)""")
+
+                if version < CURRENT_SCHEMA_VERSION:
                     self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
                 self._validate_schema(self.connection)
@@ -572,6 +590,24 @@ class Database:
             and "transaction_state" in columns["transactions"]
         ):
             raise sqlite3.DatabaseError("The selected file is not a complete ASterling Finance database.")
+
+        if version >= 10:
+            budget_columns = {
+                row[1]: (row[2].upper(), bool(row[3]), row[5])
+                for row in connection.execute("PRAGMA table_info(monthly_budgets)")
+            }
+            budget_foreign_keys = {
+                (row[2], row[3], row[4], row[6])
+                for row in connection.execute("PRAGMA foreign_key_list(monthly_budgets)")
+            }
+            expected_budget_columns = {
+                "month": ("TEXT", True, 1),
+                "category_id": ("INTEGER", True, 2),
+                "amount": ("INTEGER", True, 0),
+            }
+            has_category_foreign_key = ("categories", "category_id", "id", "RESTRICT") in budget_foreign_keys
+            if budget_columns != expected_budget_columns or not has_category_foreign_key:
+                raise sqlite3.DatabaseError("The selected database is missing its monthly budget records.")
 
         if version >= 6 and ("opening_date" not in columns["accounts"] or not
                 {"category_roles_extra", "journal_adjustments", "documents", "document_payments",
