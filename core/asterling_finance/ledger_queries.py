@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 # Match the quotient and remainder used by ledger_totals.sql.
 LEDGER_AMOUNT_BASE = 1_000_000_000
+ACTIVE_ACCOUNT_IDS = "SELECT id FROM accounts WHERE is_archived = 0"
 SPLIT_CATEGORY_NAMES = """(
     SELECT GROUP_CONCAT(name, char(31)) FROM (
         SELECT COALESCE('Account: ' || other.name, 'Equity: ' || equity.name, c.name) AS name
@@ -34,6 +35,11 @@ SPLIT_EQUITY_CATEGORY_NAMES = """(
 REPORT_SPLIT_JOIN = "LEFT JOIN transaction_splits s ON s.transaction_id = t.id"
 REPORT_AMOUNT = "COALESCE(s.amount, t.amount)"
 REPORT_CATEGORY_ID = "COALESCE(s.category_id, t.category_id)"
+BREAKDOWN_DIMENSIONS = {
+    "category": ("c.name", ""),
+    "payee": ("p.name", "JOIN payees p ON p.id = t.payee_id"),
+    "label": ("l.name", "JOIN transaction_labels tl ON tl.transaction_id = t.id JOIN labels l ON l.id = tl.label_id"),
+}
 
 
 def _amount_sum_sql(amount: str, name: str) -> str:
@@ -85,9 +91,9 @@ class LedgerQueries:
 
         return history
 
-    def breakdown(self, account_ids: Iterable[int], dimension: str, income: bool = False, start: date | None = None,
+    def breakdown(self, account_ids: Iterable[int] | None, dimension: str, income: bool = False, start: date | None = None,
         end: date | None = None) -> list[tuple[str, int]]:
-        if dimension not in {"category", "payee", "label"}:
+        if dimension not in BREAKDOWN_DIMENSIONS:
             raise ValueError("Unsupported report dimension.")
 
         if (start is None) != (end is None):
@@ -96,20 +102,18 @@ class LedgerQueries:
         if start is not None and end is not None:
             validate_date_range(start, end)
 
-        ids = list(account_ids)
-        if not ids:
-            return []
+        parameters: list[object] = []
+        if account_ids is None:
+            account_filter = ACTIVE_ACCOUNT_IDS
+        else:
+            parameters.extend(account_ids)
+            if not parameters:
+                return []
+            account_filter = ",".join("?" for _ in parameters)
 
-        name_column = {"category": "c.name", "payee": "p.name", "label": "l.name"}[dimension]
-        label_join = (
-            "JOIN transaction_labels tl ON tl.transaction_id = t.id JOIN labels l ON l.id = tl.label_id"
-            if dimension == "label"
-            else ""
-        )
-        placeholders = ",".join("?" for _ in ids)
+        name_column, dimension_join = BREAKDOWN_DIMENSIONS[dimension]
         operator = ">" if income else "<"
         date_filter = "AND t.transaction_date BETWEEN ? AND ?" if start is not None else ""
-        parameters: list[object] = list(ids)
         if start is not None and end is not None:
             parameters.extend((start.isoformat(), end.isoformat()))
 
@@ -117,9 +121,8 @@ class LedgerQueries:
             f"""SELECT {name_column} label, {_amount_sum_sql(REPORT_AMOUNT, "total")}
                 FROM transactions t {REPORT_SPLIT_JOIN}
                 JOIN categories c ON c.id = {REPORT_CATEGORY_ID}
-                JOIN payees p ON p.id = t.payee_id
-                {label_join}
-                WHERE t.account_id IN ({placeholders}) AND {REPORT_AMOUNT} {operator} 0
+                {dimension_join}
+                WHERE t.account_id IN ({account_filter}) AND {REPORT_AMOUNT} {operator} 0
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
                   AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)

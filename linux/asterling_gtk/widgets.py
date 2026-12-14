@@ -2,7 +2,8 @@ from datetime import date
 
 from gi.repository import Gio, GLib, GObject, Gtk, Pango
 
-MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance"}
+MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance",
+    "Limit", "Spent", "Remaining"}
 
 
 def label(title, *, secondary=False):

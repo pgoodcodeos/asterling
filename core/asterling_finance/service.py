@@ -14,12 +14,13 @@ from typing import Iterable, Literal
 from . import statement_exports
 from .assets import AssetLedger
 from .business import BusinessLedger, validate_owner_allocation
+from .budgets import MonthlyBudgets
 from .classifications import (Classifications, ClassificationSummary, PayeeMatchDecision, PayeeMatchSuggestion,
     PayeeSummary)
 from .database import SQLITE_BATCH_SIZE, Database
 from .documents import DocumentLedger
-from .ledger_queries import (LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES, LedgerQueries,
-    build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
+from .ledger_queries import (ACTIVE_ACCOUNT_IDS, LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES,
+    LedgerQueries, build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
 from .models import (ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, LEGACY_ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES,
     Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
     cents_to_decimal)
@@ -73,6 +74,7 @@ class FinanceService:
         self.assets = AssetLedger(self)
         self.documents = DocumentLedger(self)
         self.business = BusinessLedger(self)
+        self.budgets = MonthlyBudgets(self)
         self._queries = LedgerQueries(database)
         self._classifications = Classifications(database)
         self._statement_imports = StatementImports(self, self._classifications)
@@ -110,7 +112,7 @@ class FinanceService:
         return self._account(row)
 
     def active_account_ids(self) -> list[int]:
-        return [row[0] for row in self.db.connection.execute("SELECT id FROM accounts WHERE is_archived = 0")]
+        return [row[0] for row in self.db.connection.execute(ACTIVE_ACCOUNT_IDS)]
 
     def add_account(self, name: str, account_type: str, opening_balance: int = 0, *,
         account_last_four: str | None = None, opening_date: date | None = None) -> int:
@@ -1351,8 +1353,9 @@ class FinanceService:
     def balance_history(self, account_ids: Iterable[int]) -> list[tuple[str, int]]:
         return self._queries.balance_history(account_ids)
 
-    def breakdown(self, account_ids: Iterable[int], dimension: str, income: bool = False, start: date | None = None,
+    def breakdown(self, account_ids: Iterable[int] | None, dimension: str, income: bool = False, start: date | None = None,
         end: date | None = None) -> list[tuple[str, int]]:
+        """Use all active accounts for None, or exactly the supplied accounts for an iterable."""
         return self._queries.breakdown(account_ids, dimension, income, start, end)
 
     def search_transactions(self, query: str = "", status_filter: str = "All", include_archived: bool = True, *,

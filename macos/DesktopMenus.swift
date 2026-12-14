@@ -28,12 +28,13 @@ enum DesktopMenuLayout: String, CaseIterable {
                 ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
                 ["trial_balance", "general_ledger", "handoff.asset_rollforward",
                     "handoff.marketplace_comparison", "handoff.accountant_package"],
-                ["balance"], ["cash", "trend"], ["breakdown"], ["custom"]
+                ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"]
             ]
         case .manage:
             return [
                 ["manage.business", "manage.roles", "manage.marketplace", "parties.list", "billing.taxes"],
-                ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee"],
+                ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee",
+                    "manage.monthly_budget"],
                 ["controls.periods", "controls.history"],
                 ["manage.rule"], ["manage.duplicates", "manage.verify_transfers"],
                 ["manage.local_data", "manage.log_retention"]

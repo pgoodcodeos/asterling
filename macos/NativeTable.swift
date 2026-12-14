@@ -200,6 +200,7 @@ struct NativeTable: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         private static let moneyHeaders: Set<String> = [
             "Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance",
+            "Limit", "Spent", "Remaining",
         ]
 
         var parent: NativeTable

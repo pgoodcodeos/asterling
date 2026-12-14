@@ -28,8 +28,8 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 3], .transactions: [5, 4, 2, 5, 2, 7, 4], .reports: [3, 6, 5, 2, 2, 8, 1],
-        .manage: [3, 5, 2, 2, 2, 2], .help: [1]
+        .accounts: [4, 3], .transactions: [5, 8, 2, 5, 2, 7, 4], .reports: [4, 6, 5, 2, 3, 8, 1],
+        .manage: [6, 6, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
         let commands = try #require(menus[layout.rawValue]).map(DesktopCommand.init)
@@ -44,6 +44,9 @@ import Testing
     let personalReports = grouped.groups(for: .reports, business: false).joined().map(\.title)
     #expect(personalReports.contains("General Journal…"))
     #expect(!personalReports.contains("Owner Equity…"))
+    #expect(personalReports.contains("Budget vs. Actual…"))
+    let personalManageCommands = grouped.groups(for: .manage, business: false).joined()
+    #expect(personalManageCommands.contains { $0.action == "manage.monthly_budget" })
     let transactionCommands = grouped.groups(for: .transactions).joined()
     let assetActivity = try #require(transactionCommands.first { $0.action == "assets.record" })
     let contribution = try #require(transactionCommands.first { $0.action == "assets.owner_contribution" })

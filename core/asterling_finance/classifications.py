@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import TYPE_CHECKING, Iterable
 
+from .database import SQLITE_INTEGER_MAX
 from .models import SYSTEM_CATEGORY_NAMES, TransactionRule, alphabetize_labels
 
 if TYPE_CHECKING:
@@ -198,6 +199,7 @@ class Classifications:
 
                 if self.connection.execute("SELECT 1 FROM document_lines WHERE category_id=?", (source_id,)).fetchone():
                     raise ValueError("A posted document uses this category. Keep its original category.")
+                self._merge_category_budgets(source_id, target_id)
                 self.connection.execute("""UPDATE billing_draft_lines SET category_id=?,
                     category=(SELECT name FROM categories WHERE id=?) WHERE category_id=?""",
                     (target_id, target_id, source_id))
@@ -243,6 +245,28 @@ class Classifications:
             )
             self.connection.execute("DELETE FROM labels WHERE id = ?", (source_id,))
 
+    def _merge_category_budgets(self, source_id: int, target_id: int) -> None:
+        overflow = self.connection.execute(
+            """SELECT 1
+               FROM monthly_budgets source
+               JOIN monthly_budgets target ON target.month = source.month
+               WHERE source.category_id = ? AND target.category_id = ?
+                 AND source.amount > ? - target.amount
+               LIMIT 1""",
+            (source_id, target_id, SQLITE_INTEGER_MAX),
+        ).fetchone()
+        if overflow:
+            raise ValueError("The merged monthly budget exceeds the maximum supported amount.")
+
+        self.connection.execute(
+            """INSERT INTO monthly_budgets(month, category_id, amount)
+               SELECT month, ?, amount FROM monthly_budgets WHERE category_id = ?
+               ON CONFLICT(month, category_id)
+               DO UPDATE SET amount = monthly_budgets.amount + excluded.amount""",
+            (target_id, source_id),
+        )
+        self.connection.execute("DELETE FROM monthly_budgets WHERE category_id=?", (source_id,))
+
     def delete_classification(self, kind: str, name: str) -> None:
         table = self._classification_table(kind)
         if table == "categories" and self._category_is_system(name):
@@ -250,6 +274,13 @@ class Classifications:
 
         record_id = self._existing_named_id(table, name)
         if table == "categories":
+            budget = self.connection.execute(
+                "SELECT month FROM monthly_budgets WHERE category_id=? ORDER BY month LIMIT 1", (record_id,)
+            ).fetchone()
+            if budget:
+                raise ValueError(
+                    f"This category has a {budget['month']} budget. Remove it in Manage → Monthly Budget or merge the category."
+                )
             used = self.connection.execute(
                 """SELECT 1 FROM transactions WHERE category_id = ?
                    UNION ALL

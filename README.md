@@ -10,6 +10,7 @@ ASterling Finance is a desktop ledger for personal and small-business bookkeepin
 - Find transactions across accounts, categorize and label them, and attach receipts. Use transaction rules to classify entries as you add or import them.
 - Preview statement imports, check for duplicates, and reconcile accounts against statement balances.
 - Review cash flow, spending, and net worth. Export reports as PDF, HTML, or CSV.
+- Set monthly category budgets in personal or business books and compare actual spending with each limit.
 - Keep separate business books with accrual and cash-basis profit and loss, financial position, cash flow, owner equity and marketplace settlement reports.
 - Manage customers and vendors, draft itemized invoices and bills, calculate sales tax by line, and print invoices and statements.
 - Allocate payments across documents, track advances, reverse returned payments, issue credits and refunds, and review overdue balances.
@@ -63,7 +64,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Your data and backups
 
-When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database. This revision upgrades books to schema 7. Earlier versions cannot open upgraded books. For existing business books, run **Month-End Review** to check legacy non-operating categories and unlinked loan principal.
+When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database. This revision upgrades books to schema 10. Earlier versions cannot open upgraded books. For existing business books, run **Month-End Review** to check legacy non-operating categories and unlinked loan principal.
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 
