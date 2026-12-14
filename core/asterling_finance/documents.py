@@ -2,7 +2,10 @@
 from dataclasses import dataclass
 from datetime import date
 
-from .models import CASH_ACCOUNT_TYPES, TransactionSplit, ReportResult, cents_to_dollars
+from .billing import BillingMixin
+from .models import ReportResult, TransactionSplit, cents_to_dollars
+from .parties import PartiesMixin
+from .settlements import SettlementMixin
 
 
 @dataclass(frozen=True)
@@ -22,13 +25,13 @@ class Document:
     sales_tax: int
 
 
-class DocumentLedger:
+class DocumentLedger(SettlementMixin, BillingMixin, PartiesMixin):
     def __init__(self, service):
         self.service = service
         self.db = service.db
 
     def create(self, kind, document_number, party, issue_date, due_date, amount, ledger_account_id, category,
-        memo="", *, sales_tax=0, tax_account_id=None):
+        memo="", *, sales_tax=0, tax_account_id=None, description=""):
         with self.db.connection.atomic():
             kind = self._kind(kind)
             number, party, category = document_number.strip(), party.strip(), category.strip()
@@ -36,7 +39,7 @@ class DocumentLedger:
                 raise ValueError("Document number, customer or vendor, and category are required.")
             if due_date < issue_date:
                 raise ValueError("Due date must be on or after the issue date.")
-            self._validate_business_category(kind, category)
+            self._business_category_id(kind, category)
             if type(amount) is not int or amount <= 0:
                 raise ValueError("Document amount must be greater than zero.")
             account = self.service.get_account(ledger_account_id)
@@ -56,6 +59,7 @@ class DocumentLedger:
             if self.db.connection.execute("""SELECT 1 FROM documents WHERE kind = ? AND document_number = ? COLLATE NOCASE
                     AND (kind = 'invoice' OR party = ? COLLATE NOCASE)""", (kind, number, party)).fetchone():
                 raise ValueError("This document number is already in use.")
+            self.ensure_party(kind, party)
             signed_amount = amount if kind == "invoice" else -amount
             transaction_id = self._post(ledger_account_id, issue_date, party, signed_amount, category, memo,
                 sales_tax, tax_account_id)
@@ -65,99 +69,84 @@ class DocumentLedger:
                     transaction_id, memo, sales_tax, tax_account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (kind, number, party, issue_date.isoformat(), due_date.isoformat(), amount, ledger_account_id,
                     category, transaction_id, memo.strip(), sales_tax, tax_account_id))
+            if description.strip():
+                self.set_description(cursor.lastrowid, description)
         return int(cursor.lastrowid)
 
     def _post(self, account, when, party, amount, category, memo, tax, tax_account):
         # Bank classification rules must never overwrite the document's category or party.
         tx = self.db.connection.execute("""INSERT INTO transactions
             (account_id, transaction_date, payee_id, amount, category_id, memo) VALUES (?,?,?,?,?,?)""",
-            (account, when.isoformat(), self.service._payee_id(party), amount,
+            (account, when.isoformat(), self.service._account_payee_id(party), amount,
                 self.service._category_id(category), memo.strip())).lastrowid
         if tax:
             self.service.set_transaction_splits(tx, (TransactionSplit(category, amount - tax),
                 TransactionSplit("Transfer", tax, tax_account)))
         return tx
 
-    def credit(self, document_id, credit_date, amount, memo="", *, sales_tax=0):
+    def credit(self, document_id, credit_date, amount, memo="", *, sales_tax=0, reason="correction",
+               line_position=None, category=None, release_paid=False):
+        """Correct a posted line or record a return against a separate contra-revenue category."""
         with self.db.connection.atomic():
             doc = self._row(document_id)
             self._validate_document_date(doc, credit_date)
-            if type(amount) is not int or amount <= 0 or amount > self._remaining(doc):
-                raise ValueError("Credit must be greater than zero and cannot exceed the open balance.")
-            signed = -amount if doc["kind"] == "invoice" else amount
-            original = self.db.connection.execute("SELECT category_id FROM transactions WHERE id = ?",
-                (doc["transaction_id"],)).fetchone()
-            if original is None:
-                raise ValueError("The original document posting is missing.")
-            category_id = original["category_id"]
-            category = self.db.connection.execute("SELECT name FROM categories WHERE id = ?", (category_id,)).fetchone()[0]
+            if type(amount) is not int or amount <= 0:
+                raise ValueError("Credit must be greater than zero.")
+            if reason not in {"correction", "return"} or (reason == "return" and doc["kind"] != "invoice"):
+                raise ValueError("Choose a valid credit reason.")
+            lines = self.lines(document_id)
+            line = None
+            if lines:
+                if line_position is None and len(lines) == 1:
+                    line_position = lines[0]["position"]
+                line = next((r for r in lines if r["position"] == line_position), None)
+                if line is None:
+                    raise ValueError("Choose the original line for this credit.")
+            elif line_position is not None:
+                raise ValueError("This document has no itemized lines.")
+            original = line["total"] if line else doc["amount"]
+            tax = line["tax"] if line else doc["sales_tax"]
+            tax_account = line["tax_account_id"] if line else doc["tax_account_id"]
             credited, credited_tax = self.db.connection.execute("""SELECT COALESCE(SUM(amount),0),
-                COALESCE(SUM(sales_tax),0) FROM document_payments WHERE document_id=? AND activity='credit'""",
-                (document_id,)).fetchone()
-            if (type(sales_tax) is not int or not 0 <= sales_tax <= amount
-                    or credited_tax + sales_tax > doc["sales_tax"]
-                    or credited + amount - credited_tax - sales_tax > doc["amount"] - doc["sales_tax"]):
+                COALESCE(SUM(sales_tax),0) FROM document_payments
+                WHERE document_id=? AND activity='credit' AND line_position IS ?""",
+                (document_id, line_position)).fetchone()
+            if (type(sales_tax) is not int or not 0 <= sales_tax <= amount or credited_tax + sales_tax > tax
+                    or credited + amount - credited_tax - sales_tax > original - tax):
                 raise ValueError("Enter the tax included in this credit without exceeding the original tax or sale.")
+            account = doc["ledger_account_id"]
             group = None
             if amount == sales_tax:
-                # A tax-only credit reduces the receivable and tax payable without touching revenue.
-                group = self.service.create_transfer(doc["ledger_account_id"], doc["tax_account_id"],
-                    credit_date, amount, memo)
-                tx = self.service.transfer_entry_id(group, doc["ledger_account_id"])
+                group = self.service.create_transfer(account, tax_account, credit_date, amount, memo)
+                tx = self.service.transfer_entry_id(group, account)
+            elif line and line["asset_account_id"]:
+                asset = line["asset_account_id"]
+                group = self.service.create_transfer(asset, account, credit_date, amount, memo)
+                tx = self.service.transfer_entry_id(group, account)
+                self._record_asset_credit(self.service.transfer_entry_id(group, asset))
             else:
-                tx = self._post(doc["ledger_account_id"], credit_date, doc["party"], signed, category, memo,
-                    -sales_tax, doc["tax_account_id"])
-            cursor = self.db.connection.execute(
-                """INSERT INTO document_payments(document_id, payment_date, amount, activity, transaction_id,
-                       memo, sales_tax, transfer_group)
-                   VALUES (?, ?, ?, 'credit', ?, ?, ?, ?)""",
-                (document_id, credit_date.isoformat(), amount, tx, memo.strip(), sales_tax, group))
-        return int(cursor.lastrowid)
-
-    def payment(self, document_id, payment_date, amount, cash_account_id, memo=""):
-        with self.db.connection.atomic():
-            doc = self._row(document_id)
-            self._validate_document_date(doc, payment_date)
-            if type(amount) is not int or amount <= 0 or amount > self._remaining(doc):
-                raise ValueError("Payment must be greater than zero and cannot exceed the open balance.")
-            cash = self.service.get_account(cash_account_id)
-            if cash.is_archived or cash.business_role or cash.account_type not in CASH_ACCOUNT_TYPES:
-                raise ValueError("Choose an active cash or bank account for settlement.")
-            if doc["kind"] == "invoice":
-                group = self.service.create_transfer(doc["ledger_account_id"], cash_account_id, payment_date, amount, memo)
-            else:
-                group = self.service.create_transfer(cash_account_id, doc["ledger_account_id"], payment_date, amount, memo)
-            cursor = self.db.connection.execute(
-                """INSERT INTO document_payments(document_id, payment_date, amount, activity, transfer_group, memo)
-                   VALUES (?, ?, ?, 'payment', ?, ?)""",
-                (document_id, payment_date.isoformat(), amount, group, memo.strip()))
-        return int(cursor.lastrowid)
-
-    def apply_existing(self, document_id, transaction_id, amount, memo=""):
-        with self.db.connection.atomic():
-            doc = self._row(document_id)
-            tx = self.service.get_transaction(transaction_id)
-            self._validate_document_date(doc, tx.date)
-            if type(amount) is not int or amount <= 0 or amount > self._remaining(doc):
-                raise ValueError("Applied amount must be greater than zero and cannot exceed the open balance.")
-            account = self.service.get_account(tx.account_id)
-            if tx.state != "posted" or account.is_archived or account.business_role or account.account_type not in CASH_ACCOUNT_TYPES:
-                raise ValueError("Choose a transaction from a cash or bank account.")
-            if amount != abs(tx.amount):
-                raise ValueError("Applying an existing entry must use its full transaction amount.")
-            if (doc["kind"] == "invoice" and tx.amount <= 0) or (doc["kind"] == "bill" and tx.amount >= 0):
-                raise ValueError("Choose a deposit for an invoice or a withdrawal for a bill.")
-            counterpart = self.service._unlinked_transfer_counterpart(tx.account_id, doc["ledger_account_id"],
-                tx.date, -tx.amount)
-            if counterpart and counterpart["id"] != transaction_id:
-                raise ValueError("Another bank transaction could match this payment. Review it before applying this entry.")
-            group = self.service.convert_transaction_to_transfer(transaction_id, doc["ledger_account_id"], tx.date,
-                tx.amount, memo or tx.memo, labels=tx.labels)
-            cursor = self.db.connection.execute(
-                """INSERT INTO document_payments(document_id, payment_date, amount, activity, transfer_group, memo)
-                   VALUES (?, ?, ?, 'payment', ?, ?)""",
-                (document_id, tx.date.isoformat(), amount, group, memo.strip()))
-        return int(cursor.lastrowid)
+                if reason == "return":
+                    category = category or "Sales Returns"
+                    if not any(role == "sales_return" and name == category
+                               for _, name, role in self.service.business.category_roles()):
+                        raise ValueError("Choose a Sales Returns category.")
+                elif line:
+                    category = self._category_for_line(line)
+                else:
+                    category = self.db.connection.execute("""SELECT c.name FROM transactions t
+                        JOIN categories c ON c.id=t.category_id WHERE t.id=?""", (doc["transaction_id"],)).fetchone()[0]
+                signed = -amount if doc["kind"] == "invoice" else amount
+                tx = self._post(account, credit_date, doc["party"], signed, category, memo, -sales_tax, tax_account)
+            open_amount = self.get(document_id, as_of=credit_date).balance
+            if amount > open_amount:
+                if not release_paid:
+                    raise ValueError("Credit exceeds the open balance. Confirm release of the paid portion first.")
+                self._event(doc, credit_date, open_amount - amount, "unapply", memo,
+                    document_id=document_id, tx=tx, reason=reason, line_position=line_position)
+            key = self._event(doc, credit_date, amount, "credit", memo, document_id=document_id,
+                group=group, tx=tx, tax=sales_tax, reason=reason, line_position=line_position)
+            self._check_balance(doc)
+            return key
 
     def aging_report(self, kind, as_of):
         buckets = self.aging(kind, as_of=as_of)
@@ -171,11 +160,12 @@ class DocumentLedger:
         return ReportResult(("Customer" if kind == "invoice" else "Vendor", "Number", "Issue date",
             "Due date", "Days overdue", "Open balance"), tuple(rows), len(rows), 0, 0, total)
 
-    def _balances(self, as_of, predicate, args):
+    def _balances(self, as_of, predicate, args, *, open_only=False):
+        having = "HAVING remaining != 0" if open_only else ""
         rows = self.db.connection.execute(f"""
             SELECT d.*, d.amount - COALESCE(SUM(p.amount), 0) AS remaining
             FROM documents d LEFT JOIN document_payments p ON p.document_id = d.id AND p.payment_date <= ?
-            WHERE {predicate} GROUP BY d.id ORDER BY d.due_date, d.id""", (as_of.isoformat(), *args))
+            WHERE {predicate} GROUP BY d.id {having} ORDER BY d.due_date, d.id""", (as_of.isoformat(), *args))
         for row in rows:
             yield Document(row["id"], row["kind"], row["document_number"], row["party"],
                 date.fromisoformat(row["issue_date"]), date.fromisoformat(row["due_date"]), row["amount"],
@@ -190,33 +180,28 @@ class DocumentLedger:
             raise ValueError("Document not found.")
         return doc
 
-    def list(self, kind=None, *, as_of=None):
+    def list(self, kind=None, *, as_of=None, open_only=False):
         as_of = as_of or date.today()
         predicate = "d.issue_date <= ?"
         params = [as_of.isoformat()]
         if kind is not None:
             predicate += " AND d.kind = ?"
             params.append(self._kind(kind))
-        return list(self._balances(as_of, predicate, params))
+        return list(self._balances(as_of, predicate, params, open_only=open_only))
 
     def history(self, document_id, *, as_of=None):
         as_of = as_of or date.today()
         return self.db.connection.execute(
-            """SELECT payment_date, amount, activity, memo FROM document_payments
+            """SELECT * FROM document_payments
                WHERE document_id = ? AND payment_date <= ? ORDER BY payment_date, id""",
             (document_id, as_of.isoformat())).fetchall()
-
-    def _remaining(self, row):
-        paid = self.db.connection.execute("SELECT COALESCE(SUM(amount), 0) FROM document_payments WHERE document_id = ?",
-            (row["id"],)).fetchone()[0]
-        return max(0, row["amount"] - paid)
 
     @staticmethod
     def _validate_document_date(row, entry_date):
         if entry_date < date.fromisoformat(row["issue_date"]):
             raise ValueError("Payment or credit date cannot be before the document issue date.")
 
-    def _validate_business_category(self, kind, category):
+    def _business_category_id(self, kind, category):
         self.service.business.require_configured()
         if category.casefold() == "loan principal":
             raise ValueError("Loan Principal is reserved for linking loan payments, not invoices or bills.")
@@ -224,16 +209,16 @@ class DocumentLedger:
         # Resolve the same category as the SQLite foreign key, even for names whose
         # Unicode case folding differs from SQLite's NOCASE collation.
         row = self.db.connection.execute(
-            "SELECT business_role FROM categories WHERE name=? COLLATE NOCASE AND is_system=0",
+            "SELECT id, business_role FROM categories WHERE name=? COLLATE NOCASE AND is_system=0",
             (category,)).fetchone()
-        role = row[0] if row else None
-        if role != expected_role:
+        if row is None or row["business_role"] != expected_role:
             raise ValueError(f"Choose a category assigned the {expected_role} business role.")
+        return row["id"]
 
     def aging(self, kind, *, as_of=None):
         """Return open documents grouped into current, 1-30, 31-60, 61-90, and 90+ day buckets."""
         as_of = as_of or date.today()
-        return self._group_aging(self.list(kind, as_of=as_of), as_of)
+        return self._group_aging(self.list(kind, as_of=as_of, open_only=True), as_of)
 
     @staticmethod
     def _group_aging(documents, as_of):

@@ -17,14 +17,14 @@ enum DesktopMenuLayout: String, CaseIterable {
             return [
                 ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record",
                     "equity.assign"],
-                ["documents.list", "documents.new"], ["adjustments.post", "adjustments.reverse"],
+                ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"], ["adjustments.post", "adjustments.reverse"],
                 ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
                 ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
                 ["assets.details", "ledger.attachment"]
             ]
         case .reports:
             return [
-                ["profit", "month_end", "owner_equity"],
+                ["profit", "cash_profit", "month_end", "owner_equity"],
                 ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
                 ["trial_balance", "general_ledger", "handoff.asset_rollforward",
                     "handoff.marketplace_comparison", "handoff.accountant_package"],
@@ -32,7 +32,7 @@ enum DesktopMenuLayout: String, CaseIterable {
             ]
         case .manage:
             return [
-                ["manage.business", "manage.roles", "manage.marketplace"],
+                ["manage.business", "manage.roles", "manage.marketplace", "parties.list", "billing.taxes"],
                 ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee"],
                 ["controls.periods", "controls.history"],
                 ["manage.rule"], ["manage.duplicates", "manage.verify_transfers"],

@@ -162,11 +162,16 @@ class Classifications:
         else:
             self.validate_labels((new_name,))
 
-        with self.connection:
+        with self.connection.atomic():
             cursor = self.connection.execute(
                 f"""UPDATE {table} SET name = ?
                     WHERE name = ? COLLATE NOCASE""",
                 (new_name, old_name))
+            if table == "categories" and cursor.rowcount:
+                self.connection.execute("""UPDATE billing_draft_lines SET category=?
+                    WHERE category_id=(SELECT id FROM categories WHERE name=? COLLATE NOCASE)""", (new_name, new_name))
+                self.connection.execute("UPDATE parties SET default_category=? WHERE default_category=? COLLATE NOCASE",
+                    (new_name, old_name))
 
         if not cursor.rowcount:
             raise ValueError(f"{kind.title()} not found.")
@@ -191,6 +196,14 @@ class Classifications:
                 if roles[source_id] and roles[source_id] != roles[target_id]:
                     raise ValueError("Assign the same business reporting role before merging.")
 
+                if self.connection.execute("SELECT 1 FROM document_lines WHERE category_id=?", (source_id,)).fetchone():
+                    raise ValueError("A posted document uses this category. Keep its original category.")
+                self.connection.execute("""UPDATE billing_draft_lines SET category_id=?,
+                    category=(SELECT name FROM categories WHERE id=?) WHERE category_id=?""",
+                    (target_id, target_id, source_id))
+                self.connection.execute("""UPDATE parties SET default_category=(SELECT name FROM categories WHERE id=?)
+                    WHERE default_category=(SELECT name FROM categories WHERE id=?) COLLATE NOCASE""",
+                    (target_id, source_id))
                 self.connection.execute("UPDATE transactions SET category_id = ? WHERE category_id = ?",
                     (target_id, source_id))
                 self.connection.execute("UPDATE transaction_splits SET category_id = ? WHERE category_id = ?",
@@ -247,7 +260,12 @@ class Classifications:
             if used:
                 raise ValueError("This category is used by transactions. Merge it into another category.")
 
-        with self.connection:
+        with self.connection.atomic():
+            if table == "categories" and self.connection.execute("""
+                SELECT 1 FROM billing_draft_lines WHERE category_id=?
+                UNION ALL SELECT 1 FROM parties WHERE default_category=? COLLATE NOCASE LIMIT 1""",
+                (record_id, name.strip())).fetchone():
+                raise ValueError("Change the category on the draft or customer or vendor record before deleting it.")
             self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (record_id,))
 
     def validate_labels(self, labels: Iterable[str] | str, *, category: str | None = None) -> tuple[str, ...]:

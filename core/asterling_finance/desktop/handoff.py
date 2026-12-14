@@ -6,6 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from .. import business_reports, handoff
 from ..business_reports import marketplace_accounts
+from ..cash_basis import CASH_BASIS_LIMITATION, CASH_BASIS_NOTE
 from ..models import ReportResult, dollars_to_cents
 from . import reports
 from .views import choice, date_fields, day, destination_path, field, form, notice, private_output
@@ -29,7 +30,9 @@ def action_accountant_package(session, values, context):
     with private_output(destination) as output:
         with ZipFile(output, "w", ZIP_DEFLATED) as package:
             package.writestr("README.txt",
-                f"Business: {business}\nPeriod: {start.isoformat()} through {end.isoformat()}\n")
+                f"Business: {business}\nPeriod: {start.isoformat()} through {end.isoformat()}\n\n"
+                "profit_and_loss.csv uses the accrual basis. Invoices and bills appear on their issue dates.\n"
+                f"cash_basis_profit_and_loss.csv uses the cash basis. {CASH_BASIS_NOTE} {CASH_BASIS_LIMITATION}\n")
             for filename, result in results.items():
                 with package.open(filename, "w") as member, TextIOWrapper(member, encoding="utf-8", newline="") as csv_file:
                     reports.write_csv(csv_file, result)
@@ -46,6 +49,7 @@ def accountant_package_reports(ledger, start: date, end: date) -> dict[str, Repo
             "trial_balance.csv": journal.trial_balance,
             "general_ledger.csv": journal.general_ledger,
             "profit_and_loss.csv": ledger.profit_and_loss(start, end).summary,
+            "cash_basis_profit_and_loss.csv": ledger.cash_basis_profit_and_loss(start, end).summary,
             "financial_position.csv": journal.financial_position,
             "general_journal.csv": journal.general_journal,
             "cash_flow.csv": business_reports.business_cash_flow(ledger, start, end),

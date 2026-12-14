@@ -414,7 +414,7 @@ def test_monthly_profit_reuses_business_roles_and_aligns_comparison_months(finan
         ("2024-02", "$100.00", "$0.00", "$100.00", "2023-02", "$70.00", "$0.00", "$70.00"),
         ("2024-03", "-$14.00", "$16.00", "-$30.00", "2023-03", "$0.00", "$0.00", "$0.00"),
     )
-    assert datasets["Comparison Profit"] == [("2024-02", 7_000), ("2024-03", 0)]
+    assert datasets["Comparison Net Profit / Loss"] == [("2024-02", 7_000), ("2024-03", 0)]
     assert comparison == (date(2023, 2, 1), date(2023, 3, 31))
     previous, _, _ = business_reports.profit_trend(ledger, start, end, "previous")
     assert previous.rows[-1][4:] == ("2024-01", "$20.00", "$0.00", "$20.00")
@@ -438,10 +438,10 @@ def test_monthly_comparison_shows_other_profit_separately_in_both_periods(financ
     interest = next(key for key, name, _ in ledger.category_roles() if name == "Interest")
     ledger.set_category_roles({interest: "other_income"})
     result, series, _ = business_reports.profit_trend(ledger, later, later, "previous")
-    assert result.headers[-2:] == ("Other Income / Loss", "Comparison Other Income / Loss")
+    assert result.headers[-2:] == ("Non-Operating Income / Loss", "Comparison Non-Operating Income / Loss")
     assert result.rows[0][-2:] == ("-$12.00", "$1.25")
     assert result.net == ledger.profit_and_loss(later, later).summary.net == 3800
-    assert series["Comparison Profit"] == [("2026-02", 125)]
+    assert series["Comparison Net Profit / Loss"] == [("2026-02", 125)]
 
 
 def test_cash_flow_position_and_marketplace_reconcile_posted_ledger_balances(finance):

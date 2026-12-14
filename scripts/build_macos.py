@@ -73,6 +73,8 @@ def build(output: Path, identity: str, dmg: bool, *, unsigned_dmg: bool = False)
             str(work), "--add-data", f"{CORE_PACKAGE / 'schema.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'ledger_totals.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'documents.sql'}:asterling_finance", "--add-data",
+            f"{CORE_PACKAGE / 'billing.sql'}:asterling_finance", "--add-data",
+            f"{CORE_PACKAGE / 'parties.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'asset_transactions.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'manual.md'}:asterling_finance", "--exclude-module", "PySide6", "--exclude-module",
             "PySide2", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5", "--exclude-module", "tkinter",

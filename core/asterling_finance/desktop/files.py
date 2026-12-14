@@ -98,8 +98,7 @@ def action_restore(session, values, context):
         return form("Restore Database", "files.restore", [field("path", "Backup", kind="open")],
             detail="The current books will be saved to a safety backup first.", button="Restore")
 
-    backup = session.database.restore_from(values["path"])
-    session.discard_undo()
+    backup = session.restore_book(values["path"])
     return notice("Database Restored", f"Safety backup saved to {backup}.", refresh=True)
 
 
@@ -129,8 +128,7 @@ def action_undo(session, values, context):
 
     # Ordinary Undo restores a snapshot. Preserve the accounting history of
     # the reverted edit and identify it as undone in the restored book.
-    backup = session.database.restore_from(session.undo_path)
-    session.discard_undo()
+    backup = session.restore_book(session.undo_path)
     if session.service.business.name():
         connection = session.database.connection
         with closing(sqlite3.connect(f"{backup.as_uri()}?mode=ro", uri=True)) as previous, connection.atomic():

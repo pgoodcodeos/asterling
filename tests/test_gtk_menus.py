@@ -13,8 +13,8 @@ if find_spec("asterling_gtk") is not None:
 class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
         expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3],
-            "Transactions": [5, 4, 2, 5, 2, 7, 4], "Reports": [3, 6, 5, 2, 2, 8, 1],
-            "Manage": [3, 5, 2, 2, 2, 2], "Help": [1, 1]}
+            "Transactions": [5, 8, 2, 5, 2, 7, 4], "Reports": [4, 6, 5, 2, 2, 8, 1],
+            "Manage": [6, 5, 2, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
                 groups = command_groups(name, commands)
@@ -38,10 +38,10 @@ class GtkMenuTests(unittest.TestCase):
             for name, items in commands.items()}
         modes = {item["context"]["mode"] for item in visible["Reports"]}
         self.assertTrue({"journal", "financial_position"} <= modes)
-        self.assertFalse({"profit", "month_end", "owner_equity", "marketplace_settlement"} & modes)
+        self.assertFalse({"profit", "cash_profit", "month_end", "owner_equity", "marketplace_settlement"} & modes)
         manage = {item["action"] for item in visible["Manage"]}
         self.assertIn("manage.business", manage)
-        self.assertFalse({"manage.roles", "manage.marketplace"} & manage)
+        self.assertFalse({"manage.roles", "manage.marketplace", "parties.list", "billing.taxes"} & manage)
         transactions = {item["action"] for item in visible["Transactions"]}
         self.assertIn("assets.record", transactions)
         self.assertFalse({"assets.owner_contribution", "manage.owner_expense"} & transactions)

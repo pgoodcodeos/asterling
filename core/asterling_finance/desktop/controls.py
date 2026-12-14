@@ -52,6 +52,17 @@ def action_lock(session, values, context):
     start, end = dates(values)
     connection = session.service.db.connection
     with connection.atomic():
+        review = session.service.business.month_end_review(start, end)
+        exceptions = [row for row in review.rows if row[0] in {
+            "Document mismatch", "Possible duplicate payment", "Confirm payer", "Reconciliation mismatch",
+            "Review past reversal"}]
+        reviewed_dates = [str(start), str(end)]
+        if exceptions and (not values.get("reviewed") or context.get("reviewed_dates") != reviewed_dates):
+            return form("Review Before Locking", "controls.lock",
+                [*date_fields(start, end), field("reason", "Reason", values["reason"]),
+                 field("reviewed", "I reviewed these exceptions and want to lock the period", False, kind="toggle")],
+                detail="Check the items below. Cancel to correct a payment or investigate a difference.",
+                table=table(review.headers, exceptions), button="Lock Period", context={"reviewed_dates": reviewed_dates})
         lock_period(connection, start, end, values["reason"])
     session.discard_undo()
     return action_periods(session, {}, {})

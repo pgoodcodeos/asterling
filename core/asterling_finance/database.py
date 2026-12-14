@@ -12,7 +12,7 @@ from .models import LEGACY_ASSET_ACCOUNT_TYPES
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 7
+CURRENT_SCHEMA_VERSION = 9
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 REQUIRED_TABLES = frozenset(
@@ -451,15 +451,6 @@ class Database:
                     self.connection.execute("""CREATE TABLE IF NOT EXISTS journal_adjustments (
                         transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE RESTRICT,
                         reverses INTEGER UNIQUE REFERENCES journal_adjustments(transaction_id))""")
-                    # executescript commits the surrounding migration. Keep triggers and tables atomic.
-                    statement = ""
-                    for line in Path(__file__).with_name("documents.sql").read_text("utf-8").splitlines(True):
-                        statement += line
-                        if sqlite3.complete_statement(statement):
-                            self.connection.execute(statement)
-                            statement = ""
-                    if statement.strip():
-                        raise sqlite3.DatabaseError("Incomplete business schema.")
                 if version < 7:
                     if version == 6:
                         for trigger in PERIOD_GUARDS | {"adjustment_UPDATE"}:
@@ -474,9 +465,77 @@ class Database:
                             BEFORE {event} ON transactions
                             WHEN NEW.transaction_date < (SELECT opening_date FROM accounts WHERE id = NEW.account_id)
                             BEGIN SELECT RAISE(ABORT, 'Transaction precedes the account opening date.'); END""")
+
+                if version < 9:
+                    self._upgrade_documents()
                     self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
 
                 self._validate_schema(self.connection)
+
+    def _install_sql(self, filename: str) -> None:
+        # executescript would commit the surrounding upgrade before the first statement.
+        statement = ""
+        for line in Path(__file__).with_name(filename).read_text("utf-8").splitlines(True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                self.connection.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise sqlite3.DatabaseError(f"Incomplete schema in {filename}.")
+
+    def _upgrade_documents(self) -> None:
+        db = self.connection
+        columns = {r[1] for r in db.execute("PRAGMA table_info(document_payments)")}
+        legacy = columns and "kind" not in columns
+        version_eight = bool(columns and not legacy and not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='payment_funding'").fetchone())
+        if legacy or version_eight:
+            # Drop referencing guards before renaming so SQLite won't redirect them to the old table.
+            for suffix in ("transaction_update", "transaction_delete", "payment_delete", "payment_update",
+                           "split_insert", "split_update", "split_delete"):
+                db.execute(f"DROP TRIGGER IF EXISTS protect_document_{suffix}")
+            for key in ("transaction", "transfer", "document", "date", "party", "reversed"):
+                db.execute(f"DROP INDEX IF EXISTS document_payments_{key}_idx")
+            db.execute("ALTER TABLE document_payments RENAME TO legacy_payments")
+        self._install_sql("documents.sql")
+        if legacy:
+            db.execute("""INSERT INTO document_payments
+                (id,document_id,kind,party,ledger_account_id,payment_date,amount,activity,sales_tax,
+                 transfer_group,transaction_id,memo,reason)
+                SELECT p.id,p.document_id,d.kind,d.party,d.ledger_account_id,p.payment_date,p.amount,p.activity,
+                    p.sales_tax,p.transfer_group,p.transaction_id,p.memo,
+                    CASE WHEN p.activity='credit' THEN 'correction' ELSE '' END
+                FROM legacy_payments p LEFT JOIN documents d ON d.id=p.document_id""")
+        if version_eight:
+            # Version 8 allowed just one reversal row per payment. A reassigned
+            # payment may now have to reopen several different documents.
+            fields = """id,document_id,kind,party,ledger_account_id,payment_date,amount,activity,
+                sales_tax,transfer_group,transaction_id,memo,reason,line_position,bank_payee,reverses"""
+            db.execute(f"INSERT INTO document_payments ({fields}) SELECT {fields} FROM legacy_payments")
+            from .settlements import backfill_funding
+            backfill_funding(db)
+        if legacy or version_eight:
+            db.execute("DROP TABLE legacy_payments")
+        self._install_sql("parties.sql")
+        self._install_sql("billing.sql")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS payment_funding_guard BEFORE INSERT ON payment_funding
+            BEGIN
+                SELECT RAISE(ABORT,'accounting period is locked') WHERE EXISTS (
+                    SELECT 1 FROM document_payments p JOIN accounting_periods a ON p.payment_date<=a.end_date
+                    WHERE p.id=NEW.event_id AND a.status='locked');
+                SELECT RAISE(ABORT,'Invalid payment allocation.') WHERE EXISTS (
+                    SELECT 1 FROM document_payments p WHERE p.id=NEW.event_id AND
+                    (p.activity IN ('payment','credit','writeoff') OR abs(p.amount) - NEW.amount <
+                     COALESCE((SELECT SUM(amount) FROM payment_funding WHERE event_id=p.id),0)));
+            END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS payment_period_guard BEFORE INSERT ON document_payments
+            WHEN EXISTS (SELECT 1 FROM accounting_periods WHERE status='locked' AND NEW.payment_date<=end_date)
+            BEGIN SELECT RAISE(ABORT,'accounting period is locked'); END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS payment_audit AFTER INSERT ON document_payments
+            BEGIN INSERT INTO accounting_change_history(action,entity,entity_id,accounting_date,details)
+            VALUES('INSERT','document_payment',NEW.id,NEW.payment_date,
+                NEW.activity || ' ' || NEW.amount || ' ' || NEW.party || ' document ' ||
+                COALESCE(NEW.document_id,'unapplied') || ' ' || NEW.reason); END""")
 
     def _back_up_legacy_schema(self) -> None:
         destination = self._next_safety_backup_path("upgrade")
@@ -531,6 +590,20 @@ class Database:
                     "protect_document_payment_delete", "protect_document_split_insert", "protect_document_split_update",
                     "protect_document_split_delete", "adjustment_split_INSERT", "adjustment_split_UPDATE",
                     "adjustment_split_DELETE", "adjustment_journal_UPDATE", "adjustment_journal_DELETE"})
+            if version >= 8:
+                required_guards.update({"payment_period_guard", "payment_audit"})
+                required_guards.update({"protect_document_line_insert", "protect_document_line_update",
+                    "protect_document_line_delete", "protect_document_transfer_update", "protect_document_transfer_delete"})
+                payment_columns = {row[1] for row in connection.execute("PRAGMA table_info(document_payments)")}
+                if (not {"parties", "document_descriptions", "document_lines", "billing_drafts",
+                        "billing_draft_lines", "sales_tax_tables"} <= tables
+                        or not {"kind", "party", "ledger_account_id", "reason", "line_position",
+                            "bank_payee", "reverses"} <= payment_columns):
+                    raise sqlite3.DatabaseError("The selected database is missing business records.")
+            if version >= 9:
+                required_guards.update({"payment_funding_update", "payment_funding_delete", "payment_funding_guard"})
+                if "payment_funding" not in tables:
+                    raise sqlite3.DatabaseError("The selected database is missing payment allocations.")
             if not required_guards <= triggers:
                 raise sqlite3.DatabaseError("The selected database is missing accounting safeguards.")
 

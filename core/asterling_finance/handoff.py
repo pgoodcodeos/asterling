@@ -26,7 +26,7 @@ class _AssetActivity:
             self.reductions -= amount
         if activity in {"purchase", "contribution"}:
             original = transaction["original_cost"]
-            if original is None and activity == "purchase":
+            if activity == "purchase" and (original is None or amount < 0):
                 original = amount
             if original is None:
                 self.missing_cost = True
