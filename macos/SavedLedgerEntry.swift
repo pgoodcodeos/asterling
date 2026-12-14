@@ -1,6 +1,24 @@
 import SwiftUI
 
 struct LedgerDetails: Equatable {
+    enum PostingKind: String {
+        case document, adjustment
+
+        var title: String {
+            switch self {
+            case .document: "Document posting"
+            case .adjustment: "Journal adjustment"
+            }
+        }
+
+        var editHelp: String {
+            switch self {
+            case .document: "Review posted document activity in Invoices, Bills, or Payments and Advances."
+            case .adjustment: "Use Reverse Journal Adjustment to correct a posted adjustment."
+            }
+        }
+    }
+
     let category: String
     let labels: String
     let clearance: String
@@ -14,6 +32,7 @@ struct LedgerDetails: Equatable {
     let assetTransaction: Bool
     let canSplit: Bool
     let splitCategories: String
+    let postingKind: PostingKind?
 
     init(_ data: Object) {
         splitAllocation = data["split_allocation"] as? Bool ?? false
@@ -29,6 +48,7 @@ struct LedgerDetails: Equatable {
         split = data["split"] as? Bool ?? false
         canSplit = data["can_split"] as? Bool ?? false
         splitCategories = data["split_categories"] as? String ?? ""
+        postingKind = (data["posting_kind"] as? String).flatMap(PostingKind.init(rawValue:))
     }
 
     var splitActionTitle: String {
@@ -37,12 +57,24 @@ struct LedgerDetails: Equatable {
         return split ? "Edit Split…" : "Split Transaction…"
     }
 
-    var canChangeState: Bool { clearance != "reconciled" && !transfer && !splitAllocation }
+    var canEdit: Bool { !transfer && postingKind == nil }
+
+    var editHelp: String {
+        if let postingKind { return postingKind.editHelp }
+
+        if transfer { return "To change a linked transfer, delete it and record it again." }
+
+        return splitAllocation ? "Open the split that created this allocation." : "Edit the selected transaction."
+    }
+
+    var canDelete: Bool { clearance != "reconciled" && !splitAllocation && postingKind == nil }
+
+    var canChangeState: Bool { canDelete && !transfer }
 
     var statusSummary: String {
         [
             state == "posted" ? "" : state.capitalized, clearance.capitalized, reviewed ? "Reviewed" : "",
-            tax ? "Tax-related" : ""
+            tax ? "Tax-related" : "", postingKind?.title ?? ""
         ].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 

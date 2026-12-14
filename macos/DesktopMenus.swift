@@ -17,7 +17,8 @@ enum DesktopMenuLayout: String, CaseIterable {
             return [
                 ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record",
                     "equity.assign"],
-                ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"], ["adjustments.post", "adjustments.reverse"],
+                ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"],
+                ["adjustments.post", "adjustments.reverse"],
                 ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
                 ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
                 ["assets.details", "ledger.attachment"]

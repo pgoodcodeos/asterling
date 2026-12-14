@@ -55,6 +55,26 @@ final class WorkflowDraft: ObservableObject {
 
         return result
     }
+
+    func hint(for field: Object) -> String? {
+        if let hint = field["hint"] as? Object, let selector = hint["field"] as? String,
+            let selection = values[selector] as? String, let messages = hint["messages"] as? [String: String]
+        {
+            return messages[selection]
+        }
+
+        return field["hint"] as? String
+    }
+}
+
+struct WorkflowSheet: View {
+    @ObservedObject var model: DesktopModel
+
+    var body: some View {
+        if let workflow = model.workflow {
+            WorkflowView(model: model, workflow: workflow).id(workflow.id)
+        }
+    }
 }
 
 struct WorkflowView: View {
@@ -62,6 +82,7 @@ struct WorkflowView: View {
     let workflow: Workflow
     private let guideTopics: [UserGuideTopic]
     @StateObject private var draft: WorkflowDraft
+    @FocusState private var accountFocus: String?
 
     private var values: Object {
         get { draft.values }
@@ -69,10 +90,8 @@ struct WorkflowView: View {
         nonmutating set { draft.values = newValue }
     }
 
-    private var selected: Set<Int> {
-        get { draft.selected }
-
-        nonmutating set { draft.selected = newValue }
+    private var visibleFieldIndices: [Int] {
+        workflow.fields.indices.filter { isVisible(workflow.fields[$0]) }
     }
 
     private var reconciliationDifference: Decimal? {
@@ -93,35 +112,36 @@ struct WorkflowView: View {
 
     var body: some View {
         let difference = reconciliationDifference
-        let width: CGFloat = guideTopics.isEmpty && workflow.table == nil && workflow.kind != "image" ? 570 : 900
+        let accountForm = workflow.action == "ledger.account"
+        let wide = !guideTopics.isEmpty || workflow.table != nil || workflow.kind == "image"
+        let width: CGFloat = accountForm ? 530 : wide ? 900 : 570
         VStack(alignment: .leading, spacing: 15) {
-            Text(workflow.title).font(.title2.weight(.semibold))
+            Text(workflow.title).font(.title2.weight(.semibold)).lineLimit(2).help(workflow.title)
             if !workflow.detail.isEmpty && workflow.kind != "text" {
-                Text(workflow.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                workflowMessage(workflow.detail, color: .secondary, maxHeight: 100)
             }
 
             if let table = workflow.table {
-                let action = table["action"] as? String ?? ""
                 NativeTable(
-                    data: table, selected: selected, select: { selected = $0 },
-                    activate: { id in if !action.isEmpty { model.request(action, context: ["transaction": id]) } }
-                ).frame(minHeight: workflow.kind == "table" ? 360 : 145)
+                    data: table, selected: draft.selected, singleEntrySelection: workflow.rowAction != nil,
+                    select: { draft.selected = $0 }, activate: openRow
+                ).frame(height: workflow.fields.isEmpty ? 350 : 165)
             }
 
-            if !workflow.fields.isEmpty {
+            if accountForm {
+                accountFields.disabled(model.busy)
+            } else if !workflow.fields.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(workflow.fields.indices, id: \.self) { index in
+                        ForEach(visibleFieldIndices, id: \.self) { index in
                             let field = workflow.fields[index]
-                            if isVisible(field) {
-                                editor(field)
-                                if let hint = field["hint"] as? String {
-                                    Text(hint).font(.callout).foregroundStyle(.secondary)
-                                }
+                            editor(field)
+                            if let hint = draft.hint(for: field) {
+                                Text(hint).font(.callout).foregroundStyle(.secondary)
                             }
                         }
                     }.padding(.vertical, 3)
-                }.frame(maxHeight: workflow.fields.count > 6 || workflow.table != nil ? 420 : 350).disabled(model.busy)
+                }.frame(maxHeight: workflow.table == nil ? 420 : 260).disabled(model.busy)
             }
 
             if !guideTopics.isEmpty {
@@ -138,22 +158,100 @@ struct WorkflowView: View {
                 Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 480)
             }
 
-            if let error = model.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            if let error = model.error { workflowMessage(error, color: .red, maxHeight: 70) }
 
-            HStack {
-                ForEach(workflow.buttons) { command in
-                    Button(command.title) { model.invoke(command) }.disabled(!command.enabled)
+            VStack(alignment: .leading, spacing: 12) {
+                if workflow.buttons.count > 2 {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3)) {
+                        workflowButtons
+                    }
                 }
 
-                Spacer()
-                if let difference {
-                    Text("Difference " + (difference / 100).formatted(.currency(code: "USD"))).monospacedDigit()
-                        .foregroundStyle(difference == 0 ? Color.secondary : Color.red)
-                }
+                HStack {
+                    if workflow.buttons.count <= 2 { workflowButtons }
 
-                footer(difference: difference)
+                    Spacer()
+                    if let difference {
+                        Text("Difference " + (difference / 100).formatted(.currency(code: "USD"))).monospacedDigit()
+                            .foregroundStyle(difference == 0 ? Color.secondary : Color.red)
+                    }
+
+                    footer(difference: difference)
+                }
             }.disabled(model.busy)
         }.padding(22).frame(width: width).interactiveDismissDisabled(model.busy)
+            .onExitCommand(perform: cancel)
+    }
+
+    private var accountFields: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(visibleFieldIndices, id: \.self) { index in
+                let field = workflow.fields[index]
+                let key = field["key"] as? String ?? ""
+                let label = field["label"] as? String ?? ""
+                if key == "balance" || key == "setup" {
+                    Divider()
+                }
+
+                HStack(alignment: .top, spacing: 16) {
+                    Text(label).font(.callout.weight(.medium)).frame(width: 146, alignment: .leading)
+                        .padding(.top, 5).accessibilityHidden(true)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        accountInput(field, key: key, label: label)
+                        if let hint = draft.hint(for: field) {
+                            Text(hint).font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+        }.padding(16).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false)
+            }
+            .defaultFocus($accountFocus, "name")
+    }
+
+    @ViewBuilder private func accountInput(_ field: Object, key: String, label: String) -> some View {
+        if field["kind"] as? String == "choice" {
+            choicePicker(key, label: label, options: field["options"] as? [Object] ?? [])
+                .labelsHidden().accessibilityLabel(label).frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            TextField(label, text: binding(key, ""), prompt: Text(field["placeholder"] as? String ?? ""))
+                .labelsHidden().accessibilityLabel(label).textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(key == "balance" ? .trailing : .leading).monospacedDigit()
+                .focused($accountFocus, equals: key).frame(maxWidth: .infinity)
+        }
+    }
+
+    private func workflowMessage(_ message: String, color: Color, maxHeight: CGFloat) -> some View {
+        ViewThatFits(in: .vertical) {
+            Text(message).fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                Text(message).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }.foregroundStyle(color).textSelection(.enabled).frame(maxHeight: maxHeight)
+    }
+
+    private var workflowButtons: some View {
+        ForEach(workflow.buttons) { command in
+            Button(command.title) { model.invoke(command) }.disabled(!command.enabled)
+        }
+    }
+
+    private func openRow(_ id: Int) {
+        if model.workflow?.id == workflow.id, workflow.actionableRows.contains(id), let action = workflow.rowAction {
+            model.request(action, context: ["transaction": id])
+        }
+    }
+
+    private func cancel() {
+        if let action = workflow.context["cancel_action"] as? String {
+            model.request(action)
+        } else {
+            model.dismiss()
+        }
     }
 
     private func isVisible(_ field: Object) -> Bool {
@@ -166,7 +264,6 @@ struct WorkflowView: View {
             return values[key] as? Bool == expected
         }
 
-
         if let expected = field["visible_value"] as? String {
             return values[key] as? String == expected
         }
@@ -176,21 +273,21 @@ struct WorkflowView: View {
 
     @ViewBuilder private func footer(difference: Decimal?) -> some View {
         if workflow.kind == "form" {
-            Button("Cancel") {
-                if let action = workflow.context["cancel_action"] as? String {
-                    model.request(action)
-                } else {
-                    model.dismiss()
-                }
-            }.keyboardShortcut(.cancelAction)
+            Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
             Button(workflow.object["button"] as? String ?? "Save") {
                 model.request(workflow.action, values: draft.submission, context: workflow.context, submitted: true)
             }.keyboardShortcut(.defaultAction).disabled(difference.map { $0 != 0 } ?? false)
-        } else if let action = workflow.table?["action"] as? String, ["ledger.reveal", "equity.entry", "documents.details"].contains(action) {
-            let result = selected.count == 1 ? selected.first : nil
+        } else if let action = workflow.rowAction, !workflow.actionableRows.isEmpty {
+            let result = draft.selected.first.flatMap { workflow.actionableRows.contains($0) ? $0 : nil }
+            let title = switch action {
+            case "ledger.reveal": "Show in Ledger"
+            case "settlements.reverse": "Reverse Payment…"
+            case "billing.tax": "Edit Tax Table…"
+            default: "Open Entry"
+            }
             Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
-            Button(action == "ledger.reveal" ? "Show in Ledger" : "Open Entry") {
-                if let result { model.request(action, context: ["transaction": result]) }
+            Button(title) {
+                if let result { openRow(result) }
             }.keyboardShortcut(.defaultAction).disabled(result == nil)
         } else {
             Button("Done") { model.dismiss() }.keyboardShortcut(.defaultAction)
@@ -204,13 +301,7 @@ struct WorkflowView: View {
         let options = field["options"] as? [Object] ?? []
         switch kind {
         case "toggle": Toggle(label, isOn: binding(key, false))
-        case "choice":
-            Picker(label, selection: choiceBinding(key, options: options)) {
-                ForEach(options.indices, id: \.self) { index in
-                    Text(options[index]["label"] as? String ?? "").tag(options[index]["value"] as? String ?? "")
-                }
-            }
-
+        case "choice": choicePicker(key, label: label, options: options)
         case "checks":
             let checked = Set(values[key] as? [String] ?? [])
             LazyVStack(alignment: .leading, spacing: 7) {
@@ -261,7 +352,18 @@ struct WorkflowView: View {
                 DatePicker(label, selection: dateBinding(key), displayedComponents: .date).labelsHidden()
             }
 
-        default: TextField(label, text: binding(key, ""))
+        default:
+            LabeledContent(label) {
+                TextField(label, text: binding(key, ""), prompt: Text("")).labelsHidden()
+            }
+        }
+    }
+
+    private func choicePicker(_ key: String, label: String, options: [Object]) -> some View {
+        Picker(label, selection: choiceBinding(key, options: options)) {
+            ForEach(options.indices, id: \.self) { index in
+                Text(options[index]["label"] as? String ?? "").tag(options[index]["value"] as? String ?? "")
+            }
         }
     }
 

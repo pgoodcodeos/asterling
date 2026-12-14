@@ -1,8 +1,14 @@
 from datetime import date
 
-from ..models import ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, TransactionSplit, cents_to_dollars, dollars_to_cents, draft_to_transaction
+from ..models import (ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES,
+    TransactionSplit, cents_to_dollars, dollars_to_cents, draft_to_transaction)
 from .views import (LEDGER_HEADERS, STATUSES, choice, day, destination_path, field, form, labels, ledger_row, notice,
     optional_amount, private_output, table)
+
+OPENING_BALANCE_HINTS = {
+    "Credit Card": "Enter a negative balance for an amount owed or a positive balance for a credit.",
+    "Loan": "Enter the amount owed as a positive number.",
+}
 
 
 def account_id(context):
@@ -44,17 +50,18 @@ def action_account(session, values, context):
             regular = tuple(dict.fromkeys((item.account_type, "Other")))
         types = (*regular, "Equity") if offers_equity else regular
         ledger_fields = {"visible_when": "type", "visible_values": regular} if offers_equity else {}
+        balance_hints = {kind: OPENING_BALANCE_HINTS.get(kind, "Enter the amount owed as a negative balance.")
+            for kind in regular if kind.casefold() in LIABILITY_ACCOUNT_TYPES}
         fields = [
             field("name", "Account name", item.name if item else ""),
             field("type", "Account type", item.account_type if item else "Checking", kind="choice",
                 options=types),
             field("balance", "Opening balance", cents_to_dollars(item.opening_balance) if item else "0",
-                hint="For a credit card, enter a negative balance if you owe money or a positive balance if "
-                    "the card has a credit. Enter a positive amount owed for loans and negative balances for other liabilities.", **ledger_fields),
-            field("opening_date", "Opening date (YYYY-MM-DD, blank for undated)",
-                str(item.opening_date) if item and item.opening_date else "", **ledger_fields),
-            field("last_four", "Account number ending (optional)", (item.account_last_four or "") if item else "",
-                **ledger_fields),
+                hint={"field": "type", "messages": balance_hints}, **ledger_fields),
+            field("opening_date", "Opening date", str(item.opening_date) if item and item.opening_date else "",
+                placeholder="YYYY-MM-DD (optional)", **ledger_fields),
+            field("last_four", "Account number ending", (item.account_last_four or "") if item else "",
+                placeholder="Last 4 digits (optional)", **ledger_fields),
         ]
         if not item:
             fields.append(
@@ -66,6 +73,7 @@ def action_account(session, values, context):
             title,
             "ledger.account",
             fields,
+            button="Save Changes" if editing else "Create Account",
             context={"editing": editing, "account": context.get("account")},
         )
 
@@ -76,11 +84,13 @@ def action_account(session, values, context):
 
     arguments = (values["name"], values["type"], dollars_to_cents(values["balance"]))
     last_four = values.get("last_four")
-    opening_date = day(values["opening_date"]) if values.get("opening_date") else None
+    date_text = values.get("opening_date")
+    opening_date = day(date_text) if date_text else None
 
     with session.edit():
         if editing:
-            session.service.update_account(item.id, *arguments, account_last_four=last_four, opening_date=opening_date)
+            session.service.update_account(item.id, *arguments, account_last_four=last_four,
+                opening_date=opening_date if "opening_date" in values else False)
             selected = item.id
         else:
             selected = session.service.add_account(*arguments, account_last_four=last_four, opening_date=opening_date)
@@ -93,7 +103,7 @@ def action_account(session, values, context):
         from . import imports
 
         context["initialize"] = True
-        return imports.action_file(session, {}, context)
+        return {**imports.action_file(session, {}, context), "refresh": True, "account": selected}
 
     return session.dashboard(context)
 
@@ -148,6 +158,12 @@ def action_edit_transaction(session, values, context):
         raise ValueError("Another window changed this database. Cancel the edit and reopen the transaction.")
 
     item = transaction(session, context)
+    posting_kind = session.service.protected_posting_kinds([item.id]).get(item.id)
+    if posting_kind == "document":
+        return notice("Document Activity", "Review this posting in Invoices, Bills, or Payments and Advances.")
+    if posting_kind == "adjustment":
+        return notice("Journal Adjustment", "Use Reverse Journal Adjustment to correct this posting.")
+
     parent_id = session.service.split_parent_transaction_id(item.id)
     if parent_id is not None:
         if not values and session.service.asset_transaction_ids([item.id]):
@@ -161,10 +177,6 @@ def action_edit_transaction(session, values, context):
         return action_split(session, {}, {"transaction": parent_id})
 
     if item.transfer_group:
-        if session.database.connection.execute(
-            "SELECT 1 FROM document_payments WHERE transfer_group=?", (item.transfer_group,)
-        ).fetchone():
-            return notice("Document Activity", "This posted payment or credit is protected. Review it in Invoices or Bills.")
         return notice("Transfer", "To change a transfer, delete it and create it again.")
 
     if not values and context.get("inline"):
@@ -463,12 +475,16 @@ def action_payee_match(session, values, context):
 def action_delete_transactions(session, values, context):
     ids = transaction_ids(context)
     if not values:
+        version = session.version()
         session.service.check_split_counterpart_edit(ids)
+        if session.service.protected_posting_kinds(ids):
+            raise ValueError("Correct posted documents and journal adjustments through their bookkeeping workflows.")
+
         return form("Delete Transactions", "ledger.delete_transactions", button="Delete",
             detail=f"Delete {len(ids)} selected transaction(s)? Linked transfers affect both accounts.",
-            context={"selected": ids})
+            context={"selected": ids, "expected_version": version})
 
-    with session.edit():
+    with session.edit(expected_version=context.get("expected_version")):
         session.service.delete_transactions(ids)
 
 
@@ -609,9 +625,12 @@ def action_bulk(session, values, context):
         unchanged = choice("", "Leave unchanged")
         binary = [unchanged, choice("yes", "Yes"), choice("no", "No")]
         includes_split_posting = session.service.has_split_counterparts(ids)
+        includes_protected_posting = bool(session.service.protected_posting_kinds(ids))
         detail = f"{len(ids)} selected transaction(s)"
         fields = []
-        if includes_split_posting:
+        if includes_protected_posting:
+            detail += ". Correct posted documents and adjustments through their bookkeeping workflows."
+        elif includes_split_posting:
             detail += ". To change a linked allocation or its state, open the original transaction."
         else:
             fields.append(
@@ -623,7 +642,7 @@ def action_bulk(session, values, context):
             field("clearance", "Clearance", kind="choice", options=[unchanged, choice("none", "Not cleared"), "cleared"]
             )
         )
-        if not includes_split_posting:
+        if not includes_split_posting and not includes_protected_posting:
             fields.append(field("state", "State", kind="choice", options=[unchanged, "posted", "pending", "voided"]))
 
         fields.extend(

@@ -585,6 +585,34 @@ class FinanceService:
 
         return result
 
+    def protected_posting_kinds(self, transaction_ids: Iterable[int]) -> dict[int, str]:
+        """Identify protected entries and their split counterparts by posting type."""
+        kinds = {}
+        for batch in _id_batches(transaction_ids):
+            placeholders = ",".join("?" for _ in batch)
+            # Ordinary entries can skip the indexed lookup for split parents and linked payments.
+            rows = self.db.connection.execute(f"""
+                SELECT t.id,
+                    CASE
+                        WHEN EXISTS (SELECT 1 FROM documents WHERE transaction_id=t.id)
+                            OR EXISTS (SELECT 1 FROM document_payments WHERE transaction_id=t.id)
+                            OR (t.transfer_group IS NOT NULL AND EXISTS (
+                                SELECT 1 FROM document_payments WHERE transfer_group=t.transfer_group))
+                            OR (s.transaction_id IS NOT NULL AND (
+                                EXISTS (SELECT 1 FROM documents WHERE transaction_id=s.transaction_id)
+                                OR EXISTS (SELECT 1 FROM document_payments WHERE transaction_id=s.transaction_id)))
+                            THEN 'document'
+                        WHEN EXISTS (SELECT 1 FROM journal_adjustments WHERE transaction_id=t.id)
+                            OR (s.transaction_id IS NOT NULL AND EXISTS (
+                                SELECT 1 FROM journal_adjustments WHERE transaction_id=s.transaction_id))
+                            THEN 'adjustment'
+                    END
+                FROM transactions t LEFT JOIN split_transfer_links s ON s.counterpart_id=t.id
+                WHERE t.id IN ({placeholders})""", batch)
+            kinds.update((identity, kind) for identity, kind in rows if kind)
+
+        return kinds
+
     def has_split_counterparts(self, transaction_ids: Iterable[int]) -> bool:
         for batch in _id_batches(transaction_ids):
             placeholders = ",".join("?" for _ in batch)

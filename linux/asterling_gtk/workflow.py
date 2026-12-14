@@ -77,13 +77,14 @@ class WorkflowWindow(Gtk.Window):
             for spec in fields:
                 widget, getter = self._editor(spec, selectors)
                 self.inputs[spec["key"]] = getter
+                if hint := spec.get("hint"):
+                    group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+                    group.append(widget)
+                    group.append(self._field_hint(hint, selectors))
+                    widget = group
+
                 self._bind_visibility(widget, spec, selectors)
                 items.append(widget)
-                if spec.get("hint"):
-                    hint = label(spec["hint"], secondary=True)
-                    hint.set_wrap(True)
-                    self._bind_visibility(hint, spec, selectors)
-                    items.append(hint)
 
             form_scroll = scroller(items, minimum=min(360, max(85, len(fields) * 53)))
             form_scroll.set_propagate_natural_height(True)
@@ -194,6 +195,26 @@ class WorkflowWindow(Gtk.Window):
         update_visibility()
         control.connect(signal, update_visibility)
 
+    def _field_hint(self, hint, selectors):
+        caption = label(hint if isinstance(hint, str) else "", secondary=True)
+        caption.set_wrap(True)
+        if isinstance(hint, str):
+            return caption
+
+        key = hint["field"]
+        control, signal = selectors[key]
+        read_value = self.inputs[key]
+        messages = hint["messages"]
+
+        def update_hint(*_):
+            message = messages.get(read_value(), "")
+            caption.set_text(message)
+            caption.set_visible(bool(message))
+
+        update_hint()
+        control.connect(signal, update_hint)
+        return caption
+
     def _editor(self, spec, selectors):
         kind, value, title = spec["kind"], spec["value"], spec["label"]
         options = spec.get("options", [])
@@ -247,7 +268,8 @@ class WorkflowWindow(Gtk.Window):
         if kind in {"split", "import"}:
             return self._allocation_editor(container, value, options, kind == "import", spec.get("accounts", []))
 
-        entry = Gtk.Entry(text=str(value), hexpand=True, activates_default=True)
+        entry = Gtk.Entry(text=str(value), placeholder_text=spec.get("placeholder", ""), hexpand=True,
+            activates_default=True)
         caption.set_mnemonic_widget(entry)
         if kind in {"open", "save"}:
             row = Gtk.Box(spacing=8)

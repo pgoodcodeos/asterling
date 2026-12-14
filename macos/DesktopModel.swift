@@ -6,6 +6,7 @@ struct LedgerAccount: Identifiable {
     let name: String
     let type: String
     let balance: String
+    let liability: Bool
     let balanceCaption: String
     let displayBalance: String
 
@@ -13,9 +14,9 @@ struct LedgerAccount: Identifiable {
 
     var groupType: String { archived ? String(type.dropLast(" · Archived".count)) : type }
 
-    var debitLabel: String { groupType == "Loan" ? "Increase owed" : "Money out" }
+    var debitLabel: String { liability ? "Increase owed" : "Money out" }
 
-    var creditLabel: String { groupType == "Loan" ? "Payment" : "Money in" }
+    var creditLabel: String { liability ? "Payment" : "Money in" }
 }
 
 struct EquityAccount: Equatable, Identifiable {
@@ -56,6 +57,25 @@ struct TransactionSaveConfirmation {
 struct Workflow: Identifiable {
     let id = UUID()
     let object: Object
+    let fields: [Object]
+    let context: Object
+    let table: Object?
+    let buttons: [DesktopCommand]
+    let rowAction: String?
+    let actionableRows: Set<Int>
+
+    init(object: Object) {
+        let table = object["table"] as? Object
+        let rowAction = table?["action"] as? String ?? ""
+        self.object = object
+        fields = object["fields"] as? [Object] ?? []
+        context = object["context"] as? Object ?? [:]
+        self.table = table
+        buttons = (object["buttons"] as? [Object] ?? []).map(DesktopCommand.init)
+        self.rowAction = rowAction.isEmpty ? nil : rowAction
+        actionableRows = rowAction.isEmpty ? [] : Set((table?["ids"] as? [Any] ?? []).compactMap { $0 as? Int })
+    }
+
     var title: String { object["title"] as? String ?? "" }
 
     var detail: String { object["detail"] as? String ?? "" }
@@ -68,16 +88,16 @@ struct Workflow: Identifiable {
 
     var action: String { object["action"] as? String ?? "" }
 
-    var fields: [Object] { object["fields"] as? [Object] ?? [] }
+    var needsRefresh: Bool { object["refresh"] as? Bool == true }
 
-    var context: Object { object["context"] as? Object ?? [:] }
-
-    var table: Object? { object["table"] as? Object }
-
-    var buttons: [DesktopCommand] { (object["buttons"] as? [Object] ?? []).map(DesktopCommand.init) }
+    var refreshAccount: Int? { object["account"] as? Int }
 }
 
 @MainActor final class DesktopModel: ObservableObject {
+    private enum WorkflowRefresh {
+        case dashboard, account(Int)
+    }
+
     @Published var accounts: [LedgerAccount] = []
     @Published private(set) var equityAccounts: [EquityAccount] = []
     @Published private(set) var equityRegister: Workflow?
@@ -95,7 +115,7 @@ struct Workflow: Identifiable {
     @Published var businessDefault = false
     @Published var totals: [(String, String)] = []
     @Published private(set) var menus = DesktopMenus()
-    @Published var workflow: Workflow?
+    @Published private(set) var workflow: Workflow?
     @Published var error: String?
     @Published private var transactionSave: TransactionSaveConfirmation?
     @Published var busy = false
@@ -124,6 +144,7 @@ struct Workflow: Identifiable {
     private var startupURLs: [URL] = []
     private var smoke = false
     private var inlineEditVersion: Int?
+    private var workflowRefresh: WorkflowRefresh?
 
     init(client: CoreClient? = nil) { self.client = client }
 
@@ -142,19 +163,31 @@ struct Workflow: Identifiable {
     }
 
     func canInvoke(_ command: DesktopCommand) -> Bool {
-        if equityRegister != nil, command.context["account"] == nil {
-            switch command.action {
-            case "ledger.delete_account", "ledger.reconcile", "ledger.undo_reconciliation": return false
-            case "ledger.archive" where command.context["restore"] as? Bool != true: return false
-            case "ledger.account" where command.context["editing"] as? Bool == true: return false
-            case "files.export" where command.context["mode"] as? String == "qfx": return false
-            default: break
-            }
+        guard command.enabled, !busy, workflow == nil, inlineTransaction == nil,
+            !command.requiresDatabase || !path.isEmpty, !command.requiresBusiness || !business.isEmpty
+        else { return false }
+
+        func targetAccount() -> LedgerAccount? {
+            if let id = command.context["account"] as? Int { return accounts.first { $0.id == id } }
+
+            return equityRegister == nil ? account : nil
         }
 
-        return command.enabled && !busy && workflow == nil && inlineTransaction == nil
-            && (!command.requiresDatabase || !path.isEmpty)
-            && (!command.requiresBusiness || !business.isEmpty)
+        let mode = command.context["mode"] as? String ?? ""
+        switch command.action {
+        case "ledger.delete_account", "ledger.undo_reconciliation", "imports.undo": return targetAccount() != nil
+        case "ledger.archive" where command.context["restore"] as? Bool != true:
+            return targetAccount()?.archived == false
+        case "ledger.account" where command.context["editing"] as? Bool == true: return targetAccount() != nil
+        case "ledger.reconcile": return targetAccount()?.archived == false
+        case "files.export" where mode == "qfx": return targetAccount() != nil
+        case "files.export" where mode == "current":
+            return targetAccount() != nil || (equityRegister != nil && command.context["account"] == nil)
+        case "reports.run" where ["balance", "breakdown"].contains(mode) && command.context["all"] as? Bool != true:
+            return targetAccount() != nil
+        case "equity.register": return !equityAccounts.isEmpty
+        default: return true
+        }
     }
 
     var canStartTransaction: Bool {
@@ -306,8 +339,13 @@ struct Workflow: Identifiable {
         case .ledger(let id):
             guard accounts.contains(where: { $0.id == id }) else { return }
 
+            let wasShowingEquity = equityRegister != nil
             equityRegister = nil
-            if id != selectedAccount { selectAccount(id) }
+            if id != selectedAccount {
+                selectAccount(id)
+            } else if wasShowingEquity {
+                request("ledger", context: ledgerPageContext)
+            }
         case .equity(let id):
             request("equity.register", context: ["equity": id])
         }
@@ -342,9 +380,9 @@ struct Workflow: Identifiable {
     func commandAvailable(_ command: DesktopCommand, for details: [LedgerDetails]) -> Bool {
         let single = details.count == 1
         switch command.action {
-        case "ledger.edit_transaction": return single && details[0].transfer == false
+        case "ledger.edit_transaction": return single && details[0].canEdit
         case "ledger.split": return single && details[0].canSplit
-        case "ledger.delete_transactions": return !details.isEmpty && details.allSatisfy { !$0.splitAllocation }
+        case "ledger.delete_transactions": return !details.isEmpty && details.allSatisfy(\.canDelete)
 
         case "ledger.bulk": return !details.isEmpty
         case "assets.details": return single && details[0].assetTransaction
@@ -454,19 +492,7 @@ struct Workflow: Identifiable {
 
         error = nil
         busy = true
-        var requestedContext = context.merging(extra) { _, new in new }
-        if ["assets.owner_contribution", "assets.record", "manage.owner_expense"].contains(action),
-            requestedContext["equity"] == nil, let equity = equityRegister?.equityRegisterID
-        {
-            requestedContext["equity"] = equity
-        }
-
-        if ["dashboard", "ledger.edit_transaction", "ledger.payee_match", "ledger.transfer_draft"].contains(action),
-            requestedContext["account"] as? Int == selectedAccount
-        {
-            requestedContext = ledgerPageContext.merging(requestedContext) { _, new in new }
-        }
-
+        let requestedContext = requestContext(for: action, overrides: extra)
         client.send(["action": action, "values": values, "context": requestedContext]) { [weak self] result in
             guard let self else { return }
 
@@ -478,6 +504,33 @@ struct Workflow: Identifiable {
             case .success(let response): receive(response, action: action, requestedContext: requestedContext)
             }
         }
+    }
+
+    private func requestContext(for action: String, overrides: Object) -> Object {
+        var result = context.merging(overrides) { _, new in new }
+        let equity = equityRegister?.equityRegisterID
+        let customReport = action == "reports.run" && result["mode"] as? String == "custom"
+        let usesBookScope = action == "imports.file" || customReport
+        if equity != nil && usesBookScope && overrides["account"] == nil {
+            result.removeValue(forKey: "account")
+            result.removeValue(forKey: "show_archived")
+        } else if overrides["show_archived"] == nil, result["account"] as? Int != selectedAccount {
+            result.removeValue(forKey: "show_archived")
+        }
+
+        if ["assets.owner_contribution", "assets.record", "manage.owner_expense"].contains(action),
+            result["equity"] == nil
+        {
+            result["equity"] = equity
+        }
+
+        if ["dashboard", "ledger.edit_transaction", "ledger.payee_match", "ledger.transfer_draft"].contains(action),
+            result["account"] as? Int == selectedAccount
+        {
+            return ledgerPageContext.merging(result) { _, new in new }
+        }
+
+        return result
     }
 
     private func receive(_ response: Object, action: String, requestedContext: Object) {
@@ -527,6 +580,8 @@ struct Workflow: Identifiable {
 
             let previousPath = path
             applyDashboard(response)
+            if response["accounts"] != nil { workflowRefresh = nil }
+
             let restoredAccount = action == "ledger.archive" && requestedContext["restore"] as? Bool == true
             if previousPath != path || response["reveal"] != nil || action == "ledger.account" || restoredAccount {
                 equityRegister = nil
@@ -583,7 +638,9 @@ struct Workflow: Identifiable {
                 resetSaveConfirmation()
                 equityRegister = nil
                 accountDrafts.removeAll()
+                selectedAccount = nil
                 selectedTransactions = []
+                ledgerPageContext = [:]
                 resetLedgerFilter()
             }
 
@@ -594,6 +651,10 @@ struct Workflow: Identifiable {
 
     private func present(_ result: Workflow) {
         guard result.equityRegisterID != nil else {
+            if result.needsRefresh {
+                workflowRefresh = result.refreshAccount.map(WorkflowRefresh.account) ?? workflowRefresh ?? .dashboard
+            }
+
             workflow = result
             return
         }
@@ -632,6 +693,7 @@ struct Workflow: Identifiable {
 
                 return LedgerAccount(
                     id: id, name: name, type: $0["type"] as? String ?? "", balance: $0["balance"] as? String ?? "",
+                    liability: $0["is_liability"] as? Bool ?? false,
                     balanceCaption: $0["balance_caption"] as? String ?? "Current balance",
                     displayBalance: $0["display_balance"] as? String ?? "")
             }
@@ -690,24 +752,36 @@ struct Workflow: Identifiable {
     }
 
     func dismiss() {
-        guard !busy, let workflow else { return }
+        guard !busy, workflow != nil else { return }
 
-        self.workflow = nil
-        if workflow.object["refresh"] as? Bool == true {
-            var extra: Object = [:]
-            extra["account"] = workflow.object["account"]
-            request("dashboard", context: extra)
-        }
+        error = nil
+        workflow = nil
+        refreshAfterWorkflow()
     }
 
     func workflowDidDismiss() {
         if workflow == nil {
-            error = nil
             if transactionSave?.waitsForSheet == true { transactionSave?.waitsForSheet = false }
+
+            refreshAfterWorkflow()
         }
 
         resumeAfterEdit()
         reloadLedgerIfNeeded()
+    }
+
+    private func refreshAfterWorkflow() {
+        guard !busy, let refresh = workflowRefresh else { return }
+
+        workflowRefresh = nil
+        if case .account(let account) = refresh {
+            equityRegister = nil
+            ledgerPageContext = [:]
+            resetLedgerFilter()
+            request("dashboard", context: ["account": account])
+        } else {
+            request("dashboard")
+        }
     }
 
     func dismissError() {

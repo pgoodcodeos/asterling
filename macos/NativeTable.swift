@@ -31,7 +31,7 @@ struct NativeTable: NSViewRepresentable {
         table.delegate = context.coordinator
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
-        if ledgerStyle {
+        if ledgerStyle || singleEntrySelection {
             table.activateRow = { [weak coordinator = context.coordinator] row in coordinator?.activateRow(row) ?? false
             }
         }
@@ -80,9 +80,9 @@ struct NativeTable: NSViewRepresentable {
         let account = draftModel?.account
         let draftAccount = headers.isEmpty ? nil : account?.id
         let editing = draftModel?.inlineTransaction
-        let accountType = account?.groupType
-        let headersChanged = coordinator.headers != headers || coordinator.accountType != accountType
-        coordinator.accountType = accountType
+        let liability = account?.liability
+        let headersChanged = coordinator.headers != headers || coordinator.liability != liability
+        coordinator.liability = liability
         if headersChanged {
             for column in table.tableColumns { table.removeTableColumn(column) }
 
@@ -158,11 +158,13 @@ struct NativeTable: NSViewRepresentable {
         column.title = title
         column.minWidth = 70
         if !ledgerStyle {
+            if Self.moneyHeaders.contains(title) { column.headerCell.alignment = .right }
+
             switch title {
-            case "Date", "Debit", "Credit", "Balance", "Amount": column.width = 108
-            case "Payee", "Category / Labels": column.width = 180
+            case "Date", "Issued", "Due": column.width = 108
+            case "Payee", "Category / Labels", "Customer / Vendor", "Description": column.width = 180
             case "Memo": column.width = 220
-            default: column.width = 132
+            default: column.width = Self.moneyHeaders.contains(title) ? 108 : 132
             }
 
             return column
@@ -197,12 +199,13 @@ struct NativeTable: NSViewRepresentable {
         return column
     }
 
-    final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
-        private static let moneyHeaders: Set<String> = [
-            "Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance",
-            "Limit", "Spent", "Remaining",
-        ]
+    private static let moneyHeaders: Set<String> = [
+        "Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance",
+        "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding",
+        "Unit rate", "Discount", "Subtotal", "Tax",
+    ]
 
+    final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         var parent: NativeTable
         var headers: [String] = []
         var rows: [[String]] = []
@@ -211,7 +214,7 @@ struct NativeTable: NSViewRepresentable {
         var updating = false
         var focus: Int?
         var draftAccount: Int?
-        var accountType: String?
+        var liability: Bool?
         var editing: Int?
         let draftLayout = QuickEntryLayout()
         private var layoutScheduled = false
@@ -232,7 +235,13 @@ struct NativeTable: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-            rows.indices.contains(row) && (editing == nil || (ids.indices.contains(row) && ids[row] == editing))
+            guard rows.indices.contains(row) else { return false }
+
+            if parent.singleEntrySelection || editing != nil {
+                return ids.indices.contains(row) && ids[row] != nil && (editing == nil || ids[row] == editing)
+            }
+
+            return true
         }
 
         func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -308,7 +317,7 @@ struct NativeTable: NSViewRepresentable {
             label.toolTip = text
             label.lineBreakMode = .byTruncatingTail
             let header = headers[column]
-            let isMoney = Self.moneyHeaders.contains(header) || (parent.ledgerStyle && header == "Change")
+            let isMoney = NativeTable.moneyHeaders.contains(header) || (parent.ledgerStyle && header == "Change")
             label.alignment = isMoney ? .right : .left
             label.font = isMoney ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12)
             if parent.ledgerStyle {
@@ -336,7 +345,7 @@ struct NativeTable: NSViewRepresentable {
         func activateRow(_ row: Int) -> Bool {
             guard ids.indices.contains(row), let id = ids[row], id != editing else { return false }
 
-            if details.indices.contains(row), details[row].transfer { return false }
+            if details.indices.contains(row), !details[row].canEdit { return false }
 
             parent.activate(id)
             return true

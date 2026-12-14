@@ -41,7 +41,7 @@ def action_aging(session, values, context):
 def action_setup(session, values, context):
     kind = context["kind"]
     session.service.add_account(values["name"], "Accounts Receivable" if kind == "invoice" else "Accounts Payable")
-    return action_new(session, {}, context)
+    return {**action_new(session, {}, context), "refresh": True}
 
 
 def action_new(session, values, context):
