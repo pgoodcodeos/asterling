@@ -12,11 +12,13 @@ from ..database import DEFAULT_DATABASE, Database
 from ..error_reporting import report_exception
 from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, cents_to_dollars
 from ..service import FinanceService
-from . import adjustments, assets, controls, documents, equity, files, handoff, imports, ledger, manage, reports
+from . import (adjustments, assets, billing, controls, documents, equity, files, handoff, imports, ledger, manage,
+    parties, reports, settlements)
 from .menu import DATABASE_OPTIONAL_ACTIONS, menus
 from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
-DOMAINS = {"adjustments": adjustments, "controls": controls, "documents": documents, "handoff": handoff,
+DOMAINS = {"billing": billing, "parties": parties, "settlements": settlements,
+    "adjustments": adjustments, "controls": controls, "documents": documents, "handoff": handoff,
     "assets": assets, "equity": equity, "files": files, "imports": imports, "ledger": ledger,
     "manage": manage, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
@@ -100,6 +102,7 @@ class Session:
             raise
 
         self.database, self.service = new, service
+        self.book_token = uuid4().hex
         if remember:
             self._remember_database()
 
@@ -298,6 +301,13 @@ class Session:
     def version(self):
         return self.database.connection.execute("PRAGMA data_version").fetchone()[0]
 
+    def restore_book(self, path):
+        backup = self.database.restore_from(path)
+        self.book_token = uuid4().hex
+        self.discard_undo()
+        self.import_plan = self.report = self.business_report = self.report_view = None
+        return backup
+
     @contextmanager
     def edit(self, *, expected_version=None):
         version = self.version()
@@ -441,6 +451,31 @@ class Session:
             result["ledger"]["categories"] = self.service.list_categories() if account_id is not None else []
             return result
 
+    def _posting_form(self, operation, values, context):
+        # Read the form and its revision together. At submission, check under the
+        # write lock before interpreting bank amounts or applying a correction.
+        db = self.database.connection
+        if not values:
+            transaction = db.read_snapshot()
+        elif operation is documents.action_setup:
+            transaction = self.edit()
+        else:
+            transaction = db.atomic()
+        with transaction:
+            def revision():
+                last_change = db.execute("SELECT MAX(id) FROM accounting_change_history").fetchone()[0]
+                revision = [self.book_token, self.version(), last_change]
+                if operation is parties.action_edit:
+                    revision.append(db.total_changes)
+                return revision
+
+            if values and "posting_revision" in context and context["posting_revision"] != revision():
+                raise ValueError("The book changed while this form was open. Reopen it and check the amounts.")
+            result = operation(self, values, context)
+            if result and result.get("kind") == "form":
+                result["context"] = {**result["context"], "posting_revision": revision()}
+            return result
+
     def dispatch(self, request):
         action = request["action"]
         values = request.get("values", {})
@@ -466,10 +501,14 @@ class Session:
         if not operation:
             raise ValueError(f"Unknown action: {action}")
 
-        if domain in {"documents", "controls", "handoff", "adjustments"}:
+        if domain in {"billing", "parties", "settlements", "documents", "controls", "handoff", "adjustments"}:
             self.service.business.require_configured()
         try:
-            result = operation(self, values, context)
+            if domain == "settlements" or action in {"documents.new", "documents.setup", "documents.payment",
+                    "documents.credit", "documents.apply_existing", "controls.lock", "parties.edit"}:
+                result = self._posting_form(operation, values, context)
+            else:
+                result = operation(self, values, context)
         except sqlite3.IntegrityError as exc:
             if "accounting period is locked" in str(exc):
                 raise ValueError("This entry affects a locked period. Reopen it under Manage → Accounting Periods.") from exc

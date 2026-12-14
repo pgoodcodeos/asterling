@@ -7,7 +7,7 @@ from enum import Enum
 from itertools import chain, count
 from pathlib import Path
 from sqlite3 import Connection, Cursor, Row
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Iterable, Literal
 
 from .journal import OPENING_EQUITY, OWNER_CAPITAL, OWNER_CAPITAL_ID, BusinessJournal
 from .ledger_queries import REPORT_AMOUNT, REPORT_CATEGORY_ID, _amount_sum, _amount_sum_sql, validate_date_range
@@ -22,12 +22,12 @@ BUSINESS_CATEGORY_ROLES = {None: "Unassigned", "income": "Income", "sales_return
     "tax_review": "Tax Review", "other_income": "Other Income", "other_expense": "Other Expense"}
 
 BUSINESS_CATEGORY_DEFAULTS = {"App Sales": "income", "Service Revenue": "income", "Sales Returns": "sales_return",
-    "Processing Fees": "expense", "Hosting and Domains": "expense", "Software and Subscriptions": "expense",
+    "Bad Debt Expense": "expense", "Processing Fees": "expense", "Hosting and Domains": "expense", "Software and Subscriptions": "expense",
     "Developer Memberships": "expense", "Professional Fees": "expense", "Advertising": "expense",
     "Owner Contributions": "owner_equity", "Owner Draws": "owner_equity", "Interest Expense": "expense",
     "Startup Costs": "tax_review", "Equipment Purchases": "tax_review"}
 
-OPERATING_SECTIONS = {"income": "Gross Receipts", "sales_return": "Returns and Allowances",
+OPERATING_SECTIONS = {"income": "Gross Revenue", "sales_return": "Returns and Allowances",
     "expense": "Operating Expenses"}
 OTHER_PROFIT_ROLES = frozenset({"other_income", "other_expense"})
 OWNER_EXPENSE_ROLES = frozenset({"expense", "tax_review"})
@@ -358,6 +358,10 @@ class BusinessLedger:
                 if name.casefold() == "loan principal":
                     raise ValueError("Link principal to a loan instead of assigning it a reporting role.")
 
+                if self.connection.execute("SELECT 1 FROM parties WHERE default_category=? COLLATE NOCASE LIMIT 1",
+                        (name,)).fetchone():
+                    raise ValueError(f"Change the customer or vendor default category before reassigning {name}.")
+
                 if self.connection.execute("""SELECT 1 FROM journal_adjustments entry
                     JOIN transaction_splits s ON s.transaction_id=entry.transaction_id
                     WHERE s.category_id=? LIMIT 1""", (category_id,)).fetchone():
@@ -367,6 +371,11 @@ class BusinessLedger:
                     WHERE t.category_id=? AND (CASE d.kind WHEN 'invoice' THEN 'income' ELSE 'expense' END) IS NOT ?
                     LIMIT 1""", (category_id, role)).fetchone():
                     raise ValueError(f"{name} is used by posted invoices or bills and must keep its business role.")
+
+                if self.connection.execute("""SELECT 1 FROM document_lines WHERE category_id=:category
+                    UNION ALL SELECT 1 FROM document_payments p JOIN transactions t ON t.id=p.transaction_id
+                    WHERE t.category_id=:category LIMIT 1""", {"category": category_id}).fetchone():
+                    raise ValueError(f"{name} is used by posted documents and must keep its business role.")
 
                 if previous_role == "owner_equity" and self.connection.execute(
                     """SELECT 1 FROM transaction_splits WHERE category_id = ? AND equity_account_id IS NOT NULL
@@ -508,7 +517,8 @@ class BusinessLedger:
     def _period_lines(self, start: date, end: date, *, review_only: bool = False,
         posted_only: bool = False, funds: Literal["cash", "marketplace"] | None = None,
         account_id: int | None = None,
-        include_detail: bool = True, journal: bool = False, equity_account_id: int | None = None) -> Cursor:
+        include_detail: bool = True, journal: bool = False, equity_account_id: int | None = None,
+        cash_basis: bool = False) -> Cursor:
         validate_date_range(start, end)
         joins = ""
         detail_fields = ""
@@ -549,6 +559,33 @@ class BusinessLedger:
                 dates += CASH_ACCOUNT_TYPES
             else:
                 period += " AND a.business_role = 'marketplace'"
+
+        if cash_basis:
+            paid_types = (*CASH_ACCOUNT_TYPES, "Credit Card")
+            placeholders = ", ".join("?" for _ in paid_types)
+            period += f"""
+                AND (
+                    (a.business_role IS NULL AND a.account_type IN ({placeholders}))
+                    OR a.business_role IN ('marketplace', 'owner_reimbursements')
+                    OR asset.activity IN ('depreciation', 'amortization', 'sale', 'write_off')
+                    OR (
+                        EXISTS (SELECT 1 FROM journal_adjustments adj WHERE adj.transaction_id = t.id)
+                        AND EXISTS (SELECT 1 FROM split_transfer_links l WHERE l.transaction_id = t.id)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM split_transfer_links l JOIN transactions peer ON peer.id = l.counterpart_id
+                            JOIN accounts destination ON destination.id = peer.account_id
+                            WHERE l.transaction_id = t.id AND (destination.business_role IS NOT NULL
+                                OR destination.account_type NOT IN ({placeholders}))
+                        )
+                        AND NOT EXISTS (SELECT 1 FROM transaction_splits offset
+                            JOIN categories equity_category ON equity_category.id = offset.category_id
+                            WHERE offset.transaction_id = t.id AND equity_category.business_role = 'owner_equity')
+                    )
+                )
+                AND NOT EXISTS (SELECT 1 FROM document_payments payment WHERE payment.transaction_id = t.id)
+                AND NOT EXISTS (SELECT 1 FROM document_payments payment WHERE payment.transfer_group = t.transfer_group)
+            """
+            dates += paid_types * 2
 
         if funds is not None or journal:
             detail_fields += """, other.transaction_date AS counterpart_date,
@@ -682,6 +719,17 @@ class BusinessLedger:
         return None
 
     def profit_and_loss(self, start: date, end: date) -> ProfitAndLoss:
+        lines = ((line, self._review_reason(line), None) for line in self._period_lines(start, end))
+        return self._profit_report(lines)
+
+    def cash_basis_profit_and_loss(self, start: date, end: date) -> ProfitAndLoss:
+        from .cash_basis import profit_lines
+
+        validate_date_range(start, end)
+        with self.connection.read_snapshot():
+            return self._profit_report(profit_lines(self, start, end))
+
+    def _profit_report(self, lines: Iterable[tuple[Row | dict, str | None, str | None]]) -> ProfitAndLoss:
         totals: dict[str, dict[str, int]] = {role: defaultdict(int) for role in OPERATING_SECTIONS}
         tax_review: dict[str, int] = defaultdict(int)
         non_operating_assets: dict[str, int] = defaultdict(int)
@@ -690,13 +738,12 @@ class BusinessLedger:
         details = []
         included_ids = set()
         review_ids = set()
-        for line in self._period_lines(start, end):
+        for line, reason, treatment in lines:
             role = line["business_role"]
-            reason = self._review_reason(line)
             if reason:
                 review_ids.add(line["id"])
                 if reason != "Pending":
-                    excluded["Inflows" if line["amount"] > 0 else "Outflows"] += line["amount"]
+                    excluded["Positive amounts" if line["amount"] > 0 else "Negative amounts"] += line["amount"]
 
             if reason == "Tax review":
                 tax_review[line["category"]] += line["amount"]
@@ -711,7 +758,7 @@ class BusinessLedger:
                 else:
                     other_activity[profit_role, line["category"]] += line["amount"]
 
-            treatment = reason
+            treatment = reason or treatment
             if not treatment and line["transfer_group"] is not None:
                 treatment = {"purchase": "Capitalized Asset Purchase", "sale": "Asset Sale Proceeds"}.get(
                     line["asset_activity"], "Internal Transfer")
@@ -728,11 +775,12 @@ class BusinessLedger:
         net = revenue + expenses
         rows = []
         for role, section in OPERATING_SECTIONS.items():
+            if role == "expense":
+                rows.append(("Result", "Net Revenue", cents_to_dollars(revenue)))
             rows.extend((section, category, cents_to_dollars(amount)) for category,
                 amount in sorted(totals[role].items(), key=lambda item: item[0].casefold()))
             rows.append((section, "Subtotal", cents_to_dollars(section_totals[role])))
 
-        rows.append(("Result", "Net Revenue", cents_to_dollars(revenue)))
         rows.append(("Result", "Operating Profit / Loss", cents_to_dollars(net)))
         rows.extend(("Non-Operating Asset Activity", category, cents_to_dollars(amount)) for category,
             amount in sorted(non_operating_assets.items()))
@@ -740,17 +788,19 @@ class BusinessLedger:
             for (role, category), amount in sorted(other_activity.items()))
         net += sum(non_operating_assets.values()) + sum(other_activity.values())
         rows.append(("Result", "Net Profit / Loss", cents_to_dollars(net)))
+        warning = ""
         if review_ids:
+            warning = f"Provisional · Transactions to review {len(review_ids)}"
             rows.append(("Provisional", "Transactions to review", str(len(review_ids))))
             rows.extend(("Excluded posted activity", label, cents_to_dollars(amount))
                 for label, amount in sorted(excluded.items()))
         rows.extend(("Tax Review", category, cents_to_dollars(amount)) for category,
             amount in sorted(tax_review.items(), key=lambda item: item[0].casefold()))
         report = ReportResult(("Section", "Category", "Amount"), tuple(rows), len(included_ids), revenue, -expenses,
-            net)
+            net, warning=warning)
         detail = ReportResult(
             ("Transaction ID", "Date", "Account", "Payee", "Category", "Amount", "Treatment", "Receipts", "Memo"),
-            tuple(details), len({row[0] for row in details}), revenue, -expenses, net)
+            tuple(details), len({row[0] for row in details}), revenue, -expenses, net, warning=warning)
         return ProfitAndLoss(report, detail, len(review_ids))
 
     @staticmethod
@@ -846,8 +896,16 @@ class BusinessLedger:
         )
         rows = []
         open_items = defaultdict(int)
-        for doc in self.finance.documents.list(as_of=end):
+        documents = self.finance.documents
+        open_docs = documents.list(as_of=end, open_only=True)
+        for doc in open_docs:
             open_items[doc.ledger_account_id] += doc.balance if doc.kind == "invoice" else -doc.balance
+        advances = documents.unapplied(end)
+        for advance in advances:
+            sign = 1 if advance["kind"] == "invoice" else -1
+            open_items[advance["ledger_account_id"]] -= sign * advance["balance"]
+        payment_issues = list(documents.payment_review(start, end, open_docs, advances))
+        rows.extend(payment_issues)
         for account in accounts:
             balance = account["opening"] + _amount_sum(account, "activity")
             if (account["is_archived"] and not balance and not open_items.get(account["id"])
@@ -867,7 +925,7 @@ class BusinessLedger:
 
             if account["account_type"] in {"Accounts Receivable", "Accounts Payable"}:
                 expected = open_items[account["id"]]
-                rows[-1] = (account_kind, account["name"], "", f"Open documents {cents_to_dollars(expected)}",
+                rows[-1] = (account_kind, account["name"], "", f"Open documents less advances {cents_to_dollars(expected)}",
                     cents_to_dollars(balance), "")
                 if balance != expected:
                     rows.append(("Document mismatch", account["name"], "", "Register less open documents",
@@ -921,7 +979,7 @@ class BusinessLedger:
                     "Reconciled entries differ from the statement", cents_to_dollars(difference), "")
             )
 
-        issue_ids = set()
+        issue_ids = {int(row[-1]) for row in payment_issues if row[-1]}
         for line in self._period_lines(start, end, review_only=True):
             if reason := self._review_reason(line):
                 issue_ids.add(line["id"])

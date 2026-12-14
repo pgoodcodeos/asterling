@@ -19,11 +19,12 @@ ASSET_ACTIVITIES = {
     "owner_draw": "Non-Cash Owner Draw",
 }
 ASSET_PURCHASE_ACCOUNT_TYPES = (*CASH_ACCOUNT_TYPES, "Credit Card", "Loan")
-BOOK_VALUE_REMOVALS = "('amortization', 'depreciation', 'owner_draw', 'sale', 'write_off')"
+BOOK_VALUE_REMOVAL = """(a.activity IN ('amortization', 'depreciation', 'owner_draw', 'sale', 'write_off')
+    OR (a.activity = 'purchase' AND t.amount < 0))"""
 ASSET_TYPE_PARAMETERS = ", ".join("?" for _ in ASSET_ACCOUNT_TYPES)
 ASSET_ANCHORS = """
     SELECT selected.id AS selected_id, COALESCE(
-        direct.transaction_id, (
+        direct.transaction_id, split_parent.transaction_id, (
             SELECT peer.id FROM transactions peer
             JOIN asset_transactions asset ON asset.transaction_id = peer.id
             WHERE selected.transfer_group IS NOT NULL AND peer.transfer_group = selected.transfer_group
@@ -32,7 +33,8 @@ ASSET_ANCHORS = """
     ) AS transaction_id
     FROM transactions selected
     LEFT JOIN split_transfer_links link ON link.counterpart_id = selected.id
-    LEFT JOIN asset_transactions direct ON direct.transaction_id = COALESCE(link.transaction_id, selected.id)
+    LEFT JOIN asset_transactions direct ON direct.transaction_id = selected.id
+    LEFT JOIN asset_transactions split_parent ON split_parent.transaction_id = link.transaction_id
 """
 
 
@@ -193,10 +195,10 @@ class AssetLedger:
             first = connection.execute(
                 f"""SELECT t.transaction_date, t.id, account.name
                     FROM accounts account CROSS JOIN transactions t
-                    JOIN asset_transactions asset ON asset.transaction_id = t.id
+                    JOIN asset_transactions a ON a.transaction_id = t.id
                     WHERE account.id = ? AND account.account_type IN ({ASSET_TYPE_PARAMETERS})
                         AND t.account_id = account.id AND t.transaction_state = 'posted'
-                        AND asset.activity IN {BOOK_VALUE_REMOVALS}
+                        AND {BOOK_VALUE_REMOVAL}
                     ORDER BY t.transaction_date, t.id LIMIT 1""",
                 (account_id, *ASSET_ACCOUNT_TYPES),
             ).fetchone()
@@ -206,7 +208,7 @@ class AssetLedger:
             balance = self.finance._balance_through(account_id, first["transaction_date"], first["id"] - 1,
                 posted_only=True)
             for row in connection.execute(
-                f"""SELECT t.transaction_date, t.amount, a.activity IN {BOOK_VALUE_REMOVALS} AS is_reduction
+                f"""SELECT t.transaction_date, t.amount, {BOOK_VALUE_REMOVAL} AS is_reduction
                     FROM transactions t LEFT JOIN asset_transactions a ON a.transaction_id = t.id
                     WHERE t.account_id = ? AND t.transaction_state = 'posted' AND (t.transaction_date, t.id) >= (?, ?)
                     ORDER BY t.transaction_date, t.id""",

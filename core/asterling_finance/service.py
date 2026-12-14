@@ -84,6 +84,14 @@ class FinanceService:
         )
         return [self._account(row) for row in rows]
 
+    def account_names(self, account_ids: Iterable[int]) -> dict[int, str]:
+        """Resolve account labels, including archived accounts, without computing balances."""
+        result = {}
+        for batch in _id_batches(account_ids):
+            placeholders = ", ".join("?" for _ in batch)
+            result.update(self.db.connection.execute(f"SELECT id, name FROM accounts WHERE id IN ({placeholders})", batch))
+        return result
+
     def active_ordinary_accounts(self, account_types: tuple[str, ...]) -> tuple[sqlite3.Row, ...]:
         """Read account choices without calculating balances."""
         placeholders = ", ".join("?" for _ in account_types)
@@ -139,17 +147,23 @@ class FinanceService:
         account_last_four = self._normalized_account_last_four(account_last_four)
         with self.db.connection.atomic():
             current = self.get_account(account_id)
+            if current.account_type != account_type:
+                self._check_active_account_references(account_id)
             if current.account_type != account_type and self.db.connection.execute(
-                "SELECT 1 FROM documents WHERE ledger_account_id = ? OR tax_account_id = ? LIMIT 1",
-                (account_id, account_id)).fetchone():
+                """SELECT 1 FROM documents WHERE ledger_account_id=:register OR tax_account_id=:register
+                   UNION ALL SELECT 1 FROM document_lines WHERE asset_account_id=:register OR tax_account_id=:register
+                   UNION ALL SELECT 1 FROM document_payments WHERE ledger_account_id=:register LIMIT 1""",
+                {"register": account_id}).fetchone():
                 raise ValueError("An account used by posted invoices or bills must keep its account type.")
             if current.business_role and account_type not in {current.account_type, "Other"}:
                 raise ValueError("Choose an ordinary account to change its type. Special business registers use Other.")
-            if current.account_type in CASH_ACCOUNT_TYPES and account_type not in CASH_ACCOUNT_TYPES and self.db.connection.execute(
+            if (current.account_type != account_type and
+                    (current.account_type not in CASH_ACCOUNT_TYPES or account_type not in CASH_ACCOUNT_TYPES)
+                    and self.db.connection.execute(
                 """SELECT 1 FROM transactions t JOIN document_payments p ON p.transfer_group=t.transfer_group
                    WHERE t.account_id=? LIMIT 1""", (account_id,)
-            ).fetchone():
-                raise ValueError("An account used for document payments must remain a cash or bank account.")
+            ).fetchone()):
+                raise ValueError("Keep the original cash or bank account type or credit card type for document payments.")
 
             if current.account_type in ASSET_ACCOUNT_TYPES and account_type != current.account_type:
                 self._check_asset_type_change(account_id, account_type)
@@ -185,6 +199,7 @@ class FinanceService:
                            WHERE own.account_id = ?
                              AND own.transfer_group IS NOT NULL
                              AND NOT EXISTS (SELECT 1 FROM document_payments p WHERE p.transfer_group=own.transfer_group)
+                             AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.transaction_id IN (own.id,counterpart.id))
                              AND NOT EXISTS (SELECT 1 FROM accounting_periods p WHERE p.status='locked'
                                  AND counterpart.transaction_date <= p.end_date)
                              AND counterpart.account_id != ?
@@ -253,6 +268,13 @@ class FinanceService:
 
     def delete_account(self, account_id: int) -> None:
         with self.db.connection.atomic():
+            if self.db.connection.execute("""SELECT 1 FROM sales_tax_tables WHERE account_id=:id
+                UNION ALL SELECT 1 FROM parties WHERE default_account_id=:id
+                UNION ALL SELECT 1 FROM billing_drafts WHERE ledger_account_id=:id
+                UNION ALL SELECT 1 FROM billing_draft_lines WHERE asset_account_id=:id OR tax_account_id=:id
+                LIMIT 1""", {"id": account_id}).fetchone():
+                raise ValueError("This account is referenced by a tax table, party default or draft. "
+                    "Remove those references or archive the account.")
             if self.db.connection.execute(
                 """SELECT 1 FROM split_transfer_links link
                    JOIN transactions parent ON parent.id = link.transaction_id
@@ -311,8 +333,18 @@ class FinanceService:
             if balances_after != balances_before:
                 raise sqlite3.IntegrityError("Account deletion would change a linked account's balance.")
 
+    def _check_active_account_references(self, account_id: int) -> None:
+        if self.db.connection.execute(
+            "SELECT 1 FROM sales_tax_tables WHERE account_id=? AND is_archived=0 LIMIT 1", (account_id,)
+        ).fetchone():
+            raise ValueError("Reassign or archive the active sales tax tables for this account first.")
+        if self.db.connection.execute("SELECT 1 FROM parties WHERE default_account_id=? LIMIT 1", (account_id,)).fetchone():
+            raise ValueError("Change the default account on the customer or vendor record first.")
+
     def set_account_archived(self, account_id: int, archived: bool) -> None:
-        with self.db.connection:
+        with self.db.connection.atomic():
+            if archived:
+                self._check_active_account_references(account_id)
             cursor = self.db.connection.execute("UPDATE accounts SET is_archived = ? WHERE id = ?",
                 (int(archived), account_id))
 
@@ -763,9 +795,9 @@ class FinanceService:
                     continue
 
                 name = split.category.strip()
-                key = name.casefold()
-                if key not in categories:
-                    if key in SYSTEM_CATEGORY_NAMES:
+                # SQLite NOCASE does not merge distinct non-ASCII names.
+                if name not in categories:
+                    if name.casefold() in SYSTEM_CATEGORY_NAMES:
                         raise ValueError("Choose a regular category for each split line.")
 
                     category_id = self._category_id(name)
@@ -774,9 +806,9 @@ class FinanceService:
                     if category["is_system"]:
                         raise ValueError("Choose a regular category for each split line.")
 
-                    categories[key] = (category_id, category["business_role"])
+                    categories[name] = (category_id, category["business_role"])
 
-                category_id, role = categories[key]
+                category_id, role = categories[name]
                 if split.equity_account_id is not None and role != "owner_equity":
                     raise ValueError("An equity allocation requires an owner-equity category.")
 
@@ -810,6 +842,7 @@ class FinanceService:
                    VALUES (?, ?, ?, ?, ?)""",
                 rows,
             )
+            counterpart_payee = None
             for position, split in enumerate(splits):
                 if split.account_id is None:
                     continue
@@ -824,11 +857,13 @@ class FinanceService:
                         (position, transaction_id, offset + position))
                     continue
 
+                if counterpart_payee is None:
+                    counterpart_payee = self._account_payee_id(parent["account_name"])
                 counterpart = self.db.connection.execute(
                     """INSERT INTO transactions(account_id, transaction_date, payee_id, amount,
                            category_id, memo, transaction_state)
                        VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                    (split.account_id, parent["transaction_date"], self._account_payee_id(parent["account_name"]),
+                    (split.account_id, parent["transaction_date"], counterpart_payee,
                         -split.amount, transfer_category, parent["memo"], parent["transaction_state"]),
                 )
                 self.db.connection.execute(

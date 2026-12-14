@@ -324,7 +324,8 @@ def test_user_guide_is_available_before_opening_a_database():
         assert guide["title"] == "ASterling Finance User Guide"
         assert [topic["title"] for topic in guide["topics"]] == [
             "Accounts and the ledger", "Import a statement", "Transfers, splits, and receipts",
-            "Reconcile an account", "Reports and small-business books", "Invoices, bills and sales tax",
+            "Reconcile an account", "Reports and small-business books", "Customers, vendors and statements",
+            "Invoices, bills and sales tax", "Payments, advances and corrections",
             "Adjustments, closing and accountant exports", "Track noncash assets", "Back up and restore",
         ]
         assert "1. Choose File → Import File" in guide["topics"][1]["body"]
@@ -758,7 +759,7 @@ def test_business_report_cash_flow_and_csv_export(desktop, tmp_path):
     result = submit(desktop, profit, start="2026-02-01", end="2026-02-28")
     assert result["table"]["rows"][-2] == ["Result", "Operating Profit / Loss", "$117.25"]
     assert result["table"]["rows"][-1] == ["Result", "Net Profit / Loss", "$117.25"]
-    assert "Net revenue $117.25 · Operating expenses $0.00 · Net profit / loss $117.25" in result["detail"]
+    assert "Accrual basis · Net revenue $117.25 · Operating expenses $0.00 · Net profit / loss $117.25" in result["detail"]
     detail = dispatch(desktop, "reports.business_detail")
     assert detail["table"]["ids"] == [1]
     assert detail["buttons"][0]["title"] == "Profit & Loss"
@@ -788,8 +789,8 @@ def test_provisional_profit_warning_is_visible_in_summary_detail_and_export(desk
     output = tmp_path / "provisional-profit.csv"
     submit(desktop, open_form(desktop, "reports.export"), path=str(output))
     rows = output.read_text("utf-8").splitlines()
-    assert rows[0].endswith(",Business,From,Through,Warning")
-    assert rows[1].endswith(",Demo Studio,2026-02-01,2026-02-28,Provisional · Transactions to review 1")
+    assert rows[0].endswith(",Business,From,Through,Basis,Warning")
+    assert rows[1].endswith(",Demo Studio,2026-02-01,2026-02-28,Accrual basis,Provisional · Transactions to review 1")
 
 
 def test_monthly_report_warning_is_shown_and_exported(desktop, tmp_path):

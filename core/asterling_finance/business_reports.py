@@ -4,9 +4,11 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import chain
 from typing import TYPE_CHECKING, Iterable
 
 from .business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
+from .cash_basis import payment_cash_activity
 from .journal import (OPENING_EQUITY, TRANSFER_CLEARING, UNCLASSIFIED, UNRESOLVED_TRANSFERS, capital_account)
 from .ledger_queries import LEDGER_AMOUNT_BASE, validate_date_range
 from .models import ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES, ReportResult, cents_to_dollars
@@ -97,21 +99,22 @@ def profit_trend(ledger: BusinessLedger, start: date, end: date, comparison: str
             comparison_period = (prior_start, prior_end)
             prior, prior_reviews = _monthly_profit(ledger, prior_start, prior_end)
 
-    headers = ("Month", "Revenue", "Expenses", "Profit")
+    headers = ("Month", "Net Revenue", "Operating Expenses", "Net Profit / Loss")
     datasets = {
-        "Revenue": [(row.month, row.revenue) for row in current],
-        "Expenses": [(row.month, row.expenses) for row in current],
-        "Profit": [(row.month, row.profit) for row in current],
+        "Net Revenue": [(row.month, row.revenue) for row in current],
+        "Operating Expenses": [(row.month, row.expenses) for row in current],
+        "Net Profit / Loss": [(row.month, row.profit) for row in current],
     }
     if prior:
-        headers += ("Comparison Month", "Comparison Revenue", "Comparison Expenses", "Comparison Profit")
-        datasets["Comparison Profit"] = [(row.month, previous.profit) for row, previous in zip(current, prior)]
+        headers += ("Comparison Month", "Comparison Net Revenue", "Comparison Operating Expenses",
+            "Comparison Net Profit / Loss")
+        datasets["Comparison Net Profit / Loss"] = [(row.month, previous.profit) for row, previous in zip(current, prior)]
 
-    show_other = any(row.other for row in current + prior)
+    show_other = any(row.other for row in chain(current, prior))
     if show_other:
-        headers += ("Other Income / Loss",)
+        headers += ("Non-Operating Income / Loss",)
         if prior:
-            headers += ("Comparison Other Income / Loss",)
+            headers += ("Comparison Non-Operating Income / Loss",)
 
     rows = []
     for index, row in enumerate(current):
@@ -188,6 +191,18 @@ def _financial_position(ledger: BusinessLedger, through: date, snapshot: Journal
     equity = ()
     review_items = ()
     registers = posted_balances(ledger, through)
+    # Separate advances by party instead of offsetting them against other parties' open documents.
+    if snapshot is not None:
+        for advance in ledger.finance.documents.unapplied(through):
+            amount = advance["balance"]
+            if advance["kind"] == "invoice":
+                registers[advance["ledger_account_id"]] += amount
+                liabilities += amount
+                rows.append(("Liabilities", "Customer Advances", advance["party"], cents_to_dollars(-amount)))
+            else:
+                registers[advance["ledger_account_id"]] -= amount
+                assets += amount
+                rows.append(("Assets", "Vendor Advances", advance["party"], cents_to_dollars(amount)))
     for account in _accounts(ledger):
         balance = registers[account["id"]]
         if account["is_archived"] and not balance:
@@ -301,7 +316,10 @@ def _cash_section(ledger: BusinessLedger, line: Row, start: str, end: str) -> st
             if kind == "Credit Card" or role == "owner_reimbursements":
                 return "Card & Owner Reimbursement Payments"
 
-            if kind in {"Accounts Payable", "Accounts Receivable", "Sales Tax Payable"}:
+            if kind == "Sales Tax Payable":
+                return "Sales Tax Collections & Remittances"
+
+            if kind in {"Accounts Payable", "Accounts Receivable"}:
                 return "Operating Cash Activity"
 
             if kind == "Loan":
@@ -319,27 +337,32 @@ def _cash_section(ledger: BusinessLedger, line: Row, start: str, end: str) -> st
         return "Other Cash Activity"
 
     role = line["business_role"]
-    category = line["category"].casefold()
     reason = ledger._review_reason(line)
     if ledger._operating_line(line, reason):
         return "Operating Cash Activity"
 
+    if role in {"other_income", "other_expense"} and reason is None:
+        return "Other Income & Expense Payments"
+
     if role == "owner_equity" and reason is None:
         return "Owner Financing"
 
-    if role == "tax_review" and category == "equipment purchases":
+    if role == "tax_review" and line["category"].casefold() == "equipment purchases":
         return "Equipment Purchases"
 
     return "Other Cash Activity"
 
 
 def business_cash_flow(ledger: BusinessLedger, start: date, end: date) -> ReportResult:
+    validate_date_range(start, end)
     totals = dict.fromkeys(("Operating Cash Activity", "Marketplace Settlements", "Card & Owner Reimbursement Payments",
+        "Other Income & Expense Payments", "Sales Tax Collections & Remittances", "Unapplied Document Payments & Refunds",
         "Equipment Purchases", "Capitalized Asset Purchases", "Asset Sale Proceeds", "Asset Account Transfers",
         "Debt Financing",
         "Owner Financing", "Cash Transfers in Transit",
         "Other Cash Activity"), 0)
     transaction_ids = set()
+    balance_adjustments = 0
     with ledger.connection.read_snapshot():
         accounts = [account for account in _accounts(ledger)
             if account["account_type"] in CASH_ACCOUNT_TYPES and account["business_role"] is None]
@@ -350,9 +373,19 @@ def business_cash_flow(ledger: BusinessLedger, start: date, end: date) -> Report
         start_date, end_date = start.isoformat(), end.isoformat()
         added = sum(a["opening_balance"] for a in accounts if a["opening_date"]
             and start_date <= a["opening_date"] <= end_date)
-        if added:
-            totals["Dated Opening Balances"] = added
+        allocated_payments = payment_cash_activity(ledger, start, end)
         for line in ledger._period_lines(start, end, funds="cash", include_detail=False):
+            if line["transfer_group"] is None and line["category"].casefold() == "balance adjustment":
+                balance_adjustments += line["amount"]
+                continue
+
+            allocated = allocated_payments.get(line["id"])
+            if allocated and sum(allocated.values()) == line["amount"]:
+                transaction_ids.add(line["id"])
+                for section, amount in allocated.items():
+                    totals[section] += amount
+                continue
+
             section = _cash_section(ledger, line, start_date, end_date)
             if section is None:
                 continue
@@ -360,18 +393,21 @@ def business_cash_flow(ledger: BusinessLedger, start: date, end: date) -> Report
             transaction_ids.add(line["id"])
             totals[section] += line["amount"]
 
-    for section in ("Capitalized Asset Purchases", "Asset Sale Proceeds", "Asset Account Transfers"):
+    for section in ("Capitalized Asset Purchases", "Asset Sale Proceeds", "Asset Account Transfers",
+        "Other Income & Expense Payments", "Sales Tax Collections & Remittances", "Unapplied Document Payments & Refunds"):
         if totals[section] == 0:
             del totals[section]
 
-    difference = closing - opening - sum(totals.values())
-    if difference:
-        totals["Unexplained Balance Difference"] = difference
-
-    series = (("Opening Cash", opening), *totals.items(), ("Closing Cash", closing))
-    rows = tuple((section, cents_to_dollars(amount)) for section, amount in series)
-    net = closing - opening
-    return ReportResult(("Activity", "Amount"), (*rows[:-1], ("Net Change in Cash", cents_to_dollars(net)), rows[-1]),
+    net = sum(totals.values())
+    difference = closing - opening - net - added - balance_adjustments
+    bridge = tuple((label, amount) for label, amount in (("Dated Opening Balances", added),
+        ("Balance Adjustments", balance_adjustments), ("Unexplained Balance Difference", difference)) if amount)
+    opening_and_movement = (("Opening Cash", opening), *totals.items())
+    closing_balance = ("Closing Cash", closing)
+    series = (*opening_and_movement, *bridge, closing_balance)
+    rows = tuple((section, cents_to_dollars(amount)) for section, amount in (
+        *opening_and_movement, ("Net Cash Movement", net), *bridge, closing_balance))
+    return ReportResult(("Activity", "Amount"), rows,
         len(transaction_ids), 0, 0, net, series if accounts else ())
 
 
@@ -406,9 +442,10 @@ def marketplace_settlement(ledger: BusinessLedger, start: date, end: date, accou
 
         before = opening_balances(ledger, start)
         after = posted_balances(ledger, end)
+        start_date, end_date = start.isoformat(), end.isoformat()
         for key, account in accounts.items():
             opening, closing = before[key], after[key]
-            if account["opening_date"] and start.isoformat() <= account["opening_date"] <= end.isoformat():
+            if account["opening_date"] and start_date <= account["opening_date"] <= end_date:
                 activity[key]["Other Activity"] += account["opening_balance"]
             rows.append((opening, *activity[key].values(), closing))
 

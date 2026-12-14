@@ -22,12 +22,12 @@ def _drop_split_equity(connection):
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 7
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 9
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 
 
-@parametrize("version", [0, 8, 9])
+@parametrize("version", [0, CURRENT_SCHEMA_VERSION + 1, CURRENT_SCHEMA_VERSION + 2])
 def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version):
     source = tmp_path / "unsupported.db"
     with closing(Database(source)) as database:
@@ -588,6 +588,130 @@ def test_v6_upgrade_replaces_older_lock_guards_and_preserves_records(tmp_path):
     with closing(sqlite3.connect(backup)) as connection:
         assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert connection.execute("SELECT amount FROM transactions").fetchone()[0] == 4200
+
+
+def test_v7_settlements_migrate_inside_locked_period_without_reposting(tmp_path):
+    from asterling_finance.controls import lock_period
+
+    path = tmp_path / "v7.db"
+    day = date(2025, 7, 1)
+    with closing(Database(path)) as old:
+        f = FinanceService(old)
+        f.business.configure("Studio")
+        ar = f.add_account("Clients", "Accounts Receivable")
+        bank = f.add_account("Checking", "Checking")
+        doc = f.documents.create("invoice", "1", "Client", day, day, 10000, ar, "Service Revenue")
+        payment = f.documents.payment(doc, day, 6500, bank)
+        f.documents.credit(doc, day, 500)
+        with old.connection.atomic():
+            db = old.connection
+            lock_period(db, day, day, "Reviewed")
+            # Recreate the old payment columns, retaining the original immutability triggers.
+            guards = list(db.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
+                AND tbl_name='document_payments' AND name LIKE 'protect_document_payment_%'"""))
+            db.execute("""CREATE TEMP TABLE saved AS SELECT id,document_id,payment_date,amount,
+                activity,sales_tax,transfer_group,transaction_id,memo FROM document_payments""")
+            db.execute("DROP TABLE payment_funding")
+            db.execute("DROP TABLE document_payments")
+            db.execute("CREATE TABLE document_payments AS SELECT * FROM saved")
+            for guard in guards:
+                db.execute(guard[0])
+            db.execute("DELETE FROM parties")
+            db.execute("PRAGMA user_version = 7")
+
+    with closing(Database(path, initialize=False)) as current:
+        f = FinanceService(current)
+        assert f.documents.get_party("customer", "Client")
+        assert f.documents.get(doc, as_of=day).balance == f.get_account(ar).balance == 3000
+        assert f.documents.history(doc, as_of=day)[1]["reason"] == "correction"
+        assert f.get_account(bank).balance == 6500
+        assert not current.connection.execute("PRAGMA foreign_key_check").fetchall()
+        f.documents.reverse_payment(payment, date(2025, 7, 2))
+        assert f.documents.get(doc, as_of=date(2025, 7, 2)).balance == 9500
+        assert f.get_account(bank).balance == 0
+
+
+def test_v8_payment_sources_upgrade_without_changing_closed_books(tmp_path):
+    from asterling_finance.controls import lock_period
+
+    path = tmp_path / "v8.db"
+    day = date(2025, 7, 1)
+    later = date(2025, 7, 2)
+    with closing(Database(path)) as old:
+        f = FinanceService(old)
+        f.business.configure("Studio")
+        ar = f.add_account("Clients", "Accounts Receivable")
+        bank = f.add_account("Checking", "Checking")
+        ledger = f.documents
+        first = ledger.create("invoice", "1", "A", day, day, 10000, ar, "Service Revenue")
+        second = ledger.create("invoice", "2", "B", day, day, 10000, ar, "App Sales")
+        key = ledger.payment(first, day, 10000, bank)
+        ledger.reassign(first, second, day, 6000, "Correction")
+        ledger.payment(first, day, 6000, bank)
+        returned = ledger.payment(second, day, 4000, bank)
+        ledger.reverse_payment(returned, day)
+        with old.connection.atomic():
+            db = old.connection
+            lock_period(db, day, day, "Reviewed")
+            history = db.execute("SELECT * FROM accounting_change_history ORDER BY id").fetchall()
+            db.execute("DROP TABLE payment_funding")
+            db.execute("CREATE UNIQUE INDEX single_reversal ON document_payments(reverses)")
+            db.execute("PRAGMA user_version = 8")
+
+    with closing(Database(path, initialize=False)) as current:
+        db = current.connection
+        f = FinanceService(current)
+        assert db.execute("SELECT * FROM accounting_change_history ORDER BY id").fetchall() == history
+        assert f.get_account(bank).balance == 16000
+        assert f.business.cash_basis_profit_and_loss(day, day).summary.net == 16000
+        with raises(sqlite3.IntegrityError, match="locked"):
+            with db.atomic():
+                db.execute("INSERT INTO payment_funding VALUES(?,?,?,1)", (returned, key, key))
+        f.documents.reverse_payment(key, later)
+        assert f.documents.get(first).balance == 4000
+        assert f.documents.get(second).balance == 10000
+        assert f.get_account(bank).balance == 6000
+        assert f.business.cash_basis_profit_and_loss(day, later).summary.net == 6000
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_v8_reversal_against_replacement_is_flagged_without_rewriting_it(tmp_path):
+    path = tmp_path / "misapplied.db"
+    day, later = date(2025, 7, 1), date(2025, 7, 2)
+    with closing(Database(path)) as old:
+        f = FinanceService(old)
+        f.business.configure("Studio")
+        ar = f.add_account("Clients", "Accounts Receivable")
+        bank = f.add_account("Checking", "Checking")
+        ledger = f.documents
+        first = ledger.create("invoice", "1", "A", day, day, 10000, ar, "Service Revenue")
+        second = ledger.create("invoice", "2", "B", day, day, 10000, ar, "App Sales")
+        original = ledger.payment(first, day, 10000, bank)
+        ledger.reassign(first, second, day, 10000, "Correction")
+        replacement = ledger.payment(first, day, 10000, bank)
+        ledger.reverse_payment(replacement, later)
+        # Version 8 could mark the original as reversed while reopening the
+        # first document, using its replacement payment to cover the reversal.
+        with old.connection.atomic():
+            db = old.connection
+            db.execute("DROP TABLE payment_funding")
+            trigger = db.execute("""SELECT sql FROM sqlite_master
+                WHERE name='protect_document_payment_update'""").fetchone()[0]
+            db.execute("DROP TRIGGER protect_document_payment_update")
+            db.execute("UPDATE document_payments SET reverses=? WHERE reverses=?", (original, replacement))
+            db.execute(trigger)
+            db.execute("PRAGMA user_version=8")
+
+    with closing(Database(path, initialize=False)) as current:
+        f = FinanceService(current)
+        assert f.documents.get(first).balance == 10000
+        assert f.documents.get(second).balance == 0
+        assert f.get_account(bank).balance == 10000
+        assert f.business.cash_basis_profit_and_loss(day, later).summary.net == 10000
+        assert "Review past reversal" not in {r[0] for r in f.business.month_end_review(day, day).rows}
+        assert "Review past reversal" in {r[0] for r in f.business.month_end_review(day, later).rows}
+        with raises(ValueError, match="Insufficient original funds"):
+            f.documents.reverse_payment(replacement, later)
 
 
 def test_backup_cannot_wait_on_its_own_write_transaction(tmp_path):

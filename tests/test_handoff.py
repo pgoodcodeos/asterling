@@ -72,6 +72,7 @@ def test_accountant_package_includes_year_end_schedules(tmp_path):
         reports = accountant_package_reports(finance.business, date(2026, 1, 1), date(2026, 12, 31))
     assert set(reports) == {
         "trial_balance.csv", "general_ledger.csv", "profit_and_loss.csv", "financial_position.csv",
+        "cash_basis_profit_and_loss.csv",
         "cash_flow.csv", "owner_capital_activity.csv", "general_journal.csv", "tax_review_summary.csv", "tax_review_detail.csv",
         "month_end_review_exceptions.csv", "asset_rollforward.csv", "marketplace_settlement.csv",
     }
@@ -94,9 +95,12 @@ def test_accountant_package_export_is_private_and_contains_business_period(tmp_p
         readme = package.read("README.txt").decode("utf-8")
     assert "trial_balance.csv" in names
     assert "profit_and_loss.csv" in names
+    assert "cash_basis_profit_and_loss.csv" in names
     assert "financial_position.csv" in names
     assert "Business: Example LLC" in readme
     assert "2026-01-01 through 2026-12-31" in readme
+    assert "profit_and_loss.csv uses the accrual basis" in readme
+    assert "cash_basis_profit_and_loss.csv uses the cash basis" in readme
 
 
 load_tests = make_load_tests(globals())

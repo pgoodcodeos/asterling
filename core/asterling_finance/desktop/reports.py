@@ -1,10 +1,11 @@
 import csv
 import html
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date
 
 from .. import business_reports
+from ..cash_basis import CASH_BASIS_LIMITATION, CASH_BASIS_NOTE
 from ..journal import OWNER_CAPITAL
 from ..models import ReportRequest, ReportResult, cents_to_dollars
 from ..transaction_import import csv_text
@@ -16,14 +17,17 @@ REPORT_FIELDS = {"account": "Account", "date": "Date", "month": "Month", "payee"
     "debit": "Money out", "credit": "Money in", "category": "Category", "labels": "Labels", "memo": "Memo",
     "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
 MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending", "Net", "Balance",
-    "Revenue", "Expenses", "Profit", "Comparison Revenue", "Comparison Expenses", "Comparison Profit",
+    "Net Revenue", "Operating Expenses", "Net Profit / Loss", "Comparison Net Revenue",
+    "Comparison Operating Expenses", "Comparison Net Profit / Loss",
     "Opening Balance", "Gross Sales", "Refunds", "Fees & Expenses", "Payouts", "Other Activity", "Remaining Balance",
-    "Balance Difference", "Open balance", "Money in", "Money out", "Other Income / Loss", "Comparison Other Income / Loss",
+    "Balance Difference", "Open balance", "Money in", "Money out", "Non-Operating Income / Loss",
+    "Comparison Non-Operating Income / Loss",
     "Balance (debit positive)", "Book", "Statement", "Difference", "Opening Book Value", "Additions",
     "Depreciation / Amortization", "Disposals / Write-offs", "Other Change", "Closing Book Value",
     "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis"}
 CHART_TYPES = ("line", "bar", "pie")
-BUSINESS_SUMMARY_MODES = {"profit", "owner_equity", "month_end"}
+PROFIT_MODES = {"profit", "cash_profit"}
+BUSINESS_SUMMARY_MODES = PROFIT_MODES | {"owner_equity", "month_end"}
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,7 @@ def action_run(session, values, context):
     current = context.get("account")
     scoped = mode in {"balance", "breakdown"} and not context.get("all", False)
     titles = {"balance": "Balance History" if scoped else "Net Worth History", "profit": "Profit & Loss",
+        "cash_profit": "Cash-Basis Profit & Loss",
         "owner_equity": "Owner Equity", "month_end": "Month-End Review", "cash": "Monthly Income and Spending",
         "trend": "Category Spending Trends", "custom": "Custom Report"}
     dimension = context.get("dimension", "category")
@@ -102,7 +107,11 @@ def action_run(session, values, context):
             if mode == "breakdown":
                 fields.append(field("use_dates", "Limit to this date range", False, kind="toggle"))
 
-        return form(title, "reports.run", fields, context=context, button="Run Report")
+        form_detail = {
+            "profit": "Accrual basis. Invoices and bills appear on their issue dates.",
+            "cash_profit": f"{CASH_BASIS_NOTE} {CASH_BASIS_LIMITATION}",
+        }.get(mode, "")
+        return form(title, "reports.run", fields, context=context, button="Run Report", detail=form_detail)
 
     if mode == "custom":
         request = ReportRequest(tuple(values["fields"]), tuple(map(int, values["accounts"])),
@@ -114,12 +123,19 @@ def action_run(session, values, context):
 
     start, end = dates(values) if mode != "breakdown" or values.get("use_dates") else (None, None)
     period = f"{start} to {end}" if start else "All dates"
-    if mode in {"profit", "owner_equity"}:
-        is_profit = mode == "profit"
+    if mode in PROFIT_MODES or mode == "owner_equity":
+        is_profit = mode in PROFIT_MODES
+        csv_period = (("Business", business), ("From", str(start)), ("Through", str(end)))
         if is_profit:
-            result = service.business.profit_and_loss(start, end)
+            if mode == "cash_profit":
+                result = service.business.cash_basis_profit_and_loss(start, end)
+                basis, detail_title = "Cash basis", "Cash-Basis Transaction Detail"
+            else:
+                result = service.business.profit_and_loss(start, end)
+                basis, detail_title = "Accrual basis", "Transaction Detail"
             summary, detail = result.summary, result.detail
-            detail_title = "Transaction Detail"
+            period += f" · {basis}"
+            csv_period += (("Basis", basis),)
         else:
             capital = service.business.owner_capital_report(start, end)
             summary, detail = capital.summary, capital.detail
@@ -130,7 +146,6 @@ def action_run(session, values, context):
             )
             detail_title = "Owner Equity Detail"
 
-        csv_period = (("Business", business), ("From", str(start)), ("Through", str(end)))
         if is_profit:
             headline = (
                 f"Net revenue {cents_to_dollars(summary.income)} · "
@@ -138,10 +153,8 @@ def action_run(session, values, context):
                 f"Net profit / loss {cents_to_dollars(summary.net)}"
             )
             period += f" · {headline}"
-            if result.review_count:
-                warning = f"Provisional · Transactions to review {result.review_count}"
-                summary = replace(summary, warning=warning)
-                detail = replace(detail, warning=warning)
+            if mode == "cash_profit":
+                period += f" · {CASH_BASIS_NOTE} {CASH_BASIS_LIMITATION}"
 
         report = BusinessReport(business, title, detail_title, period, summary, detail, False, csv_period)
         return display_business_report(session, report)
@@ -246,13 +259,14 @@ def run_book_report(session, values, context):
             csv_period += (("Comparison From", str(comparison_period[0])),
                 ("Comparison Through", str(comparison_period[1])))
 
-        return display(session, qualified_title, result, chart="profit_trend", detail=period, summary=False,
-            datasets=datasets, csv_period=csv_period)
+        return display(session, qualified_title, result, chart="profit_trend", detail=f"{period} · Accrual basis",
+            summary=False, datasets=datasets, csv_period=(*csv_period, ("Basis", "Accrual basis")))
 
     if mode == "business_cash":
         result = business_reports.business_cash_flow(ledger, start, end)
         return display(session, qualified_title, result, chart="waterfall",
-            detail=f"{period} · Posted checking, savings, and cash activity", summary=False, csv_period=csv_period)
+            detail=f"{period} · Net cash movement {cents_to_dollars(result.net)} · Posted cash and bank activity",
+            summary=False, csv_period=csv_period)
 
     if mode == "marketplace_settlement":
         account = int(values["marketplace"]) if values.get("marketplace") else None
@@ -484,7 +498,7 @@ def action_chart(session, values, context):
                 axes.bar([index + shift for index in x], y, bar_width, label=name)
             else:
                 axes.plot(x, y, marker="." if len(x) < 25 else None, label=name,
-                    linestyle="--" if name == "Comparison Profit" else "-")
+                    linestyle="--" if name == "Comparison Net Profit / Loss" else "-")
 
     if kind != "pie":
         step = max(1, (len(locations) + 11) // 12)
