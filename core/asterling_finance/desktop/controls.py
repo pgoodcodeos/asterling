@@ -54,8 +54,7 @@ def action_lock(session, values, context):
     with connection.atomic():
         review = session.service.business.month_end_review(start, end)
         exceptions = [row for row in review.rows if row[0] in {
-            "Document mismatch", "Possible duplicate payment", "Confirm payer", "Reconciliation mismatch",
-            "Review past reversal"}]
+            "Document mismatch", "Possible duplicate payment", "Confirm payer", "Reconciliation mismatch"}]
         reviewed_dates = [str(start), str(end)]
         if exceptions and (not values.get("reviewed") or context.get("reviewed_dates") != reviewed_dates):
             return form("Review Before Locking", "controls.lock",

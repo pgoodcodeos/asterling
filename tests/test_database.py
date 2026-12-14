@@ -5,24 +5,32 @@ import sqlite3
 import stat
 from contextlib import closing
 from datetime import date
+from pathlib import Path
 from unittest.mock import patch
 
+from asterling_finance import database as database_module
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
-from asterling_finance.models import TransactionSplit, cents_to_dollars
+from asterling_finance.models import cents_to_dollars
 from asterling_finance.service import FinanceService
 from tests.unittest_support import make_load_tests, parametrize, raises
 
 
 def _drop_split_equity(connection):
-    # Simulate the old schema without the v6 triggers that reference this column.
+    # Remove dependent triggers before simulating a damaged equity column.
     for event in "iud":
         connection.execute(f"DROP TRIGGER splits_{event}_audit")
     connection.execute("ALTER TABLE transaction_splits DROP COLUMN equity_account_id")
 
 
+def _create_version_one(connection):
+    schema = Path(database_module.__file__).parent
+    for filename in ("schema.sql", "ledger_totals.sql"):
+        connection.executescript((schema / filename).read_text("utf-8"))
+
+
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 10
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 2
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 
@@ -50,19 +58,18 @@ def test_other_schema_versions_are_rejected_without_upgrading(tmp_path, version)
 def test_version_one_books_can_be_opened_and_restored_without_reclassifying_other_accounts(tmp_path):
     day = date(2026, 1, 3)
     legacy_path = tmp_path / "legacy.db"
-    with closing(Database(legacy_path)) as legacy:
-        finance = FinanceService(legacy)
-        bank = finance.add_account("Bank", "Checking", 10_000)
-        other = finance.add_account("Equipment formerly tracked as Other", "Other", 2_000)
-        group = finance.create_transfer(bank, other, day, 500)
-        original_rows = finance.transactions(other)
-        with legacy.connection:
-            _drop_split_equity(legacy.connection)
-            for table in ("equity_transfers", "equity_sources", "equity_accounts"):
-                legacy.connection.execute(f"DROP TABLE {table}")
-
-            legacy.connection.execute("DROP TABLE asset_transactions")
-            legacy.connection.execute("PRAGMA user_version = 1")
+    bank, other = 1, 2
+    group = "original-transfer"
+    with closing(sqlite3.connect(legacy_path)) as legacy, legacy:
+        _create_version_one(legacy)
+        legacy.executemany("INSERT INTO accounts(id, name, account_type, opening_balance) VALUES (?, ?, ?, ?)", [
+            (bank, "Bank", "Checking", 10_000), (other, "Equipment formerly tracked as Other", "Other", 2_000),
+        ])
+        legacy.executemany("INSERT INTO payees(id, name) VALUES (?, ?)",
+            [(1, "Equipment formerly tracked as Other"), (2, "Bank")])
+        legacy.executemany("""INSERT INTO transactions
+            (id, account_id, transaction_date, payee_id, amount, category_id, transfer_group)
+            VALUES (?, ?, ?, ?, ?, 1, ?)""", [(1, bank, str(day), 1, -500, group), (2, other, str(day), 2, 500, group)])
 
     Database.validate_existing(legacy_path)
     with closing(sqlite3.connect(legacy_path)) as source:
@@ -73,8 +80,9 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         restored = FinanceService(active)
         assert active.schema_version == CURRENT_SCHEMA_VERSION
         assert restored.get_account(other).account_type == "Other"
-        assert restored.transactions(other) == original_rows
-        assert restored.transfer_entry_id(group, bank) != original_rows[0].id
+        entry, = restored.transactions(other)
+        assert (entry.id, entry.amount, entry.transfer_group) == (2, 500, group)
+        assert restored.transfer_entry_id(group, bank) == 1
         assert not active.connection.execute("PRAGMA foreign_key_check").fetchall()
 
     with patch.object(Database, "_back_up_legacy_schema", side_effect=OSError("No space left for backup")):
@@ -87,7 +95,7 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
     with closing(Database(legacy_path, initialize=False)) as migrated:
         assert migrated.schema_version == CURRENT_SCHEMA_VERSION
         finance = FinanceService(migrated)
-        assert finance.transactions(other) == original_rows
+        assert finance.transactions(other) == [entry]
         assert finance.get_account(other).account_type == "Other"
         equipment = finance.add_account("Laptop", "Tangible Asset")
         finance.assets.record(equipment, day, "contribution", 5_000)
@@ -104,74 +112,17 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
         assert list(tmp_path.glob("legacy.db.before-upgrade-*.bak")) == [backup]
 
 
-def test_version_four_asset_types_upgrade_without_merging_accounts_or_losing_history(tmp_path):
-    path = tmp_path / "old-assets.db"
-    pairs = (
-        ("Shop equipment", "Equipment", "Tangible Asset"), ("Delivery van", "Vehicle", "Tangible Asset"),
-        ("Warehouse", "Real Estate", "Tangible Asset"), ("Fixtures", "Other Tangible Asset", "Tangible Asset"),
-        ("Website", "Domain Name", "Intangible Asset"), ("License", "Other Intangible Asset", "Intangible Asset"),
-    )
-    day = date(2026, 2, 1)
-    with closing(Database(path)) as current:
-        finance = FinanceService(current)
-        finance.business.configure("Studio")
-        bank = finance.add_account("Bank", "Checking", 100_000)
-        assets = [finance.add_account(name, old, 5_000) for name, old, _ in pairs]
-        assert [finance.get_account(account).account_type for account in assets] == [kind for _, _, kind in pairs]
-        purchase = finance.assets.record(assets[1], day, "purchase", 12_000, settlement_account_id=bank)
-        charge = finance.assets.record(assets[4], day, "amortization", 1_000)
-        finance.set_account_archived(assets[3], True)
-        balances = {account: finance.get_account(account).balance for account in assets}
-        transactions = [finance.get_transaction(identity) for identity in (purchase, charge)]
-        details = [finance.assets.details(identity) for identity in (purchase, charge)]
-        with current.connection:
-            current.connection.executemany("UPDATE accounts SET account_type = ? WHERE id = ?",
-                [(old, account) for account, (_, old, _) in zip(assets, pairs)])
-            current.connection.execute("PRAGMA user_version = 4")
-
-    def check_upgraded(database):
-        assert database.schema_version == CURRENT_SCHEMA_VERSION
-        finance = FinanceService(database)
-        for account, (name, _, kind) in zip(assets, pairs):
-            restored = finance.get_account(account)
-            assert (restored.name, restored.account_type, restored.balance) == (name, kind, balances[account])
-
-        assert finance.get_account(assets[3]).is_archived
-        assert [finance.get_transaction(identity) for identity in (purchase, charge)] == transactions
-        assert [finance.assets.details(identity) for identity in (purchase, charge)] == details
-        assert not database.connection.execute("PRAGMA foreign_key_check").fetchall()
-
-    with closing(Database(path, initialize=False)) as database:
-        check_upgraded(database)
-
-    backup, = tmp_path.glob("old-assets.db.before-upgrade-*.bak")
-    with closing(sqlite3.connect(backup)) as original:
-        assert original.execute("PRAGMA user_version").fetchone()[0] == 4
-        assert original.execute("SELECT account_type FROM accounts WHERE id > ? ORDER BY id", (bank,)).fetchall() == [
-            (old,) for _, old, _ in pairs
-        ]
-
-    with closing(Database(tmp_path / "restored-assets.db")) as database:
-        database.restore_from(backup)
-        check_upgraded(database)
-
-
-def test_version_two_business_books_keep_existing_owner_capital(tmp_path):
-    path = tmp_path / "v2-business.db"
+def test_version_one_business_books_keep_existing_owner_capital(tmp_path):
+    path = tmp_path / "business.db"
     when = date(2026, 1, 3)
-    with closing(Database(path)) as old:
-        finance = FinanceService(old)
-        finance.business.configure("Studio")
-        bank = finance.add_account("Bank", "Checking")
-        finance.add_transaction(bank, when, "Owner", 12_300, "Owner Contributions")
-        with old.connection:
-            _drop_split_equity(old.connection)
-            for table in ("equity_transfers", "equity_sources", "equity_accounts"):
-                old.connection.execute(f"DROP TABLE {table}")
+    with closing(sqlite3.connect(path)) as old, old:
+        _create_version_one(old)
+        old.execute("INSERT INTO business_settings(id, name) VALUES (1, 'Studio')")
+        old.execute("INSERT INTO accounts(id, name, account_type) VALUES (1, 'Bank', 'Checking')")
+        old.execute("INSERT INTO payees(id, name) VALUES (1, 'Owner')")
+        old.execute("""INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id)
+            VALUES (1, ?, 1, 12300, 2)""", (str(when),))
 
-            old.connection.execute("PRAGMA user_version = 2")
-
-    Database.validate_existing(path)
     with closing(Database(tmp_path / "current.db")) as active:
         active.restore_from(path)
         assert active.schema_version == CURRENT_SCHEMA_VERSION
@@ -181,32 +132,6 @@ def test_version_two_business_books_keep_existing_owner_capital(tmp_path):
         assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
             ("Bank", 12_300), ("Owner Capital", -12_300),
         ]
-
-
-def test_version_three_equity_defaults_are_preserved_for_existing_splits(tmp_path):
-    path = tmp_path / "v3-business.db"
-    when = date(2026, 1, 3)
-    with closing(Database(path)) as old:
-        finance = FinanceService(old)
-        finance.business.configure("Studio")
-        bank = finance.add_account("Bank", "Checking")
-        partner = finance.business.save_equity_account("Partner Capital")
-        deposit = finance.business.record_cash_equity(bank, partner, when, 2_000, "")
-        finance.set_transaction_splits(deposit, (
-            TransactionSplit("App Sales", 500), TransactionSplit("Owner Contributions", 1_500),
-        ))
-        with old.connection:
-            _drop_split_equity(old.connection)
-            old.connection.execute("PRAGMA user_version = 3")
-
-    with closing(Database(path, initialize=False)) as migrated:
-        finance = FinanceService(migrated)
-        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
-        entry, = finance.business.journal.entries(when, when)
-        assert [(posting.account.name, posting.amount) for posting in entry.postings] == [
-            ("Bank", 2_000), ("App Sales", -500), ("Partner Capital", -1_500),
-        ]
-        assert all(line.equity_account_id is None for line in finance.transaction_splits(deposit))
 
 
 def test_current_schema_rejects_an_incomplete_equity_schema(tmp_path):
@@ -502,7 +427,8 @@ def test_restore_rejects_a_backup_from_a_newer_application(tmp_path):
 
 def test_restored_baseline_books_keep_monthly_balances_current(tmp_path):
     source = tmp_path / "baseline.db"
-    with closing(Database(source)) as original, original.connection as connection:
+    with closing(sqlite3.connect(source)) as connection, connection:
+        _create_version_one(connection)
         connection.execute(
             "INSERT INTO accounts(id, name, account_type, opening_balance) VALUES (1, 'Bank', 'Cash', 100)"
         )
@@ -558,160 +484,6 @@ def test_balances_keep_exact_cents_beyond_sqlite_integer_range(tmp_path):
         assert service.get_account(account).balance == 3 * maximum
         service.business.configure("Studio")
         assert service.business.month_end_review(january, february).rows[0][4] == cents_to_dollars(3 * maximum)
-
-
-def test_v6_upgrade_replaces_older_lock_guards_and_preserves_records(tmp_path):
-    from asterling_finance.controls import lock_period
-
-    path = tmp_path / "version-six.db"
-    with closing(Database(path)) as old:
-        service = FinanceService(old)
-        service.business.configure("Studio")
-        account = service.add_account("Bank", "Checking")
-        service.add_transaction(account, date(2026, 1, 1), "Client", 4200, "App Sales")
-        connection = old.connection
-        with connection.atomic():
-            lock_period(connection, "2026-02-01", "2026-02-28", "Done")
-            connection.execute("DROP TRIGGER transactions_bu_guard")
-            connection.execute("""CREATE TRIGGER transactions_bu_guard BEFORE UPDATE ON transactions
-                WHEN OLD.transaction_date BETWEEN '2026-02-01' AND '2026-02-28'
-                BEGIN SELECT RAISE(ABORT, 'old guard'); END""")
-            connection.execute("PRAGMA user_version=6")
-
-    with closing(Database(path)) as current:
-        assert current.schema_version == CURRENT_SCHEMA_VERSION
-        with raises(sqlite3.IntegrityError, match="accounting period is locked"), current.connection.atomic():
-            current.connection.execute("UPDATE transactions SET amount=100")
-        assert FinanceService(current).get_account(account).balance == 4200
-        assert not current.connection.execute("PRAGMA foreign_key_check").fetchall()
-    backup, = tmp_path.glob("version-six.db.before-upgrade-*.bak")
-    with closing(sqlite3.connect(backup)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 6
-        assert connection.execute("SELECT amount FROM transactions").fetchone()[0] == 4200
-
-
-def test_v7_settlements_migrate_inside_locked_period_without_reposting(tmp_path):
-    from asterling_finance.controls import lock_period
-
-    path = tmp_path / "v7.db"
-    day = date(2025, 7, 1)
-    with closing(Database(path)) as old:
-        f = FinanceService(old)
-        f.business.configure("Studio")
-        ar = f.add_account("Clients", "Accounts Receivable")
-        bank = f.add_account("Checking", "Checking")
-        doc = f.documents.create("invoice", "1", "Client", day, day, 10000, ar, "Service Revenue")
-        payment = f.documents.payment(doc, day, 6500, bank)
-        f.documents.credit(doc, day, 500)
-        with old.connection.atomic():
-            db = old.connection
-            lock_period(db, day, day, "Reviewed")
-            # Recreate the old payment columns, retaining the original immutability triggers.
-            guards = list(db.execute("""SELECT sql FROM sqlite_master WHERE type='trigger'
-                AND tbl_name='document_payments' AND name LIKE 'protect_document_payment_%'"""))
-            db.execute("""CREATE TEMP TABLE saved AS SELECT id,document_id,payment_date,amount,
-                activity,sales_tax,transfer_group,transaction_id,memo FROM document_payments""")
-            db.execute("DROP TABLE payment_funding")
-            db.execute("DROP TABLE document_payments")
-            db.execute("CREATE TABLE document_payments AS SELECT * FROM saved")
-            for guard in guards:
-                db.execute(guard[0])
-            db.execute("DELETE FROM parties")
-            db.execute("PRAGMA user_version = 7")
-
-    with closing(Database(path, initialize=False)) as current:
-        f = FinanceService(current)
-        assert f.documents.get_party("customer", "Client")
-        assert f.documents.get(doc, as_of=day).balance == f.get_account(ar).balance == 3000
-        assert f.documents.history(doc, as_of=day)[1]["reason"] == "correction"
-        assert f.get_account(bank).balance == 6500
-        assert not current.connection.execute("PRAGMA foreign_key_check").fetchall()
-        f.documents.reverse_payment(payment, date(2025, 7, 2))
-        assert f.documents.get(doc, as_of=date(2025, 7, 2)).balance == 9500
-        assert f.get_account(bank).balance == 0
-
-
-def test_v8_payment_sources_upgrade_without_changing_closed_books(tmp_path):
-    from asterling_finance.controls import lock_period
-
-    path = tmp_path / "v8.db"
-    day = date(2025, 7, 1)
-    later = date(2025, 7, 2)
-    with closing(Database(path)) as old:
-        f = FinanceService(old)
-        f.business.configure("Studio")
-        ar = f.add_account("Clients", "Accounts Receivable")
-        bank = f.add_account("Checking", "Checking")
-        ledger = f.documents
-        first = ledger.create("invoice", "1", "A", day, day, 10000, ar, "Service Revenue")
-        second = ledger.create("invoice", "2", "B", day, day, 10000, ar, "App Sales")
-        key = ledger.payment(first, day, 10000, bank)
-        ledger.reassign(first, second, day, 6000, "Correction")
-        ledger.payment(first, day, 6000, bank)
-        returned = ledger.payment(second, day, 4000, bank)
-        ledger.reverse_payment(returned, day)
-        with old.connection.atomic():
-            db = old.connection
-            lock_period(db, day, day, "Reviewed")
-            history = db.execute("SELECT * FROM accounting_change_history ORDER BY id").fetchall()
-            db.execute("DROP TABLE payment_funding")
-            db.execute("CREATE UNIQUE INDEX single_reversal ON document_payments(reverses)")
-            db.execute("PRAGMA user_version = 8")
-
-    with closing(Database(path, initialize=False)) as current:
-        db = current.connection
-        f = FinanceService(current)
-        assert db.execute("SELECT * FROM accounting_change_history ORDER BY id").fetchall() == history
-        assert f.get_account(bank).balance == 16000
-        assert f.business.cash_basis_profit_and_loss(day, day).summary.net == 16000
-        with raises(sqlite3.IntegrityError, match="locked"):
-            with db.atomic():
-                db.execute("INSERT INTO payment_funding VALUES(?,?,?,1)", (returned, key, key))
-        f.documents.reverse_payment(key, later)
-        assert f.documents.get(first).balance == 4000
-        assert f.documents.get(second).balance == 10000
-        assert f.get_account(bank).balance == 6000
-        assert f.business.cash_basis_profit_and_loss(day, later).summary.net == 6000
-        assert not db.execute("PRAGMA foreign_key_check").fetchall()
-
-
-def test_v8_reversal_against_replacement_is_flagged_without_rewriting_it(tmp_path):
-    path = tmp_path / "misapplied.db"
-    day, later = date(2025, 7, 1), date(2025, 7, 2)
-    with closing(Database(path)) as old:
-        f = FinanceService(old)
-        f.business.configure("Studio")
-        ar = f.add_account("Clients", "Accounts Receivable")
-        bank = f.add_account("Checking", "Checking")
-        ledger = f.documents
-        first = ledger.create("invoice", "1", "A", day, day, 10000, ar, "Service Revenue")
-        second = ledger.create("invoice", "2", "B", day, day, 10000, ar, "App Sales")
-        original = ledger.payment(first, day, 10000, bank)
-        ledger.reassign(first, second, day, 10000, "Correction")
-        replacement = ledger.payment(first, day, 10000, bank)
-        ledger.reverse_payment(replacement, later)
-        # Version 8 could mark the original as reversed while reopening the
-        # first document, using its replacement payment to cover the reversal.
-        with old.connection.atomic():
-            db = old.connection
-            db.execute("DROP TABLE payment_funding")
-            trigger = db.execute("""SELECT sql FROM sqlite_master
-                WHERE name='protect_document_payment_update'""").fetchone()[0]
-            db.execute("DROP TRIGGER protect_document_payment_update")
-            db.execute("UPDATE document_payments SET reverses=? WHERE reverses=?", (original, replacement))
-            db.execute(trigger)
-            db.execute("PRAGMA user_version=8")
-
-    with closing(Database(path, initialize=False)) as current:
-        f = FinanceService(current)
-        assert f.documents.get(first).balance == 10000
-        assert f.documents.get(second).balance == 0
-        assert f.get_account(bank).balance == 10000
-        assert f.business.cash_basis_profit_and_loss(day, later).summary.net == 10000
-        assert "Review past reversal" not in {r[0] for r in f.business.month_end_review(day, day).rows}
-        assert "Review past reversal" in {r[0] for r in f.business.month_end_review(day, later).rows}
-        with raises(ValueError, match="Insufficient original funds"):
-            f.documents.reverse_payment(replacement, later)
 
 
 def test_backup_cannot_wait_on_its_own_write_transaction(tmp_path):

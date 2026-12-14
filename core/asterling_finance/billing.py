@@ -106,7 +106,7 @@ class _LineBuilder:
 
 class BillingMixin:
     def lines(self, document_id):
-        """Return immutable billing lines in display order, or no lines for a legacy entry."""
+        """Return immutable billing lines in display order, or none for a non-itemized document."""
         return self.db.connection.execute(
             "SELECT * FROM document_lines WHERE document_id = ? ORDER BY position", (document_id,)
         ).fetchall()

@@ -9,10 +9,6 @@ CASH_ACCOUNT_TYPES = ("Checking", "Savings", "Cash")
 TANGIBLE_ASSET = "Tangible Asset"
 INTANGIBLE_ASSET = "Intangible Asset"
 ASSET_ACCOUNT_TYPES = (TANGIBLE_ASSET, INTANGIBLE_ASSET)
-LEGACY_ASSET_ACCOUNT_TYPES = {
-    "Equipment": TANGIBLE_ASSET, "Vehicle": TANGIBLE_ASSET, "Real Estate": TANGIBLE_ASSET,
-    "Other Tangible Asset": TANGIBLE_ASSET, "Domain Name": INTANGIBLE_ASSET, "Other Intangible Asset": INTANGIBLE_ASSET,
-}
 ACCOUNT_TYPES = ("Checking", "Savings", "Credit Card", "Loan", "Cash", "Other", *ASSET_ACCOUNT_TYPES)
 BUSINESS_ACCOUNT_TYPES = ("Current Asset", "Current Liability", "Sales Tax Payable",
     "Accounts Receivable", "Accounts Payable")

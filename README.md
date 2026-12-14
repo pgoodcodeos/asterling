@@ -64,7 +64,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Your data and backups
 
-When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database. This revision upgrades books to schema 10. Earlier versions cannot open upgraded books. For existing business books, run **Month-End Review** to check legacy non-operating categories and unlinked loan principal.
+When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database. This release upgrades books from schema 1 to schema 2. ASterling 0.2 requires a schema 1 backup to reopen a book after the upgrade. For existing business books, run **Month-End Review** to check legacy non-operating categories and unlinked loan principal.
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 

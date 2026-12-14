@@ -18,5 +18,3 @@ CREATE TABLE IF NOT EXISTS document_descriptions (
     description TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS documents_party_idx ON documents(kind, party COLLATE NOCASE, issue_date);
-INSERT OR IGNORE INTO parties(kind, name)
-SELECT CASE kind WHEN 'invoice' THEN 'customer' ELSE 'vendor' END, party FROM documents;
