@@ -3,7 +3,11 @@ from datetime import date
 from gi.repository import Gio, GLib, GObject, Gtk, Pango
 
 MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance",
-    "Limit", "Spent", "Remaining"}
+    "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding", "Unit rate", "Discount", "Subtotal", "Tax"}
+
+
+def amount_labels(liability):
+    return ("Increase owed", "Payment") if liability else ("Money out", "Money in")
 
 
 def label(title, *, secondary=False):
@@ -48,9 +52,9 @@ class TableRow(GObject.Object):
 
 
 class NativeTable(Gtk.ColumnView):
-    def __init__(self, data=None, on_activate=None, on_select=None, *, ledger_style=False):
+    def __init__(self, data=None, on_activate=None, *, ledger_style=False):
         rows = Gio.ListStore.new(TableRow)
-        if ledger_style:
+        if ledger_style or on_activate:
             selection = Gtk.SingleSelection(model=rows, autoselect=False, can_unselect=True)
         else:
             selection = Gtk.MultiSelection.new(rows)
@@ -60,14 +64,10 @@ class NativeTable(Gtk.ColumnView):
         self.rows = rows
         self.selection = selection
         self.ledger_style = ledger_style
+        self.actionable_rows = on_activate is not None
         self.add_css_class("data-table")
         self.headers = []
         self.ledger_column_texts = []
-        self.updating = False
-        self.on_select = on_select
-        if on_select:
-            self.selection.connect("selection-changed", self._selected)
-
         if on_activate:
             self.connect("activate", lambda _, index: self._activate(index, on_activate))
 
@@ -93,7 +93,7 @@ class NativeTable(Gtk.ColumnView):
                 factory.connect("bind", self._bind, index, title)
                 column = Gtk.ColumnViewColumn.new(title, factory)
                 column.set_resizable(True)
-                width = 105 if title == "Date" or title in MONETARY else 175
+                width = 105 if title in {"Date", "Issued", "Due"} or title in MONETARY else 175
                 column.set_fixed_width(width)
                 column.set_expand(title == "Memo" or index == len(headers) - 1)
                 self.append_column(column)
@@ -103,14 +103,11 @@ class NativeTable(Gtk.ColumnView):
         identities = data.get("ids", [])
         items = [TableRow(row, identities[index] if index < len(identities) else None) for index,
             row in enumerate(data["rows"])]
-        self.updating = True
-        try:
-            self.rows.splice(0, self.rows.get_n_items(), items)
+        self.rows.splice(0, self.rows.get_n_items(), items)
+        if selected:
             for index, item in enumerate(items):
                 if item.identity in selected:
                     self.selection.select_item(index, False)
-        finally:
-            self.updating = False
 
         if self.ledger_style:
             columns = self.get_columns()
@@ -160,7 +157,13 @@ class NativeTable(Gtk.ColumnView):
         item.set_child(widget)
 
     def _bind(self, _, item, index, title):
-        text = item.get_item().cells[index]
+        row = item.get_item()
+        if self.actionable_rows:
+            actionable = row.identity is not None
+            item.set_selectable(actionable)
+            item.set_activatable(actionable)
+
+        text = row.cells[index]
         widget = item.get_child()
         widget.set_text(text)
         widget.set_tooltip_text(text or None)
@@ -173,14 +176,6 @@ class NativeTable(Gtk.ColumnView):
             widget.add_css_class("error")
         elif title in {"Balance", "Credit"} and text.startswith("$") and text != "$0.00":
             widget.add_css_class("success")
-
-    def _selected(self, selection, *_):
-        if not self.updating:
-            indexes = selection.get_selection()
-            selected = [
-                self.rows.get_item(indexes.get_nth(position)).identity for position in range(indexes.get_size())
-            ]
-            self.on_select([identity for identity in selected if identity is not None])
 
     def _activate(self, index, callback):
         item = self.rows.get_item(index)

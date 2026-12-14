@@ -118,9 +118,9 @@ class GtkTests(unittest.TestCase):
 
             editor_type = Gtk.DropDown if spec["kind"] == "choice" else Gtk.Entry
             # A table header can have the same text as a field caption.
-            control = next(editor for caption in widgets
+            control = next(caption.get_mnemonic_widget() for caption in widgets
                 if isinstance(caption, Gtk.Label) and caption.get_text() == spec["label"]
-                for editor in descendants(caption.get_parent()) if isinstance(editor, editor_type))
+                and isinstance(caption.get_mnemonic_widget(), editor_type))
             if spec["kind"] == "choice":
                 control.set_selected([item["value"] for item in spec["options"]].index(str(value)))
             else:
@@ -186,17 +186,17 @@ class GtkTests(unittest.TestCase):
         entry = next(widget for widget in widgets if isinstance(widget, Gtk.Entry) and widget.get_activates_default())
         file_field = entry.get_parent().get_parent()
         saved_index = selection.get_selected()
-        self.assertFalse(file_field.get_visible())
+        self.assertFalse(file_field.is_visible())
 
         selection.set_selected(len(view["fields"][0]["options"]) - 1)
-        self.assertTrue(file_field.get_visible())
+        self.assertTrue(file_field.is_visible())
         entry.set_text("/tmp/Other.db")
         self.app.workflow._submit()
         self.app.request.assert_called_once_with(
             "files.open", {"database": "", "path": "/tmp/Other.db", "_confirmed": True}, {})
 
         selection.set_selected(saved_index)
-        self.assertFalse(file_field.get_visible())
+        self.assertFalse(file_field.is_visible())
 
     def test_escape_dismisses_workflow_but_waits_for_busy_action(self):
         self.app.dismiss = Mock()
@@ -238,7 +238,10 @@ class GtkTests(unittest.TestCase):
         table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
         show_result = next(widget for widget in widgets
             if isinstance(widget, Gtk.Button) and widget.get_label() == "Show in Ledger")
-        table.get_model().select_all()
+        selection = table.get_model()
+        selection.select_item(0, False)
+        selection.select_item(1, False)
+        self.assertEqual(selection.get_selection().get_size(), 1)
         self.assertTrue(show_result.get_sensitive())
         show_result.emit("clicked")
         self.app.request.assert_called_once_with("ledger.reveal", context={"transaction": 1})
@@ -389,9 +392,15 @@ class GtkTests(unittest.TestCase):
             and widget.get_model().get_string(0) == "Checking")
         options = account_type.get_model()
         by_name = {options.get_string(index): index for index in range(options.get_n_items())}
-        balance_editor = balance.get_parent()
-        balance_group = balance_editor.get_parent()
-        hint = balance_editor.get_next_sibling()
+        balance_entry = balance.get_mnemonic_widget()
+        balance_group = balance_entry.get_parent()
+        hint = balance_entry.get_next_sibling()
+        name = next(widget for widget in widgets if isinstance(widget, Gtk.Label)
+            and widget.get_text() == "Account name").get_mnemonic_widget()
+        focus = self.app.workflow.get_focus()
+        self.assertTrue(focus is name or focus.is_ancestor(name))
+        self.assertEqual(balance_entry.get_alignment(), 1)
+        self.assertIs(self.app.workflow.get_default_widget(), self.app.workflow.submit_button)
         self.assertTrue(balance_group.get_visible())
         self.assertFalse(hint.get_visible())
         account_type.set_selected(by_name["Credit Card"])
@@ -400,12 +409,83 @@ class GtkTests(unittest.TestCase):
         account_type.set_selected(by_name["Loan"])
         self.assertTrue(hint.get_visible())
         self.assertIn("positive number", hint.get_text())
+        self.settle()
+        _, name_bounds = name.compute_bounds(self.app.workflow)
+        _, balance_bounds = balance_entry.compute_bounds(self.app.workflow)
+        self.assertEqual(name_bounds.get_x(), balance_bounds.get_x())
         account_type.set_selected(by_name["Checking"])
         self.assertFalse(hint.get_visible())
         account_type.set_selected(by_name["Loan"])
         account_type.set_selected(by_name["Equity"])
         self.assertFalse(balance_group.get_visible())
         self.assertFalse(hint.get_visible())
+
+    def test_dismissing_opening_import_selects_the_created_account(self):
+        self.app.session.service.business.configure("Studio")
+        self.open_workflow("equity.register", equity=1)
+        self.open_workflow("ledger.account")
+        response = self.submit_workflow(name="Card", type="Credit Card", balance="-50", setup="file")
+        account = response["account"]
+        self.assertEqual(response["action"], "imports.file")
+        self.assertIsNotNone(self.app.window.equity_id)
+        self.app.query = "older ledger filter"
+        self.app.page_context = {"ledger_before": ("2026-01-01", 42)}
+
+        context = {"account": account, "select_ledger": True}
+        self.app.workflow._key_pressed(None, Gdk.KEY_Escape)
+        self.app.request.assert_called_once_with("dashboard", context=context)
+        self.assertEqual(self.app.query, "")
+        self.assertEqual(self.app.page_context, {})
+        self.assertIsNotNone(self.app.window.equity_id)
+        self.app._receive(self.app.session.dashboard(context), "dashboard", context)
+        self.assertIsNone(self.app.window.equity_id)
+        self.assertEqual(self.app.account, account)
+        self.assertEqual(self.app.window.table.layout.headers[3:5], ["Increase owed", "Payment"])
+
+    def test_document_payment_refreshes_after_viewing_lines_and_can_be_reversed_from_the_table(self):
+        service = self.app.session.service
+        service.business.configure("Studio")
+        income = next(name for _, name, role in service.business.category_roles() if role == "income")
+        bank = self.app.account
+        receivable = service.add_account("Receivables", "Accounts Receivable")
+        invoice = service.documents.create("invoice", "INV-1", "Acme", date(2026, 3, 1), date(2026, 3, 31),
+            10_000, receivable, income)
+        self.open_workflow("documents.payment", document=invoice)
+        self.submit_workflow(date="2026-03-20", amount="40")
+        self.open_workflow("billing.lines", document=invoice)
+        self.app.dismiss()
+        self.app.request.assert_called_once_with("dashboard", context={})
+
+        context = {"account": bank}
+        self.app._receive(self.app.session.dashboard(context), "dashboard", context)
+        detail = self.app.window.details
+        payment = next(iter(detail))
+        self.assertEqual(detail[payment]["posting_kind"], "document")
+        self.assertEqual(self.app.window.account_rows[bank].info["balance"], "$40.00")
+        self.assertEqual(self.app.window.account_rows[receivable].info["balance"], "$60.00")
+        self.app.window._transactions_selected([payment])
+        self.assertFalse(self.app.window.edit.get_sensitive())
+        self.assertFalse(self.app.window.delete.get_sensitive())
+        self.assertIn("Invoices, Bills", self.app.window.edit.get_tooltip_text())
+        self.app.request.reset_mock()
+        self.app.window.edit_transaction(payment)
+        self.app.request.assert_not_called()
+
+        response = self.open_workflow("settlements.list")
+        table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
+        reverse = next(widget for widget in descendants(self.app.workflow)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Reverse Payment…")
+        self.assertFalse(reverse.get_sensitive())
+        table.get_model().select_item(0, True)
+        self.assertTrue(reverse.get_sensitive())
+        reverse.emit("clicked")
+        identity = response["table"]["ids"][0]
+        self.app.request.assert_called_once_with("settlements.reverse", context={"transaction": identity})
+        self.open_workflow("settlements.reverse", transaction=identity)
+        response = self.submit_workflow(date="2026-03-21", memo="Returned")
+        self.assertEqual(response["table"]["ids"], [None])
+        self.assertFalse(any(isinstance(widget, Gtk.Button) and widget.get_label() == "Reverse Payment…"
+            for widget in descendants(self.app.workflow)))
 
     def test_personal_journal_opens_posted_sources_and_ignores_opening_rows(self):
         service = self.app.session.service
