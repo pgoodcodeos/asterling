@@ -38,6 +38,7 @@ class FinanceApplication(Gtk.Application):
         self.filter_source = 0
         self.filter_pending = False
         self.page_context = {}
+        self.workflow_refresh = None
         self.smoke_path = smoke_path
         self.exit_status = 0
 
@@ -193,7 +194,7 @@ class FinanceApplication(Gtk.Application):
                 requested["account"] = context.get("account")
 
         if self.window.is_archived and requested["account"] == self.account:
-            requested["show_archived"] = self.account
+            requested.setdefault("show_archived", self.account)
 
         if (
             action in {"dashboard", "ledger.edit_transaction", "ledger.payee_match", "ledger.transfer_draft"}
@@ -297,8 +298,15 @@ class FinanceApplication(Gtk.Application):
                 return
 
         self.page_context = {key: response[key] for key in ("ledger_before", "ledger_through") if key in response}
-        select_ledger = action == "ledger.account" or (action == "ledger.archive" and requested.get("restore"))
+        select_ledger = (
+            action == "ledger.account"
+            or (action == "ledger.archive" and requested.get("restore"))
+            or (action == "dashboard" and requested.get("select_ledger"))
+        )
         self.window.update(response, requested, select_ledger=select_ledger)
+        if "accounts" in response:
+            self.workflow_refresh = None
+
         if self.smoke_path:
             if not response["accounts"]:
                 self.request("ledger.account")
@@ -341,6 +349,13 @@ class FinanceApplication(Gtk.Application):
             self.window.show_equity_register(response)
             self.open_pending()
         else:
+            if response.get("refresh"):
+                account = response.get("account")
+                if account is not None:
+                    self.workflow_refresh = {"account": account}
+                elif self.workflow_refresh is None:
+                    self.workflow_refresh = {}
+
             self.workflow.show_workflow(response)
 
     def _submit_smoke_form(self, response, values):
@@ -348,11 +363,16 @@ class FinanceApplication(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def dismiss(self):
-        response = self.workflow.response
         self.workflow.set_visible(False)
         self.window.resume_save_confirmation()
-        if response.get("refresh"):
-            context = {"account": response["account"]} if "account" in response else {}
+        if self.workflow_refresh is not None:
+            context = self.workflow_refresh
+            self.workflow_refresh = None
+            if "account" in context:
+                self.window.clear_filters(request=False)
+                self.page_context = {}
+                context = {**context, "select_ledger": True}
+
             self.request("dashboard", context=context)
         elif not self.open_pending():
             self._refresh_filter()

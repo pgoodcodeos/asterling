@@ -1,9 +1,15 @@
-from gi.repository import Gdk, Gio, Gtk, Pango
+from gi.repository import Gdk, Gio, GObject, Gtk, Pango
 
 from asterling_finance.models import cents_to_dollars
 
 from .user_guide import UserGuide
 from .widgets import NativeTable, button, date_entry, inset, label, scroller
+
+ROW_ACTION_TITLES = {
+    "ledger.reveal": "Show in Ledger",
+    "settlements.reverse": "Reverse Payment…",
+    "billing.tax": "Edit Tax Table…",
+}
 
 
 class WorkflowWindow(Gtk.Window):
@@ -25,7 +31,11 @@ class WorkflowWindow(Gtk.Window):
         self.attachment_choices = None
         self.set_default_widget(None)
         self.set_title(response["title"])
-        view = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 18)
+        kind = response["kind"]
+        account_form = response.get("action") == "ledger.account"
+        fields = response.get("fields", [])
+        table = response.get("table")
+        view = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 22 if account_form else 18)
         self.set_child(view)
         heading = label(response["title"])
         heading.add_css_class("title-2")
@@ -36,60 +46,21 @@ class WorkflowWindow(Gtk.Window):
         heading.set_max_width_chars(60)
         heading.set_tooltip_text(response["title"])
         view.append(heading)
-        kind = response["kind"]
         if response.get("detail") and kind != "text":
             detail = label(response["detail"], secondary=True)
-            detail.set_wrap(True)
-            view.append(detail)
+            view.append(self._message(detail, 100))
 
-        selected_result = []
         show_result = None
-        if response.get("table"):
-            table = response["table"]
-            action = table.get("action")
+        if table:
+            results, show_result = self._results(response)
+            view.append(scroller(results, minimum=145 if fields else 310))
 
-            def open_result(identity):
-                self.app.request(action, context={"transaction": identity})
-
-            if action in {"ledger.reveal", "equity.entry", "documents.details"}:
-                show_result = button(
-                    "Show in Ledger" if action == "ledger.reveal" else "Open Entry",
-                    lambda: open_result(selected_result[0]) if len(selected_result) == 1 else None,
-                    classes=("suggested-action",),
-                )
-                show_result.set_sensitive(False)
-
-            def select_result(ids):
-                selected_result[:] = dict.fromkeys(ids)
-                show_result.set_sensitive(len(selected_result) == 1)
-
-            rows = NativeTable(
-                table,
-                on_activate=open_result if action else None,
-                on_select=select_result if show_result else None,
-            )
-            view.append(scroller(rows, minimum=160))
-
-        fields = response.get("fields", [])
-        if fields:
-            items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            selectors = {}
-            for spec in fields:
-                widget, getter = self._editor(spec, selectors)
-                self.inputs[spec["key"]] = getter
-                if hint := spec.get("hint"):
-                    group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-                    group.append(widget)
-                    group.append(self._field_hint(hint, selectors))
-                    widget = group
-
-                self._bind_visibility(widget, spec, selectors)
-                items.append(widget)
-
-            form_scroll = scroller(items, minimum=min(360, max(85, len(fields) * 53)))
-            form_scroll.set_propagate_natural_height(True)
-            form_scroll.set_max_content_height(400)
+        initial_focus = None
+        if account_form:
+            form_scroll, initial_focus = self._account_fields(fields)
             view.append(form_scroll)
+        elif fields:
+            view.append(self._form_fields(fields, table=bool(table)))
 
         if kind == "image":
             picture = Gtk.Picture.new_for_filename(response["path"])
@@ -107,9 +78,47 @@ class WorkflowWindow(Gtk.Window):
 
         self.error = label("")
         self.error.add_css_class("error")
-        self.error.set_wrap(True)
-        self.error.set_visible(False)
-        view.append(self.error)
+        self.error_scroll = self._message(self.error, 75)
+        self.error_scroll.set_visible(False)
+        view.append(self.error_scroll)
+
+        self._append_actions(view, response, show_result)
+        if account_form:
+            self.set_default_size(530, 455)
+        else:
+            wide = topics or table or kind == "image"
+            tall = table or kind in {"image", "text"}
+            self.set_default_size(920 if wide else 560, 565 if tall else -1)
+
+        self.present()
+        if initial_focus is not None:
+            initial_focus.grab_focus()
+
+    def _results(self, response):
+        data = response["table"]
+        action = data.get("action")
+
+        def open_result(identity):
+            if self.response is response and self.get_visible():
+                self.app.request(action, context={"transaction": identity})
+
+        results = NativeTable(data, on_activate=open_result if action else None)
+        if not action or response["kind"] == "form" or all(identity is None for identity in data.get("ids", ())):
+            return results, None
+
+        selection = results.selection
+
+        def open_selected():
+            row = selection.get_selected_item()
+            if row is not None and row.identity is not None:
+                open_result(row.identity)
+
+        show_result = button(ROW_ACTION_TITLES.get(action, "Open Entry"), open_selected, classes=("suggested-action",))
+        selection.bind_property("selected-item", show_result, "sensitive", GObject.BindingFlags.SYNC_CREATE,
+            lambda _, row: row is not None and row.identity is not None)
+        return results, show_result
+
+    def _append_actions(self, view, response, show_result):
         footer = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         commands = response.get("buttons", [])
         actions = footer
@@ -130,7 +139,7 @@ class WorkflowWindow(Gtk.Window):
             action_scroll.set_max_content_height(160)
             view.append(action_scroll)
 
-        if kind == "form":
+        if response["kind"] == "form":
             footer.append(button("Cancel", self._cancel))
             submit = button(response["button"], self._submit, classes=("suggested-action",))
             footer.append(submit)
@@ -142,16 +151,97 @@ class WorkflowWindow(Gtk.Window):
             footer.append(show_result)
             self.set_default_widget(show_result)
         else:
-            footer.append(button("Done", self.app.dismiss, classes=("suggested-action",)))
+            done = button("Done", self.app.dismiss, classes=("suggested-action",))
+            footer.append(done)
+            self.set_default_widget(done)
 
         view.append(footer)
-        self.set_default_size(920 if topics or response.get("table") or kind == "image" else 560,
-            565 if response.get("table") or kind in {"image", "text"} else -1)
-        self.present()
 
     def show_error(self, detail):
         self.error.set_text(detail)
-        self.error.set_visible(True)
+        self.error_scroll.set_visible(True)
+
+    @staticmethod
+    def _message(caption, maximum):
+        caption.set_wrap(True)
+        caption.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        caption.set_selectable(True)
+        caption.set_valign(Gtk.Align.START)
+        scroll = scroller(caption)
+        scroll.set_vexpand(False)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(maximum)
+        return scroll
+
+    def _account_fields(self, fields):
+        grid = Gtk.Grid(row_spacing=12, column_spacing=16, valign=Gtk.Align.START)
+        grid.add_css_class("account-form")
+        selectors = {}
+        row = 0
+        name_entry = None
+        for spec in fields:
+            key = spec["key"]
+            caption = label(spec["label"])
+            caption.add_css_class("account-field-label")
+            caption.set_wrap(True)
+            caption.set_max_width_chars(19)
+            caption.set_valign(Gtk.Align.START)
+            controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
+            self.inputs[key] = self._editor(spec, selectors, controls, caption)
+            if key == "name":
+                name_entry = caption.get_mnemonic_widget()
+            elif key == "balance":
+                balance = caption.get_mnemonic_widget()
+                balance.set_alignment(1)
+                balance.add_css_class("money")
+
+            if hint := spec.get("hint"):
+                message = self._field_hint(hint, selectors)
+                message.add_css_class("account-field-hint")
+                controls.append(message)
+
+            self._bind_visibility(controls, spec, selectors)
+            controls.bind_property("visible", caption, "visible", GObject.BindingFlags.SYNC_CREATE)
+            if key in {"balance", "setup"}:
+                separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                controls.bind_property("visible", separator, "visible", GObject.BindingFlags.SYNC_CREATE)
+                grid.attach(separator, 0, row, 2, 1)
+                row += 1
+
+            grid.attach(caption, 0, row, 1, 1)
+            grid.attach(controls, 1, row, 1, 1)
+            row += 1
+
+        scroll = scroller(grid, minimum=85)
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(True)
+        return scroll, name_entry
+
+    def _form_fields(self, fields, *, table):
+        items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        selectors = {}
+        for spec in fields:
+            field = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            caption = None
+            if spec["kind"] != "toggle":
+                caption = label(spec["label"], secondary=True)
+                field.append(caption)
+
+            self.inputs[spec["key"]] = self._editor(spec, selectors, field, caption)
+            if hint := spec.get("hint"):
+                message = self._field_hint(hint, selectors)
+                message.set_margin_top(6)
+                field.append(message)
+
+            self._bind_visibility(field, spec, selectors)
+            items.append(field)
+
+        minimum = min(175 if table else 330, max(85, len(fields) * 53))
+        scroll = scroller(items, minimum=minimum)
+        scroll.set_propagate_natural_height(True)
+        scroll.set_max_content_height(255 if table else 420)
+        return scroll
 
     def _close(self, *_):
         self._cancel()
@@ -215,19 +305,18 @@ class WorkflowWindow(Gtk.Window):
         control.connect(signal, update_hint)
         return caption
 
-    def _editor(self, spec, selectors):
+    def _editor(self, spec, selectors, container, caption):
         kind, value, title = spec["kind"], spec["value"], spec["label"]
         options = spec.get("options", [])
-        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         if kind == "toggle":
             switch = Gtk.CheckButton(label=title, active=value)
             selectors[spec["key"]] = (switch, "toggled")
-            return switch, switch.get_active
+            container.append(switch)
+            return switch.get_active
 
-        caption = label(title, secondary=True)
-        container.append(caption)
         if kind == "choice":
             widget = Gtk.DropDown.new_from_strings([item["label"] for item in options])
+            caption.set_mnemonic_widget(widget)
             selectors[spec["key"]] = (widget, "notify::selected")
             values = [item["value"] for item in options]
             try:
@@ -247,7 +336,7 @@ class WorkflowWindow(Gtk.Window):
                 return values[index] if index < len(values) else ""
 
             container.append(widget)
-            return container, selected_value
+            return selected_value
 
         if kind == "checks":
             choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
@@ -263,7 +352,7 @@ class WorkflowWindow(Gtk.Window):
             if "amounts" in spec:
                 self._reconciliation_controls(container, caption, checks, spec["amounts"], int(spec["target"]))
 
-            return container, lambda: [item for item, check in checks if check.get_active()]
+            return lambda: [item for item, check in checks if check.get_active()]
 
         if kind in {"split", "import"}:
             return self._allocation_editor(container, value, options, kind == "import", spec.get("accounts", []))
@@ -297,7 +386,7 @@ class WorkflowWindow(Gtk.Window):
         else:
             container.append(entry)
 
-        return container, entry.get_text
+        return entry.get_text
 
     def _reconciliation_controls(self, container, caption, checks, amounts, target):
         difference = label("")
@@ -467,7 +556,7 @@ class WorkflowWindow(Gtk.Window):
         if not importing:
             container.append(button("Add Allocation", lambda: add({})))
 
-        return container, lambda: [
+        return lambda: [
             {**item, "category": category.get_text(), "labels" if importing else "amount": amount.get_text()} for item,
             category, amount in entries]
 

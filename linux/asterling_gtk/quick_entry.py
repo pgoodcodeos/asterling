@@ -2,7 +2,7 @@ from datetime import date
 
 from gi.repository import Gdk, Gtk
 
-from .widgets import button, date_entry, label, scroller
+from .widgets import amount_labels, button, date_entry, label, scroller
 
 CLASSIFICATION_FIELDS = ("payee", "debit", "credit")
 
@@ -21,6 +21,7 @@ class QuickEntry(Gtk.Box):
         self.automatic = {}
         self.manual = set()
         self.previewed = None
+        self.liability = app.window.is_liability
         self.remembered = []
         self.updating = False
         self.add_css_class("quick-entry")
@@ -31,8 +32,9 @@ class QuickEntry(Gtk.Box):
         day.set_text(edit["date"] if edit else str(date.today()))
         self.layout.cell(self.grid, date_entry(day, compact=True), 0, 1)
         self.layout.cell(self.grid, self._entry("payee", "Payee"), 1, 1, 2)
-        self.layout.cell(self.grid, self._entry("debit", "Money out"), 3, 1)
-        self.layout.cell(self.grid, self._entry("credit", "Money in"), 4, 1)
+        debit, credit = amount_labels(self.liability)
+        self.layout.cell(self.grid, self._entry("debit", debit), 3, 1)
+        self.layout.cell(self.grid, self._entry("credit", credit), 4, 1)
         self.layout.cell(self.grid, label(""), 5, 1)
         actions = Gtk.Box(spacing=8)
         self.submit_button = button("Save" if edit else "Add", self.submit, classes=("flat", "ledger-action"))
@@ -84,6 +86,7 @@ class QuickEntry(Gtk.Box):
         field.set_tooltip_text(title)
         field.update_property([Gtk.AccessibleProperty.LABEL], [title])
         if key in {"debit", "credit"}:
+            field.set_placeholder_text("0.00")
             field.set_alignment(1)
             field.add_css_class("money")
 
@@ -130,12 +133,15 @@ class QuickEntry(Gtk.Box):
         scroll.set_propagate_natural_height(True)
         self.category_popover.set_child(scroll)
 
-    def set_account_type(self, account_type):
-        labels = ("Increase owed", "Payment") if account_type == "Loan" else ("Money out", "Money in")
-        for key, caption in zip(("debit", "credit"), labels):
-            self.fields[key].set_placeholder_text("0.00")
-            self.fields[key].set_tooltip_text(caption)
-            self.fields[key].update_property([Gtk.AccessibleProperty.LABEL], [caption])
+    def set_liability(self, liability):
+        if self.liability == liability:
+            return
+
+        self.liability = liability
+        for key, caption in zip(("debit", "credit"), amount_labels(liability)):
+            field = self.fields[key]
+            field.set_tooltip_text(caption)
+            field.update_property([Gtk.AccessibleProperty.LABEL], [caption])
 
     def classification_input(self):
         return {key: self.fields[key].get_text() for key in CLASSIFICATION_FIELDS}

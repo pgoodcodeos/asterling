@@ -4,7 +4,12 @@ import weakref
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
-from .widgets import TableRow, label, scroller
+from .widgets import TableRow, amount_labels, label, scroller
+
+POSTING_LABELS = {
+    "document": ("Document posting", "Review posted document activity in Invoices, Bills, or Payments and Advances."),
+    "adjustment": ("Journal adjustment", "Use Reverse Journal Adjustment to correct a posted adjustment."),
+}
 
 
 def single_line(text):
@@ -123,8 +128,8 @@ class LedgerLayout:
     def minimum_width(self):
         return sum(self.widths)
 
-    def load(self, data, account_type, balance=""):
-        self.headers[3:5] = ["Increase owed", "Payment"] if account_type == "Loan" else ["Money out", "Money in"]
+    def load(self, data, liability, balance=""):
+        self.headers[3:5] = amount_labels(liability)
         self.values[3] = ["-" + row[3] for row in data["rows"] if row[3]]
         self.values[4] = [row[4] for row in data["rows"] if row[4]]
         self.values[5] = [balance, *(row[5] for row in data["rows"])]
@@ -211,11 +216,13 @@ class LedgerEntry(Gtk.Grid):
         if self.voided:
             self.add_css_class("voided")
 
+        posting = POSTING_LABELS.get(detail.get("posting_kind"))
         status = " · ".join(
             filter(
                 None,
                 (detail["state"].title() if detail["state"] != "posted" else "", detail["clearance"].title(),
-                    "Reviewed" if detail["reviewed"] else "", "Tax-related" if detail["tax"] else ""),
+                    "Reviewed" if detail["reviewed"] else "", "Tax-related" if detail["tax"] else "",
+                    posting[0] if posting else ""),
             )
         )
         memo = " · ".join(filter(None, (status, row[7])))
@@ -458,11 +465,11 @@ class LedgerTable(Gtk.Box):
         if self.context_popover.get_visible():
             self.context_popover.popdown()
 
-    def load_ledger(self, data, selected, account_type, *, quick, inline):
+    def load_ledger(self, data, selected, liability, *, quick, inline):
         self.data = data
         self.quick, self.inline = quick, inline
         balance = self.quick.balance.get_text() if self.quick else ""
-        self.layout.load(data, account_type, balance)
+        self.layout.load(data, liability, balance)
         for widget, title in zip(self.header_labels, self.layout.headers):
             widget.set_text(title)
 

@@ -5,7 +5,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from asterling_finance import __version__
 
 from .equity_register import EquityRegister
-from .ledger_table import LedgerTable
+from .ledger_table import LedgerTable, POSTING_LABELS
 from .menus import command_groups, display_title, split_title, transaction_context_groups
 from .quick_entry import QuickEntry
 from .widgets import button, inset, label, scroller
@@ -15,6 +15,14 @@ ARCHIVED_SUFFIX = " · Archived"
 MORE_ACTIONS = {"ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"}
 LEDGER_CSS = """
     .money { font-feature-settings: "tnum"; }
+    .account-form {
+        padding: 16px;
+        border-radius: 12px;
+        border: 1px solid alpha(currentColor, 0.10);
+        background-color: alpha(currentColor, 0.04);
+    }
+    .account-field-label { padding-top: 6px; font-weight: 500; }
+    .account-field-hint { font-size: 0.9em; }
     .ledger-cell { padding: 3px 8px; }
     .ledger-secondary { background-color: alpha(currentColor, 0.035); }
     .ledger-record { border-bottom: 1px solid alpha(currentColor, 0.15); }
@@ -43,6 +51,14 @@ LEDGER_CSS = """
         background-color: alpha(@theme_selected_bg_color, 0.1);
     }
 """
+
+
+def can_edit_transaction(detail):
+    return not (detail["transfer"] or detail.get("posting_kind"))
+
+
+def can_delete_transaction(detail):
+    return detail["clearance"] != "reconciled" and not (detail.get("split_allocation") or detail.get("posting_kind"))
 
 
 class LedgerWindow(Gtk.ApplicationWindow):
@@ -374,7 +390,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.older = None
         self.historical = False
         self.details = {}
-        self.table.load_ledger({"rows": [], "details": [], "ids": []}, [], self.account_type, quick=None, inline=None)
+        self.table.load_ledger({"rows": [], "details": [], "ids": []}, [], self.is_liability, quick=None, inline=None)
         self._update_account_view()
         self._update_ledger_visibility()
         self._transactions_selected([])
@@ -433,9 +449,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         return self.equity_register.identity
 
     @property
-    def account_type(self):
+    def is_liability(self):
         row = self.account_rows.get(self.app.account)
-        return row.info["type"].removesuffix(ARCHIVED_SUFFIX) if row else ""
+        return bool(row and row.info["is_liability"])
 
     @property
     def is_archived(self):
@@ -457,7 +473,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if identity is None and len(self.app.selected) == 1:
             identity = self.app.selected[0]
 
-        if identity in self.details and not self.details[identity]["transfer"]:
+        if self.has_account_ledger and identity in self.details and can_edit_transaction(self.details[identity]):
             self.app.request("ledger.edit_transaction", context={"transaction": identity, "inline": True})
 
     def start_edit(self, response):
@@ -517,7 +533,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         if editor := self.inline or self.quick:
             editor.set_categories(self.categories)
-            editor.set_account_type(self.account_type)
+            editor.set_liability(self.is_liability)
             if not editor.edit:
                 editor.balance.set_text(item.info["balance"])
 
@@ -586,6 +602,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         single = len(details) == 1
         linked = single and details[0]["transfer"]
         split_allocation = single and details[0].get("split_allocation", False)
+        posting = details[0].get("posting_kind") if single else None
         self.accounts.set_sensitive(available)
         self.table.set_busy(busy)
         self.filters.set_sensitive(self.inline is None)
@@ -595,12 +612,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.import_button.set_sensitive(available)
         self.transaction_form.set_enabled(available and account and not self.is_archived)
         self.edit.set_label("Edit Original Split…" if split_allocation else "Edit")
-        if linked:
+        if posting in POSTING_LABELS:
+            edit_help = POSTING_LABELS[posting][1]
+        elif linked:
             edit_help = "To change a linked transfer, delete it and record it again."
         elif split_allocation:
             edit_help = "Open the split that created this allocation."
         else:
-            edit_help = None
+            edit_help = "Edit the selected transaction." if single else "Select one transaction to edit."
 
         self.edit.set_tooltip_text(edit_help)
         self.more.set_sensitive(available and bool(details))
@@ -693,17 +712,22 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         action = command["action"]
         context = command.get("context", {})
-        if self.equity_id is not None and context.get("account") is None:
-            if action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}:
-                return False
-            if action == "ledger.archive" and not context.get("restore"):
-                return False
-            if action == "ledger.account" and context.get("editing"):
-                return False
-            if action == "files.export" and context.get("mode") == "qfx":
-                return False
-            if action == "reports.run" and context.get("mode") in {"balance", "breakdown"} and not context.get("all"):
-                return False
+        account = context.get("account")
+        if account is None and self.equity_id is None:
+            account = self.app.account
+
+        target = self.account_rows.get(account)
+        mode = context.get("mode")
+        if action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}:
+            return target is not None
+        if action == "ledger.archive" and not context.get("restore"):
+            return target is not None and not target.info["type"].endswith(ARCHIVED_SUFFIX)
+        if action == "ledger.account" and context.get("editing"):
+            return target is not None
+        if action == "files.export" and mode in {"current", "qfx"}:
+            return target is not None or (mode == "current" and self.equity_id is not None and account is None)
+        if action == "reports.run" and mode in {"balance", "breakdown"} and not context.get("all"):
+            return target is not None
 
         if action == "equity.register":
             return bool(self.equity_rows)
@@ -715,7 +739,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             return self.can_transfer
 
         if action == "ledger.edit_transaction":
-            return len(details) == 1 and not details[0]["transfer"]
+            return len(details) == 1 and can_edit_transaction(details[0])
 
         if action == "assets.details":
             return len(details) == 1 and details[0].get("asset_transaction", False)
@@ -724,7 +748,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             return len(details) == 1
 
         if action == "ledger.delete_transactions":
-            return bool(details) and not any(item.get("split_allocation", False) for item in details)
+            return bool(details) and all(can_delete_transaction(item) for item in details)
 
         if action in MORE_ACTIONS:
             if not details:
@@ -738,13 +762,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
             if action == "ledger.flags":
                 flags = context.get("flags", {})
-                changes_state = "state" in flags
-                affects_reconciliation = changes_state or "clearance" in flags
-                return all(
-                    (not affects_reconciliation or item["clearance"] != "reconciled")
-                    and (not changes_state or not (item["transfer"] or item.get("split_allocation", False)))
-                    for item in details
-                )
+                if "state" in flags:
+                    return all(can_delete_transaction(item) and not item["transfer"] for item in details)
+                if "clearance" in flags:
+                    return all(item["clearance"] != "reconciled" for item in details)
 
         return True
 
@@ -803,7 +824,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
             existing = set(ledger["ids"])
             selection = [revealed] if revealed is not None else [item for item in self.app.selected if item in existing]
-            self.table.load_ledger(ledger, selection, self.account_type, quick=self.quick if row else None,
+            self.table.load_ledger(ledger, selection, self.is_liability, quick=self.quick if row else None,
                 inline=self.inline)
             if revealed in existing:
                 self.table.focus_row(ledger["ids"].index(revealed))
