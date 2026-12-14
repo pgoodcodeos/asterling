@@ -8,40 +8,26 @@ from asterling_finance.database import Database
 from tests.unittest_support import make_load_tests, raises
 
 
-def test_v9_migration_creates_validated_budget_table_and_preserves_backup(tmp_path):
-    path = tmp_path / "v9.db"
-    with closing(Database(path)) as database:
-        with database.connection.atomic():
-            database.connection.execute("INSERT INTO categories(name) VALUES ('Migration Test')")
-            category = database.connection.execute(
-                "SELECT id FROM categories WHERE name='Migration Test'"
-            ).fetchone()[0]
-            database.connection.execute("DROP TABLE monthly_budgets")
-            database.connection.execute("PRAGMA user_version=9")
-
-    Database.validate_existing(path)
-    with closing(Database(path, initialize=False)) as migrated:
-        assert migrated.schema_version == 10
-        assert migrated.connection.execute("PRAGMA table_info(monthly_budgets)").fetchall()
-        assert [row[2] for row in migrated.connection.execute(
-            "PRAGMA index_info(monthly_budgets_category_month)"
-        )] == ["category_id", "month"]
-        migrated.connection.execute("INSERT INTO monthly_budgets VALUES ('2026-01', ?, 0)", (category,))
+def test_monthly_budget_table_enforces_constraints_and_indexes_categories(tmp_path):
+    with closing(Database(tmp_path / "budgets.db")) as database:
+        db = database.connection
+        category = db.execute("INSERT INTO categories(name) VALUES ('Groceries')").lastrowid
+        assert [row[2] for row in db.execute("PRAGMA index_info(monthly_budgets_category_month)")] == [
+            "category_id", "month",
+        ]
+        db.execute("INSERT INTO monthly_budgets VALUES ('2026-01', ?, 0)", (category,))
         for month in ("0000-01", "2026-00", "2026-13", "2026-1", "2026-01x"):
             with raises(sqlite3.IntegrityError):
-                migrated.connection.execute("INSERT INTO monthly_budgets VALUES (?, ?, 1)", (month, category))
+                db.execute("INSERT INTO monthly_budgets VALUES (?, ?, 1)", (month, category))
+
         with raises(sqlite3.IntegrityError):
-            migrated.connection.execute("INSERT INTO monthly_budgets VALUES ('2026-02', ?, -1)", (category,))
+            db.execute("INSERT INTO monthly_budgets VALUES ('2026-02', ?, -1)", (category,))
+
         with raises(sqlite3.IntegrityError):
-            migrated.connection.execute("INSERT INTO monthly_budgets VALUES ('2026-02', 999999, 1)")
-
-    backup, = tmp_path.glob("v9.db.before-upgrade-*.bak")
-    with closing(sqlite3.connect(backup)) as original:
-        assert original.execute("PRAGMA user_version").fetchone()[0] == 9
-        assert not original.execute("SELECT 1 FROM sqlite_master WHERE name='monthly_budgets'").fetchone()
+            db.execute("INSERT INTO monthly_budgets VALUES ('2026-02', 999999, 1)")
 
 
-def test_v10_validation_rejects_a_monthly_budget_table_without_its_category_foreign_key(tmp_path):
+def test_current_schema_rejects_a_monthly_budget_table_without_its_category_foreign_key(tmp_path):
     path = tmp_path / "damaged.db"
     with closing(Database(path)) as database, database.connection.atomic():
         database.connection.execute("DROP TABLE monthly_budgets")

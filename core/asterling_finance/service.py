@@ -21,9 +21,9 @@ from .database import SQLITE_BATCH_SIZE, Database
 from .documents import DocumentLedger
 from .ledger_queries import (ACTIVE_ACCOUNT_IDS, LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES,
     LedgerQueries, build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
-from .models import (ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, LEGACY_ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES,
-    Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction, TransactionRule, TransactionSplit,
-    cents_to_decimal)
+from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET,
+    SYSTEM_CATEGORY_NAMES, Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction,
+    TransactionRule, TransactionSplit, cents_to_decimal)
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
 from .transaction_import import ImportBatch, ImportDocument, ImportedTransaction, ImportPreview, ImportResult
 
@@ -46,7 +46,6 @@ ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 TRANSACTION_STATES = frozenset({"posted", "pending", "voided"})
 EDITABLE_CLEARANCE_STATES = frozenset({"", "cleared"})
 ACCOUNT_TYPE_BY_NAME = {account_type.casefold(): account_type for account_type in (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES)}
-ACCOUNT_TYPE_BY_NAME.update((name.casefold(), account_type) for name, account_type in LEGACY_ASSET_ACCOUNT_TYPES.items())
 
 
 def _id_batches(ids: Iterable[int]) -> Iterable[list[int]]:

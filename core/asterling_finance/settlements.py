@@ -48,7 +48,7 @@ def _available(db, predicate, params):
         ORDER BY payment_date DESC,id DESC,receipt_id DESC""", params).fetchall()
 
 
-def _fund(db, event, *, source=None, receipt=None, migrating=False):
+def _fund(db, event, *, source=None, receipt=None):
     """Associate a use of funds with the latest available sources, in exact cents."""
     activity = event["activity"]
     if activity in {"payment", "credit", "writeoff"}:
@@ -67,10 +67,6 @@ def _fund(db, event, *, source=None, receipt=None, migrating=False):
         lots = _available(db, location + " AND (p.payment_date,p.id)<(?,?)",
             (*args, event["payment_date"], event["id"]))
     remaining = abs(event["amount"])
-    if migrating and event["reverses"]:
-        # Older books could reverse a payment against another receipt. Preserve
-        # the actual posted document and show that discrepancy in review.
-        lots.sort(key=lambda lot: lot["receipt_id"] != event["reverses"])
     for lot in lots:
         if receipt is not None and lot["receipt_id"] != receipt:
             continue
@@ -83,15 +79,6 @@ def _fund(db, event, *, source=None, receipt=None, migrating=False):
     if on_document:
         raise ValueError("Cannot release more than was paid on the document by this date.")
     raise ValueError("Insufficient unapplied funds on this date or a later date.")
-
-
-def backfill_funding(db):
-    outgoing = None
-    for row in db.execute("""SELECT * FROM document_payments WHERE activity NOT IN ('payment','credit','writeoff')
-            ORDER BY payment_date,id"""):
-        source = outgoing if row["activity"] == "move_in" else None
-        _fund(db, row, source=source, migrating=True)
-        outgoing = row["id"] if row["activity"] == "move_out" else None
 
 
 class SettlementMixin:
@@ -349,14 +336,6 @@ class SettlementMixin:
 
     def payment_review(self, start, end, documents, advances):
         """Show ambiguous receipts even when statement and control account totals agree."""
-        for row in self.db.connection.execute("""SELECT p.party,p.payment_date,t.id,a.name,SUM(f.amount) AS amount
-                FROM payment_funding f JOIN document_payments p ON p.id=f.event_id
-                JOIN transactions t ON t.transfer_group=p.transfer_group AND t.account_id!=p.ledger_account_id
-                JOIN accounts a ON a.id=t.account_id
-                WHERE p.activity='reversal' AND p.reverses!=f.receipt_id AND p.payment_date<=?
-                GROUP BY p.id""", (end.isoformat(),)):
-            yield ("Review past reversal", row["name"], row["payment_date"],
-                f'{row["party"]} · reversal used a different receipt', cents_to_dollars(row["amount"]), str(row["id"]))
         for row in advances:
             yield ("Unapplied funds", row["party"], "", "Customer" if row["kind"] == "invoice" else "Vendor",
                 cents_to_dollars(row["balance"]), "")
