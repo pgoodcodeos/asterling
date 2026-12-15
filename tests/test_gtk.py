@@ -22,7 +22,7 @@ except (ImportError, ValueError):
 Gtk = None
 if gi is not None and find_spec("asterling_gtk") is not None:
     from asterling_gtk.app import FinanceApplication
-    from asterling_gtk.ledger import LedgerWindow
+    from asterling_gtk.ledger import DEFAULT_SIDEBAR_WIDTH, LedgerWindow
     from asterling_gtk.ledger_table import LedgerEntry
     from asterling_gtk.user_guide import UserGuide, guide_blocks, inline_markup
     from asterling_gtk.widgets import date_entry
@@ -723,7 +723,7 @@ class GtkTests(unittest.TestCase):
         settings = Gtk.Settings.get_default()
         original = settings.get_property("gtk-font-name")
         self.addCleanup(settings.set_property, "gtk-font-name", original)
-        for font in ("Sans 18", "Sans 24"):
+        for font in ("Sans 18", "Sans 24", "DejaVu Sans 24"):
             with self.subTest(font=font):
                 settings.set_property("gtk-font-name", font)
                 response = self.open_workflow("equity.register", equity=partner)
@@ -743,7 +743,7 @@ class GtkTests(unittest.TestCase):
                 actions.popdown()
                 self.settle()
 
-    def test_empty_equity_register_adapts_the_sidebar_when_resized(self):
+    def test_empty_equity_register_adapts_sidebar_to_font_and_window_size(self):
         window = self.app.window
         session = self.app.session
         session.service.business.configure("Studio")
@@ -755,10 +755,32 @@ class GtkTests(unittest.TestCase):
         window.present()
         self.open_workflow("equity.register", equity=1)
         self.settle()
-        self.assertFalse(window.sidebar.get_visible())
-        window.set_default_size(1300, 600)
+        self.assertFalse(window.sidebar_pane.get_visible())
+
+        settings.set_property("gtk-font-name", "Sans 14")
         self.settle()
-        self.assertTrue(window.sidebar.get_visible())
+        self.assertTrue(window.sidebar_pane.get_visible())
+        settings.set_property("gtk-font-name", "Sans 24")
+        self.settle()
+        self.assertFalse(window.sidebar_pane.get_visible())
+
+        narrow_width = window.get_width()
+        orientation = Gtk.Orientation.HORIZONTAL
+        sidebar_width = max(DEFAULT_SIDEBAR_WIDTH, window.sidebar.measure(orientation, -1)[0])
+        required = window.equity_register.measure(orientation, -1)[0] + sidebar_width
+        frame_width = window.get_surface().get_width() - narrow_width
+        # Exercise the surface callback when the scroll adjustment provides no resize notification.
+        adjustment = window.equity_register.scroll.get_hadjustment()
+        adjustment.handler_block_by_func(window._adapt_layout)
+        try:
+            window.set_size_request(required + frame_width, -1)
+            self.settle()
+        finally:
+            adjustment.handler_unblock_by_func(window._adapt_layout)
+
+        self.assertGreater(window.get_width(), narrow_width)
+        self.assertGreaterEqual(window.get_width(), required)
+        self.assertTrue(window.sidebar_pane.get_visible())
 
     def test_equity_register_opens_at_latest_entry_and_pages_back(self):
         session = self.app.session
