@@ -19,6 +19,7 @@ class EquityRegister(Gtk.Box):
         self.balance = label("")
         self.balance.add_css_class("heading")
         self.balance.add_css_class("money")
+        self.balance.set_wrap(True)
         self.balance.set_tooltip_text("Includes posted entries.")
         heading.append(self.balance)
         self.menu = Gio.Menu()

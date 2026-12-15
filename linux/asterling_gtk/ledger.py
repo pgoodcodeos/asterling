@@ -12,9 +12,11 @@ from .widgets import button, inset, label, scroller
 
 ACCOUNT_TYPE_ORDER = ("Checking", "Savings", "Cash", "Credit Card", "Loan", "Other")
 ARCHIVED_SUFFIX = " · Archived"
+DEFAULT_SIDEBAR_WIDTH = 250
 MORE_ACTIONS = {"ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"}
 LEDGER_CSS = """
     .money { font-feature-settings: "tnum"; }
+    menubar > item { padding-left: 4px; padding-right: 4px; }
     .account-form {
         padding: 16px;
         border-radius: 12px;
@@ -104,12 +106,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         header = Gtk.HeaderBar()
         self.set_titlebar(header)
         self.sidebar_choice = None
-        self.adapting_sidebar = False
         self.layout_source = 0
-        self.sidebar_minimum = 250
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
             tooltip_text="Show Accounts")
-        self.sidebar_toggle.connect("toggled", self._toggle_sidebar)
         header.pack_start(self.sidebar_toggle)
         self.title = label("ASterling Finance")
         self.title.add_css_class("title")
@@ -127,14 +126,18 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.menu = Gtk.PopoverMenuBar.new_from_model(Gio.Menu())
         self.root.append(self.menu)
         self.set_child(self.root)
-        panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=250, vexpand=True)
-        self.book_stack = Gtk.Stack(vexpand=True)
+        panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=DEFAULT_SIDEBAR_WIDTH, vexpand=True)
+        self.book_stack = Gtk.Stack(hhomogeneous=False, vexpand=True)
         self.welcome = self._welcome()
         self.book_stack.add_child(self.welcome)
         self.book_stack.add_child(panes)
         self.root.append(self.book_stack)
         self.book_panes = panes
+        # Hiding the pane keeps the sidebar itself measurable.
         self.sidebar = self._sidebar()
+        self.sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.sidebar_pane.append(self.sidebar)
+        self.sidebar_toggle_handler = self.sidebar_toggle.connect("toggled", self._toggle_sidebar)
         self.ledger_stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         self.no_accounts = self._no_accounts()
         self.account_ledger = self._ledger()
@@ -142,13 +145,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.ledger_stack.add_child(self.no_accounts)
         self.ledger_stack.add_child(self.account_ledger)
         self.ledger_stack.add_child(self.equity_register)
-        panes.set_start_child(self.sidebar)
+        panes.set_start_child(self.sidebar_pane)
         panes.set_end_child(self.ledger_stack)
         panes.set_resize_start_child(False)
         panes.set_shrink_start_child(False)
         self.table.scroll.get_hadjustment().connect("changed", self._adapt_layout)
         self.table.layout.on_resize = self._adapt_layout
         self.equity_register.scroll.get_hadjustment().connect("changed", self._adapt_layout)
+        self.connect_after("realize", self._watch_surface_layout)
         self.transaction_form = Gio.SimpleAction.new("new-transaction-form", None)
         self.transaction_form.connect("activate", lambda *_: self.app.request("ledger.new_transaction"))
         self.add_action(self.transaction_form)
@@ -166,10 +170,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         return False
 
-    def _toggle_sidebar(self, *_):
-        if not self.adapting_sidebar and hasattr(self, "sidebar"):
-            self.sidebar_choice = self.sidebar_toggle.get_active()
-            self.sidebar.set_visible(self.sidebar_choice)
+    def _toggle_sidebar(self, toggle):
+        self.sidebar_choice = toggle.get_active()
+        self.sidebar_pane.set_visible(self.sidebar_choice)
+
+    def _watch_surface_layout(self, *_):
+        # An empty register can resize without a scroll adjustment change.
+        self.get_surface().connect_object("layout", LedgerWindow._adapt_layout, self)
 
     def _adapt_layout(self, *_):
         if self.active_path and self.get_mapped() and not self.layout_source:
@@ -177,24 +184,28 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
     def _fit_layout(self):
         self.layout_source = 0
-        if self.get_mapped():
-            self._size_empty_entry()
-            if self.sidebar.get_visible():
-                self.sidebar_minimum = max(250, self.sidebar.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+        if not self.get_mapped():
+            return GLib.SOURCE_REMOVE
 
-            content_width = (self.equity_register.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
-                if self.equity_id is not None else self.table.layout.minimum_width + 40)
-            required = content_width + self.sidebar_minimum
-            fits = self.ledger_stack.get_visible_child() is self.no_accounts or self.get_width() >= required
-            visible = self.sidebar_choice if self.sidebar_choice is not None else fits
-            self.adapting_sidebar = True
-            try:
-                self.sidebar_toggle.set_active(visible)
-                self.sidebar.set_visible(visible)
-            finally:
-                self.adapting_sidebar = False
+        self._size_empty_entry()
+        if self.sidebar_choice is None:
+            visible = self._sidebar_fits()
+            if visible != self.sidebar_pane.get_visible():
+                with self.sidebar_toggle.handler_block(self.sidebar_toggle_handler):
+                    self.sidebar_toggle.set_active(visible)
+                self.sidebar_pane.set_visible(visible)
 
         return GLib.SOURCE_REMOVE
+
+    def _sidebar_fits(self):
+        if self.ledger_stack.get_visible_child() is self.no_accounts:
+            return True
+
+        orientation = Gtk.Orientation.HORIZONTAL
+        sidebar_width = max(DEFAULT_SIDEBAR_WIDTH, self.sidebar.measure(orientation, -1)[0])
+        content_width = (self.equity_register.measure(orientation, -1)[0]
+            if self.equity_id is not None else self.table.layout.minimum_width + 40)
+        return self.get_width() >= sidebar_width + content_width
 
     def _sidebar(self):
         sidebar = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10))

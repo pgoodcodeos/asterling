@@ -723,7 +723,7 @@ class GtkTests(unittest.TestCase):
         settings = Gtk.Settings.get_default()
         original = settings.get_property("gtk-font-name")
         self.addCleanup(settings.set_property, "gtk-font-name", original)
-        for font in ("Sans 18", "Sans 24"):
+        for font in ("Sans 18", "Sans 24", "DejaVu Sans 24"):
             with self.subTest(font=font):
                 settings.set_property("gtk-font-name", font)
                 response = self.open_workflow("equity.register", equity=partner)
@@ -743,22 +743,58 @@ class GtkTests(unittest.TestCase):
                 actions.popdown()
                 self.settle()
 
-    def test_empty_equity_register_adapts_the_sidebar_when_resized(self):
+    def test_empty_equity_register_adapts_sidebar_to_font_and_window_size(self):
         window = self.app.window
         session = self.app.session
         session.service.business.configure("Studio")
         window.update(session.dashboard({"account": self.app.account}), {})
         settings = Gtk.Settings.get_default()
         self.addCleanup(settings.set_property, "gtk-font-name", settings.get_property("gtk-font-name"))
-        settings.set_property("gtk-font-name", "Sans 24")
-        window.set_default_size(800, 600)
+        orientation = Gtk.Orientation.HORIZONTAL
+        register = window.equity_register
+        small_font, large_font = "Sans 14", "Sans 24"
+        settings.set_property("gtk-font-name", large_font)
         window.present()
         self.open_workflow("equity.register", equity=1)
         self.settle()
-        self.assertFalse(window.sidebar.get_visible())
-        window.set_default_size(1300, 600)
+        large_register_width = register.measure(orientation, -1)[0]
+        surface = window.get_surface()
+        wide_surface_width, surface_height = surface.get_width(), surface.get_height()
+        wide_width = window.get_width()
+
+        settings.set_property("gtk-font-name", small_font)
         self.settle()
-        self.assertTrue(window.sidebar.get_visible())
+        small_register_width = register.measure(orientation, -1)[0]
+        font_width_difference = large_register_width - small_register_width
+        self.assertGreater(font_width_difference, 0)
+        window.set_default_size(wide_surface_width - font_width_difference, surface_height)
+        self.settle()
+        narrow_width = window.get_width()
+        self.assertLess(narrow_width, wide_width)
+        # Put the available register width between the two measured minimums.
+        available_register_width = (small_register_width + large_register_width) // 2
+        window.sidebar.set_size_request(narrow_width - available_register_width, -1)
+        self.settle()
+        self.assertTrue(window.sidebar_pane.get_visible())
+
+        for font, sidebar_visible in ((large_font, False), (small_font, True), (large_font, False)):
+            with self.subTest(font=font):
+                settings.set_property("gtk-font-name", font)
+                self.settle()
+                self.assertEqual(window.get_width(), narrow_width)
+                self.assertEqual(window.sidebar_pane.get_visible(), sidebar_visible)
+
+        # Exercise the surface callback when the scroll adjustment provides no resize notification.
+        adjustment = register.scroll.get_hadjustment()
+        adjustment.handler_block_by_func(window._adapt_layout)
+        try:
+            window.set_default_size(wide_surface_width, surface_height)
+            self.settle()
+        finally:
+            adjustment.handler_unblock_by_func(window._adapt_layout)
+
+        self.assertGreater(window.get_width(), narrow_width)
+        self.assertTrue(window.sidebar_pane.get_visible())
 
     def test_equity_register_opens_at_latest_entry_and_pages_back(self):
         session = self.app.session
