@@ -327,7 +327,8 @@ def test_user_guide_is_available_before_opening_a_database():
             "Reconcile an account", "Monthly budgets", "Reports and small-business books",
             "Customers, vendors and statements",
             "Invoices, bills and sales tax", "Payments, advances and corrections",
-            "Adjustments, closing and accountant exports", "Track noncash assets", "Back up and restore",
+            "Adjustments, closing and accountant exports", "Track noncash assets", "Track individual property",
+            "Depreciate or dispose of tracked property", "Record account-level asset activity", "Back up and restore",
         ]
         assert "1. Choose File → Import File" in guide["topics"][1]["body"]
         assert "## " not in guide["detail"]
@@ -1075,7 +1076,93 @@ def test_contribution_guide_only_offers_available_workflows(desktop):
     add_account(desktop, "Laptop", kind="Tangible Asset")
     business.configure("Studio")
     treatment = open_form(desktop, "assets.owner_contribution")["fields"][0]
-    assert [option["value"] for option in treatment["options"]] == ["cash", "asset", "expense"]
+    assert [option["value"] for option in treatment["options"]] == ["cash", "asset", "tracked", "expense"]
+
+
+def test_tracked_asset_register_groups_events_and_reveals_ledger(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    equipment = add_account(desktop, "Computers", kind="Tangible Asset")
+    acquired = date.today()
+    purchase = desktop.service.add_transaction(bank, acquired, "Laptop", -2_500, "Equipment")
+    link = open_form(desktop, "property.acquire", link=True, transaction=purchase, account=bank)
+    register = submit(desktop, link, asset_account=str(equipment), classification="Computers")
+    asset = next(identity for identity in register["table"]["ids"] if identity and identity > 0)
+    assert register["title"] == "Computers · Assets"
+    assert any(row[0].strip() == "Acquisition" for row in register["table"]["rows"])
+    assert desktop.service.get_account(bank).balance == 7_500
+
+    collapsed = dispatch(desktop, "property.toggle", transaction=asset)
+    assert collapsed["table"]["ids"] == [asset]
+    expanded = dispatch(desktop, "property.toggle", transaction=asset)
+    transaction_row = next(identity for identity in expanded["table"]["ids"] if identity and identity < 0)
+    ledger = dispatch(desktop, "property.toggle", transaction=transaction_row)
+    assert ledger["reveal"] == -transaction_row
+    related = dispatch(desktop, "property.related", transaction=purchase)
+    assert asset in related["table"]["ids"]
+    filtered = submit(desktop, open_form(desktop, "property.filter"), query="unmatched")
+    assert filtered["table"]["ids"] == []
+
+
+def test_tracked_property_matches_existing_disposal_deposit(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    today = date.today()
+    service = desktop.service
+    purchase = service.add_transaction(bank, today, "Desk lamp", -2_500, "Office Supplies")
+    registered = submit(desktop, open_form(desktop, "property.acquire", link=True, transaction=purchase))
+    asset = next(identity for identity in registered["table"]["ids"] if identity and identity > 0)
+    deposit = service.add_transaction(bank, today, "Local sale", 950, "Uncategorized")
+
+    select = open_form(desktop, "property.link_disposal", transaction=deposit)
+    details = submit(desktop, select, asset=str(asset))
+    disposed = submit(desktop, details, proceeds="10.00", fees="0.50")
+
+    assert len(service.transactions(bank)) == 2
+    assert service.get_account(bank).balance == 8_450
+    assert service.property.for_transaction(deposit) == (asset,)
+    assert service.property.snapshot(asset).gain == 950
+    assert any(row[4] == "Disposed · Expensed" for row in disposed["table"]["rows"])
+
+
+def test_tracked_property_form_cannot_modify_another_book(desktop, tmp_path):
+    bank = add_account(desktop, "Checking", "100")
+    purchase = desktop.service.add_transaction(bank, date.today(), "Desk lamp", -2_500, "Office Supplies")
+    original = open_form(desktop, "property.acquire", link=True, transaction=purchase)
+    desktop.open(tmp_path / "second.db", create=True)
+    bank = add_account(desktop, "Checking", "100")
+    other_purchase = desktop.service.add_transaction(bank, date.today(), "Chair", -2_500, "Office Supplies")
+    assert other_purchase == purchase
+
+    with raises(ValueError, match="book changed"):
+        submit(desktop, original)
+    assert desktop.service.property.for_transaction(other_purchase) == ()
+
+
+def test_tracked_property_form_rejects_a_stale_same_window_edit(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    purchase = desktop.service.add_transaction(bank, date.today(), "Desk lamp", -2_500, "Office Supplies")
+    register = submit(desktop, open_form(desktop, "property.acquire", link=True, transaction=purchase))
+    assert register["refresh"] is True
+    button = next(button for button in register["buttons"] if button["action"] == "property.edit")
+    first = open_form(desktop, button["action"], **button["context"])
+    second = open_form(desktop, button["action"], **button["context"])
+    assert first["context"]["cancel_action"] == "property.return"
+
+    submit(desktop, second, name="Floor lamp")
+    with raises(ValueError, match="book changed"):
+        submit(desktop, first, description="Old form")
+    assert desktop.service.property.snapshot(button["context"]["asset"]).asset.name == "Floor lamp"
+
+
+def test_tracked_property_historical_view_hides_stale_correction_actions(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    purchase = desktop.service.add_transaction(bank, date.today(), "Desk lamp", -2_500, "Office Supplies")
+    register = submit(desktop, open_form(desktop, "property.acquire", link=True, transaction=purchase))
+    asset = next(identity for identity in register["table"]["ids"] if identity and identity > 0)
+    assert any(button["action"] == "property.unregister" for button in register["buttons"])
+
+    desktop.service.property.activity(asset, date.max, "note", memo="Future inventory check")
+    historical = dispatch(desktop, "property.return")
+    assert not any(button["action"] in {"property.unregister", "property.correct"} for button in historical["buttons"])
 
 
 def test_stale_equity_register_does_not_commit_a_reclassification(desktop):

@@ -299,7 +299,7 @@ class FinanceApplication(Gtk.Application):
 
         self.page_context = {key: response[key] for key in ("ledger_before", "ledger_through") if key in response}
         select_ledger = (
-            action == "ledger.account"
+            action in {"ledger.account", "property.transactions"}
             or (action == "ledger.archive" and requested.get("restore"))
             or (action == "dashboard" and requested.get("select_ledger"))
         )

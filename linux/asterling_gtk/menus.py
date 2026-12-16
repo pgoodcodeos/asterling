@@ -6,19 +6,20 @@ SECTIONS = {
         ["imports.file", "imports.undo"], ["files.export"],
         ["files.copy", "files.repair", "files.restore"], ["files.undo"],
     ],
-    "Accounts": [["ledger.account", "ledger.transfer", "equity.register"], ["ledger.archive", "ledger.delete_account"]],
+    "Accounts": [["ledger.account", "ledger.transfer", "equity.register"], ["property.register", "property.account", "property.acquire"], ["ledger.archive", "ledger.delete_account"]],
     "Transactions": [
         ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record", "equity.assign"],
         ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"], ["adjustments.post", "adjustments.reverse"],
         ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
         ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["assets.details", "ledger.attachment"],
+        ["property.acquire", "property.bulk", "property.link_activity", "property.link_disposal", "property.related"],
     ],
     "Reports": [
         ["profit", "cash_profit", "month_end", "owner_equity"],
         ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
         ["trial_balance", "general_ledger", "handoff.asset_rollforward",
             "handoff.marketplace_comparison", "handoff.accountant_package"],
-        ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"],
+        ["register", "rollforward", "tax"], ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"],
     ],
     "Manage": [
         ["manage.business", "manage.roles", "manage.marketplace", "parties.list", "billing.taxes"],
@@ -79,6 +80,18 @@ def command_groups(name, commands, details=(), *, business=True):
     return [sorted(group, key=lambda item: title_key(display_title(item, details))) for group in groups if group]
 
 
+def property_transaction_available(action, context, details):
+    if action == "property.acquire" and not context.get("link"):
+        return True
+    if len(details) != 1:
+        return False
+    if action == "property.related":
+        return True
+    detail = details[0]
+    return detail["state"] == "posted" and (action != "property.bulk"
+        or detail.get("split") or detail.get("split_allocation", False))
+
+
 def transaction_context_groups(identity, detail, count):
     def command(title, action, **context):
         return {"title": title, "action": action, "context": context}
@@ -94,6 +107,17 @@ def transaction_context_groups(identity, detail, count):
         editing.append(command("Asset Transaction Details…", "assets.details", transaction=identity))
     else:
         editing.append(command(split_title(detail), "ledger.split", transaction=identity))
+
+    if count == 1:
+        if state == "posted":
+            editing.extend([
+                command("Record as Asset…", "property.acquire", transaction=identity, link=True),
+                command("Link Activity to Existing Asset…", "property.link_activity", transaction=identity),
+                command("Link Disposal Proceeds…", "property.link_disposal", transaction=identity),
+            ])
+            if detail.get("split") or detail.get("split_allocation"):
+                editing.append(command("Link Multiple Assets…", "property.bulk", transaction=identity))
+        editing.append(command("Related Assets…", "property.related", transaction=identity))
 
     if count > 1:
         editing.append(command("Edit Selected Transactions…", "ledger.bulk"))

@@ -30,7 +30,7 @@ def _create_version_one(connection):
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 2
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 4
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
 

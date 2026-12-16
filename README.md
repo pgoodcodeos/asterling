@@ -15,6 +15,7 @@ ASterling Finance is a desktop ledger for personal and small-business bookkeepin
 - Manage customers and vendors, draft itemized invoices and bills, calculate sales tax by line, and print invoices and statements.
 - Allocate payments across documents, track advances, reverse returned payments, issue credits and refunds, and review overdue balances.
 - Review the trial balance and general ledger, post adjusting entries, lock accounting periods and export an accountant package.
+- Track individual property across shared accounts, link purchases to transaction splits, post book depreciation and record sales or trade-ins.
 - Back up and restore your local books and receipts together.
 
 ## Supported import formats

@@ -116,6 +116,14 @@ class WorkflowWindow(Gtk.Window):
         show_result = button(ROW_ACTION_TITLES.get(action, "Open Entry"), open_selected, classes=("suggested-action",))
         selection.bind_property("selected-item", show_result, "sensitive", GObject.BindingFlags.SYNC_CREATE,
             lambda _, row: row is not None and row.identity is not None)
+        if action == "property.toggle":
+            def update_label(*_):
+                row = selection.get_selected_item()
+                linked = row is not None and row.identity is not None and row.identity < 0
+                show_result.set_label("Show in Ledger" if linked else "Expand or Collapse Asset")
+
+            selection.connect("notify::selected-item", update_label)
+            update_label()
         return results, show_result
 
     def _append_actions(self, view, response, show_result):
@@ -126,8 +134,12 @@ class WorkflowWindow(Gtk.Window):
             actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
                 min_children_per_line=1, max_children_per_line=3)
 
+        def invoke(command):
+            if self.response is response and self.get_visible():
+                self.app.invoke(command)
+
         for item in commands:
-            control = button(item["title"], lambda command=item: self.app.invoke(command))
+            control = button(item["title"], lambda command=item: invoke(command))
             control.set_sensitive(item.get("enabled", True))
             actions.append(control)
 

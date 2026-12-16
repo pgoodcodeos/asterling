@@ -26,6 +26,9 @@ MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending"
     "Balance (debit positive)", "Book", "Statement", "Difference", "Opening Book Value", "Additions",
     "Depreciation / Amortization", "Disposals / Write-offs", "Other Change", "Closing Book Value",
     "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis",
+    "Acquisition Cost", "Adjusted Cost", "Accumulated Depreciation", "Impairment", "Book Value",
+    "Book Value Removed", "Gross Proceeds", "Selling Costs", "Book Gain or Loss", "Depreciation",
+    "Tax Basis", "Recorded Tax Depreciation", "Disposals", "Unassigned Movement",
     "Limit", "Spent", "Remaining"}
 CHART_TYPES = ("line", "bar", "pie")
 PROFIT_MODES = {"profit", "cash_profit"}

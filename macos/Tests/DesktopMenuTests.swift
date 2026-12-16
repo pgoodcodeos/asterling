@@ -28,7 +28,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 3], .transactions: [5, 8, 2, 5, 2, 7, 4], .reports: [4, 6, 5, 2, 3, 8, 1],
+        .accounts: [4, 3, 3], .transactions: [5, 8, 2, 5, 2, 7, 4, 5], .reports: [4, 6, 5, 3, 2, 3, 8, 1],
         .manage: [6, 6, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
@@ -64,4 +64,26 @@ import Testing
     let editGroup = try #require(grouped.groups(for: .transactions, details: details)
         .first { $0.contains { $0.action == "ledger.split" } })
     #expect(editGroup.last?.displayTitle(for: details) == "Split Transaction…")
+}
+
+@MainActor @Test func propertyLinkCommandsRequireEligibleLedgerSelection() {
+    let model = DesktopModel()
+    let newAsset = DesktopCommand(["action": "property.acquire", "title": "New Asset"])
+    let recordAsset = DesktopCommand(["action": "property.acquire", "title": "Record as Asset", "context": ["link": true]])
+    let bulk = DesktopCommand(["action": "property.bulk", "title": "Link Multiple Assets"])
+    let activity = DesktopCommand(["action": "property.link_activity", "title": "Link Activity"])
+    let related = DesktopCommand(["action": "property.related", "title": "Related Assets"])
+    let posted = LedgerDetails(["state": "posted"])
+    let allocation = LedgerDetails(["state": "posted", "split_allocation": true])
+    let pending = LedgerDetails(["state": "pending", "split": true])
+
+    #expect(model.commandAvailable(newAsset, for: []))
+    #expect(!model.commandAvailable(recordAsset, for: []))
+    #expect(!model.commandAvailable(recordAsset, for: [pending]))
+    #expect(model.commandAvailable(recordAsset, for: [posted]))
+    #expect(!model.commandAvailable(bulk, for: [posted]))
+    #expect(model.commandAvailable(bulk, for: [allocation]))
+    #expect(!model.commandAvailable(activity, for: [pending]))
+    #expect(!model.commandAvailable(activity, for: [posted, allocation]))
+    #expect(model.commandAvailable(related, for: [pending]))
 }

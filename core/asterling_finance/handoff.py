@@ -77,6 +77,34 @@ def asset_rollforward(ledger, start: date, end: date) -> ReportResult:
         for transaction in activity_rows:
             activity_by_account[transaction["account_id"]].record(transaction, first_day)
 
+        # Imported deposits, split purchases, trade allowances and refunds can
+        # reference the payment side. Classify only the allocated amount on
+        # the asset side and never sum an existing account-level anchor twice.
+        for transaction in ledger.connection.execute(
+            """SELECT e.account_id, t.transaction_date,
+                      CASE WHEN e.kind IN ('sale', 'return', 'other') THEN 'sale' ELSE 'purchase' END AS activity,
+                      CASE WHEN e.kind IN ('sale', 'return', 'other', 'refund') THEN -e.amount
+                           WHEN e.kind='acquisition' THEN e.amount - COALESCE((
+                               SELECT SUM(d.amount) FROM asset_events d WHERE d.asset_id=e.asset_id
+                                   AND d.kind='depreciation' AND d.transaction_id IS NULL), 0)
+                           ELSE e.amount END AS amount, NULL AS original_cost, NULL AS tax_basis
+               FROM asset_events e
+               JOIN transactions linked ON linked.id=e.transaction_id
+               LEFT JOIN split_transfer_links l ON l.transaction_id=linked.id
+                   AND (l.position=e.split_index OR e.split_index IS NULL)
+               JOIN transactions t ON t.id = CASE
+                   WHEN linked.account_id=e.account_id THEN linked.id
+                   WHEN linked.transfer_group IS NOT NULL THEN (
+                       SELECT peer.id FROM transactions peer WHERE peer.transfer_group=linked.transfer_group
+                           AND peer.account_id=e.account_id)
+                   ELSE l.counterpart_id END
+               WHERE e.account_id=t.account_id AND t.transaction_date<=? AND t.transaction_state='posted'
+                   AND e.kind IN ('acquisition', 'improvement', 'trade_allowance', 'refund', 'sale', 'return', 'other')
+                   AND NOT EXISTS (SELECT 1 FROM asset_transactions a WHERE a.transaction_id=t.id)""",
+            (end.isoformat(),),
+        ):
+            activity_by_account[transaction["account_id"]].record(transaction, first_day)
+
         rows = []
         for account_id, name in accounts:
             activity = activity_by_account[account_id]

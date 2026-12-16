@@ -4,6 +4,7 @@ from pathlib import Path
 from ..assets import ASSET_ACTIVITIES, ASSET_PURCHASE_ACCOUNT_TYPES, AssetValuation
 from ..models import (ASSET_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET, TANGIBLE_ASSET, cents_to_decimal,
     cents_to_dollars)
+from . import property as tracked_property
 from .equity import action_cash, equity_field
 from .ledger import transaction
 from .manage import action_owner_expense
@@ -44,6 +45,9 @@ def action_owner_contribution(session, values, context):
         if account_types.intersection(ASSET_ACCOUNT_TYPES):
             options.append(choice("asset", "Capitalize as an asset"))
 
+        if TANGIBLE_ASSET in account_types:
+            options.append(choice("tracked", "Contribute individually tracked property"))
+
         if any(role == "expense" for _, _, role in business.category_roles()):
             options.append(choice("expense", "Record as an expense"))
 
@@ -57,6 +61,9 @@ def action_owner_contribution(session, values, context):
     treatment = values["treatment"]
     if treatment == "asset":
         return action_record(session, {}, {**context, "activity": "contribution"})
+
+    if treatment == "tracked":
+        return tracked_property.action_acquire(session, {}, {**context, "method": "contribution", "contribution": True})
 
     if treatment == "expense":
         return action_owner_expense(session, {}, {**context, "contribution": True})

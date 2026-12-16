@@ -191,6 +191,14 @@ def _financial_position(ledger: BusinessLedger, through: date, snapshot: Journal
     equity = ()
     review_items = ()
     registers = posted_balances(ledger, through)
+    # Show the components of net tangible balances without including them twice in totals.
+    components = defaultdict(lambda: defaultdict(int))
+    for item in ledger.finance.property.snapshots(through):
+        if item.account_id is not None and not item.disposal:
+            amounts = components[item.account_id]
+            amounts["Adjusted cost"] += item.cost
+            amounts["Accumulated depreciation"] -= item.depreciation
+            amounts["Impairment"] -= item.impairment
     # Separate advances by party instead of offsetting them against other parties' open documents.
     if snapshot is not None:
         for advance in ledger.finance.documents.unapplied(through):
@@ -230,6 +238,13 @@ def _financial_position(ledger: BusinessLedger, through: date, snapshot: Journal
             side = "Assets"
 
         rows.append((side, section, account["name"], cents_to_dollars(balance)))
+        if account["id"] in components:
+            amounts = components[account["id"]]
+            unassigned = balance - sum(amounts.values())
+            if unassigned:
+                amounts["Unassigned balance"] = unassigned
+            rows.extend(("Asset detail", label, account["name"], cents_to_dollars(amount))
+                for label, amount in amounts.items() if amount or label == "Adjusted cost")
 
     if snapshot is not None:
         balances = snapshot.accounts
@@ -302,6 +317,10 @@ def _general_journal(entries: Iterable[JournalEntry]) -> ReportResult:
 
 
 def _cash_section(ledger: BusinessLedger, line: Row, start: str, end: str) -> str | None:
+    if line["asset_activity"] == "sale":
+        return "Asset Sale Proceeds"
+    if line["asset_activity"] == "purchase" and line["transfer_group"] is not None:
+        return "Capitalized Asset Purchases"
     if line["transfer_group"] is not None:
         role = line["counterpart_role"]
         kind = line["counterpart_type"]

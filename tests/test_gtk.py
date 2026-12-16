@@ -246,6 +246,35 @@ class GtkTests(unittest.TestCase):
         show_result.emit("clicked")
         self.app.request.assert_called_once_with("ledger.reveal", context={"transaction": 1})
 
+    def test_property_register_activates_assets_and_linked_events(self):
+        self.app.workflow.show_workflow({
+            "kind": "table", "title": "Asset Register",
+            "table": {"headers": ["Asset / Event"], "rows": [["Camera"], ["Details"], ["Purchase"]],
+                "ids": [5, None, -9], "action": "property.toggle"},
+        })
+        widgets = list(descendants(self.app.workflow))
+        table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
+        open_row = next(widget for widget in widgets
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Expand or Collapse Asset")
+        self.assertFalse(open_row.get_sensitive())
+
+        selection = table.get_model()
+        selection.select_item(0, False)
+        open_row.emit("clicked")
+        self.app.request.assert_called_once_with("property.toggle", context={"transaction": 5})
+
+        self.app.request.reset_mock()
+        selection.select_item(1, False)
+        self.assertFalse(open_row.get_sensitive())
+        table.emit("activate", 1)
+        self.app.request.assert_not_called()
+
+        selection.select_item(2, False)
+        self.assertEqual(open_row.get_label(), "Show in Ledger")
+        self.assertTrue(open_row.get_sensitive())
+        table.emit("activate", 2)
+        self.app.request.assert_called_once_with("property.toggle", context={"transaction": -9})
+
     def test_reconciliation_submit_requires_balanced_selection(self):
         self.app.workflow.show_workflow(
             {

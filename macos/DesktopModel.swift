@@ -175,6 +175,7 @@ struct Workflow: Identifiable {
 
         let mode = command.context["mode"] as? String ?? ""
         switch command.action {
+        case "property.account": return targetAccount()?.groupType == "Tangible Asset"
         case "ledger.delete_account", "ledger.undo_reconciliation", "imports.undo": return targetAccount() != nil
         case "ledger.archive" where command.context["restore"] as? Bool != true:
             return targetAccount()?.archived == false
@@ -386,7 +387,11 @@ struct Workflow: Identifiable {
 
         case "ledger.bulk": return !details.isEmpty
         case "assets.details": return single && details[0].assetTransaction
-        case "equity.assign": return single
+        case "property.acquire": return command.context["link"] as? Bool != true || (single && details[0].state == "posted")
+        case "property.bulk":
+            return single && details[0].state == "posted" && (details[0].split || details[0].splitAllocation)
+        case "property.link_activity", "property.link_disposal": return single && details[0].state == "posted"
+        case "equity.assign", "property.related": return single
         case "ledger.attachment":
             return single && (command.context["mode"] as? String == "add" || details[0].attachments > 0)
         case "ledger.flags":
@@ -583,11 +588,12 @@ struct Workflow: Identifiable {
             if response["accounts"] != nil { workflowRefresh = nil }
 
             let restoredAccount = action == "ledger.archive" && requestedContext["restore"] as? Bool == true
-            if previousPath != path || response["reveal"] != nil || action == "ledger.account" || restoredAccount {
+            if previousPath != path || response["reveal"] != nil || action == "ledger.account"
+                || action == "property.transactions" || restoredAccount {
                 equityRegister = nil
             }
 
-            if action == "ledger" || response["reveal"] != nil || previousPath != path
+            if action == "ledger" || action == "property.transactions" || response["reveal"] != nil || previousPath != path
                 || response["transaction_saved"] as? Bool == true
             {
                 ledgerNavigationRequest += 1

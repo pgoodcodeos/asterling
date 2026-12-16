@@ -76,6 +76,8 @@ def build(output: Path, identity: str, dmg: bool, *, unsigned_dmg: bool = False)
             f"{CORE_PACKAGE / 'billing.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'parties.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'asset_transactions.sql'}:asterling_finance", "--add-data",
+            f"{CORE_PACKAGE / 'tracked_assets.sql'}:asterling_finance", "--add-data",
+            f"{CORE_PACKAGE / 'asset_events.sql'}:asterling_finance", "--add-data",
             f"{CORE_PACKAGE / 'manual.md'}:asterling_finance", "--exclude-module", "PySide6", "--exclude-module",
             "PySide2", "--exclude-module", "PyQt6", "--exclude-module", "PyQt5", "--exclude-module", "tkinter",
             "--hidden-import", "matplotlib.backends.backend_agg", "--hidden-import", "matplotlib.backends.backend_pdf",

@@ -236,7 +236,9 @@ struct WorkflowView: View {
 
     private var workflowButtons: some View {
         ForEach(workflow.buttons) { command in
-            Button(command.title) { model.invoke(command) }.disabled(!command.enabled)
+            Button(command.title) {
+                if model.workflow?.id == workflow.id { model.invoke(command) }
+            }.disabled(!command.enabled)
         }
     }
 
@@ -281,6 +283,7 @@ struct WorkflowView: View {
             let result = draft.selected.first.flatMap { workflow.actionableRows.contains($0) ? $0 : nil }
             let title = switch action {
             case "ledger.reveal": "Show in Ledger"
+            case "property.toggle": (result ?? 0) < 0 ? "Show in Ledger" : "Expand or Collapse Asset"
             case "settlements.reverse": "Reverse Payment…"
             case "billing.tax": "Edit Tax Table…"
             default: "Open Entry"

@@ -24,6 +24,7 @@ from .ledger_queries import (ACTIVE_ACCOUNT_IDS, LEDGER_AMOUNT_BASE, SPLIT_CATEG
 from .models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, INTANGIBLE_ASSET,
     SYSTEM_CATEGORY_NAMES, Account, Attachment, ReconciliationPreview, ReportRequest, ReportResult, Transaction,
     TransactionRule, TransactionSplit, cents_to_decimal)
+from .property_register import PropertyRegister
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
 from .transaction_import import ImportBatch, ImportDocument, ImportedTransaction, ImportPreview, ImportResult
 
@@ -35,6 +36,7 @@ ACCOUNT_BALANCES = """
 # A classified business entry needs an explicit transfer designation before matching.
 TRANSFER_COUNTERPART_CATEGORY_FILTER = """
     NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM asset_events e WHERE e.transaction_id = t.id)
     AND (c.name = 'Transfer' OR (
         a.business_role IS NULL AND source.business_role IS NULL AND (
             (c.name = 'Loan Principal' COLLATE NOCASE AND 'Loan' IN (a.account_type, source.account_type))
@@ -71,6 +73,7 @@ class FinanceService:
     def __init__(self, database: Database):
         self.db = database
         self.assets = AssetLedger(self)
+        self.property = PropertyRegister(self)
         self.documents = DocumentLedger(self)
         self.business = BusinessLedger(self)
         self.budgets = MonthlyBudgets(self)
@@ -2243,7 +2246,8 @@ class FinanceService:
             )
         }
         transactions_by_account: dict[int, tuple[str, list[Transaction]]] = {}
-        recorded_assets = {row[0] for row in self.db.connection.execute("SELECT transaction_id FROM asset_transactions")}
+        recorded_assets = {row[0] for row in self.db.connection.execute(
+            "SELECT transaction_id FROM asset_transactions UNION ALL SELECT transaction_id FROM asset_events")}
         for account_name, transaction in self.search_transactions(include_archived=True):
             if (
                 transaction.transfer_group

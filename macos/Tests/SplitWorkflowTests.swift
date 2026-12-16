@@ -116,12 +116,28 @@ import Testing
     let contributionForm = try #require(model.workflow)
     let target = contributionForm.fields.first { $0["key"] as? String == "equity" }
     #expect(target?["value"] as? String == "2")
+
+    model.dismiss()
+    model.request("ledger.account", values: ["name": "Equipment", "type": "Tangible Asset", "balance": "0"])
+    try await settled()
+    let equipment = try #require(model.selectedAccount)
+    model.selectSidebarAccount(.equity(2))
+    try await settled()
+    model.request("property.register", context: ["account": equipment])
+    try await settled()
+    let register = try #require(model.workflow)
+    let transactions = try #require(register.buttons.first { $0.action == "property.transactions" })
+    model.invoke(transactions)
+    try await settled()
+    #expect(model.workflow == nil)
+    #expect(model.sidebarAccount == .ledger(equipment))
 }
 
 @MainActor @Test(arguments: [true, false]) func tableOpensTheSingleSelectedEntryWithReturn(ledgerStyle: Bool) throws {
     _ = NSApplication.shared
     var opened: Int?
-    let ids = Array(1...20)
+    let target = ledgerStyle ? 20 : -20
+    let ids = Array(1...19) + [target]
     let rowIDs = [NSNull() as Any] + ids.map { $0 as Any }
     let host = NSHostingView(rootView: NativeTable(
         data: ["headers": ["Date"], "rows": rowIDs.map { _ in ["2026-01-01"] }, "ids": rowIDs], focus: ids.last,
@@ -144,7 +160,7 @@ import Testing
         windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false,
         keyCode: 36))
     table.keyDown(with: enter)
-    #expect(opened == 20)
+    #expect(opened == target)
 }
 
 @MainActor @Test func mortgageSplitCanBeSavedAndReopenedFromItsDestinations() async throws {

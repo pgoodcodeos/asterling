@@ -684,6 +684,9 @@ class Classifications:
                       )
                       AND NOT EXISTS (
                           SELECT 1 FROM asset_transactions WHERE transaction_id = transactions.id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM asset_events WHERE transaction_id = transactions.id
                       )""",
                 (category_id, payee_id),
             )

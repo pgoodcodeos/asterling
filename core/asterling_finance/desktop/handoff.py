@@ -4,7 +4,7 @@ from datetime import date
 from io import TextIOWrapper
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from .. import business_reports, handoff
+from .. import business_reports, handoff, property_reports
 from ..business_reports import marketplace_accounts
 from ..cash_basis import CASH_BASIS_LIMITATION, CASH_BASIS_NOTE
 from ..models import ReportResult, dollars_to_cents
@@ -59,6 +59,8 @@ def accountant_package_reports(ledger, start: date, end: date) -> dict[str, Repo
             "month_end_review_exceptions.csv": ledger.month_end_review(start, end),
             "asset_rollforward.csv": handoff.asset_rollforward(ledger, start, end),
         }
+        if ledger.connection.execute("SELECT 1 FROM tracked_assets LIMIT 1").fetchone():
+            results.update(property_reports.accountant_schedules(ledger.finance, start, end))
         for kind, filename in (("invoice", "receivables_aging.csv"), ("bill", "payables_aging.csv")):
             report = ledger.finance.documents.aging_report(kind, end)
             if report.rows:
