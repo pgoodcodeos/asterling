@@ -49,6 +49,14 @@ G_DEBUG=fatal-criticals GSK_RENDERER=cairo PYTHONPATH=core:linux .venv/bin/pytho
 
 On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK command with `xvfb-run -a env`.
 
+## Property register
+
+Schema 4 includes `tracked_assets` and `asset_events` and upgrades the schema 3 preview in place after creating a safety backup. Opening a version 1 or 2 book creates an upgrade backup and leaves existing activity unassigned. Keep the SQL resources in the Python package and both platform builds. Database copies preserve all links. Statement imports are matched explicitly after import.
+
+Use `FinanceService.property` for individual tangible assets. The existing `FinanceService.assets` posts account-level entries, including intangible activity. Each register event allocates an amount to a posting or split, or describes an opening allocation or nonfinancial action. Use integer cents and run compound writes inside the connection's atomic context. Query snapshots by date for historical reports. The ledger holds net balances and the register supplies the cost, depreciation and impairment breakdown.
+
+Exercise migration, transfer peers, locked periods, split allocations, correction rollback, repeated scheduling and dated reports with the `tests/test_property_*.py` suites. Desktop commands are shared by the Swift and GTK clients.
+
 ## macOS release images
 
 Build on the target architecture with macOS 15 or later and Python 3.13 linked against OpenSSL 3. If the active Command Line Tools SDK lacks the SwiftUI macro plugin, build with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.

@@ -6,7 +6,7 @@ from asterling_finance import __version__
 
 from .equity_register import EquityRegister
 from .ledger_table import LedgerTable, POSTING_LABELS
-from .menus import command_groups, display_title, split_title, transaction_context_groups
+from .menus import command_groups, display_title, property_transaction_available, split_title, transaction_context_groups
 from .quick_entry import QuickEntry
 from .widgets import button, inset, label, scroller
 
@@ -437,9 +437,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
         restore = row.info["type"].endswith(ARCHIVED_SUFFIX)
         menu, actions = Gio.Menu(), Gio.SimpleActionGroup()
         for key, title, action, extra in (
+            ("assets", "View Assets…", "property.register", {}),
             ("edit", "Edit Account…", "ledger.account", {"editing": True}),
             ("archive", "Restore Account…" if restore else "Archive Account…", "ledger.archive", {"restore": restore}),
         ):
+            if key == "assets" and row.info["type"].removesuffix(ARCHIVED_SUFFIX) != "Tangible Asset":
+                continue
+
             item = Gio.SimpleAction.new(key, None)
             item.connect("activate", lambda _, __, name=action, context=extra:
                 self.app.request(name, context={"account": account, **context}))
@@ -729,6 +733,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         target = self.account_rows.get(account)
         mode = context.get("mode")
+        if action == "property.account":
+            return target is not None and target.info["type"].removesuffix(ARCHIVED_SUFFIX) == "Tangible Asset"
         if action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}:
             return target is not None
         if action == "ledger.archive" and not context.get("restore"):
@@ -754,6 +760,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         if action == "assets.details":
             return len(details) == 1 and details[0].get("asset_transaction", False)
+
+        if action in {"property.acquire", "property.related", "property.bulk", "property.link_activity",
+                "property.link_disposal"}:
+            return property_transaction_available(action, context, details)
 
         if action == "equity.assign":
             return len(details) == 1

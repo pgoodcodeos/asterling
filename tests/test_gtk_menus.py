@@ -12,8 +12,8 @@ if find_spec("asterling_gtk") is not None:
 @unittest.skipIf(find_spec("asterling_gtk") is None, "The Linux frontend is required")
 class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
-        expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3],
-            "Transactions": [5, 8, 2, 5, 2, 7, 4], "Reports": [4, 6, 5, 2, 3, 8, 1],
+        expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3, 3],
+            "Transactions": [5, 8, 2, 5, 2, 7, 4, 5], "Reports": [4, 6, 5, 3, 2, 3, 8, 1],
             "Manage": [6, 6, 2, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
@@ -63,3 +63,23 @@ class GtkMenuTests(unittest.TestCase):
                 self.assertEqual("Void…" in destructive_titles, state != "voided")
                 for group in groups[:-1]:
                     self.assertFalse(any(item["title"].startswith(("Delete", "Void")) for item in group))
+
+    def test_property_actions_target_one_posted_transaction_and_require_allocations_for_bulk(self):
+        from asterling_gtk.menus import property_transaction_available
+
+        posted = {"clearance": "", "reviewed": False, "tax": False, "state": "posted",
+            "split_allocation": True}
+        pending = {**posted, "state": "pending"}
+        linked = {"property.acquire", "property.bulk", "property.link_activity", "property.link_disposal"}
+        for detail, count, expected in ((posted, 1, linked | {"property.related"}),
+                (pending, 1, {"property.related"}), (posted, 2, set())):
+            with self.subTest(detail=detail, count=count):
+                editing = transaction_context_groups(42, detail, count)[0]
+                commands = {item["action"]: item for item in editing if item["action"].startswith("property.")}
+                self.assertEqual(set(commands), expected)
+                for action, item in commands.items():
+                    self.assertEqual(item["context"]["transaction"], 42)
+                    self.assertTrue(property_transaction_available(action, item["context"], [detail]))
+        self.assertFalse(property_transaction_available("property.bulk", {}, [{**posted, "split_allocation": False}]))
+        self.assertFalse(property_transaction_available("property.acquire", {"link": True}, [pending]))
+        self.assertTrue(property_transaction_available("property.acquire", {}, []))

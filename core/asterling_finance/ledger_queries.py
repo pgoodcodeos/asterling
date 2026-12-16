@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 
 # Match the quotient and remainder used by ledger_totals.sql.
 LEDGER_AMOUNT_BASE = 1_000_000_000
+# Matched deposits and trade allowances must follow the same exclusion as
+# conventional asset sales in category-based income and spending reports.
+ORDINARY_ACTIVITY = """NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM asset_events e WHERE e.transaction_id = t.id
+        AND e.kind IN ('sale', 'return', 'other', 'trade_in', 'trade_allowance', 'settlement'))"""
 ACTIVE_ACCOUNT_IDS = "SELECT id FROM accounts WHERE is_archived = 0"
 SPLIT_CATEGORY_NAMES = """(
     SELECT GROUP_CONCAT(name, char(31)) FROM (
@@ -125,7 +130,7 @@ class LedgerQueries:
                 WHERE t.account_id IN ({account_filter}) AND {REPORT_AMOUNT} {operator} 0
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
-                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+                  AND {ORDINARY_ACTIVITY}
                   {date_filter}
                 GROUP BY {name_column} ORDER BY {name_column} DESC""",
             parameters,
@@ -337,7 +342,7 @@ class LedgerQueries:
                   AND t.transaction_date BETWEEN ? AND ?
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
-                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+                  AND {ORDINARY_ACTIVITY}
                 GROUP BY month ORDER BY month""",
             (*ids, start.isoformat(), end.isoformat()),
         )
@@ -359,7 +364,7 @@ class LedgerQueries:
                   AND t.transaction_date BETWEEN ? AND ? AND {REPORT_AMOUNT} < 0
                   AND t.transaction_state != 'voided'
                   AND c.is_system = 0
-                  AND NOT EXISTS (SELECT 1 FROM asset_transactions asset WHERE asset.transaction_id = t.id)
+                  AND {ORDINARY_ACTIVITY}
                 GROUP BY month, c.id ORDER BY month, c.id DESC""",
             (*ids, start.isoformat(), end.isoformat()),
         )

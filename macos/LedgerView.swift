@@ -75,6 +75,11 @@ struct LedgerView: View {
                                     account.archived ? "\(account.name) · Archived" : account.name,
                                     balance: account.balance
                                 ).tag(SidebarAccount.ledger(account.id)).contextMenu {
+                                    if account.groupType == "Tangible Asset" {
+                                        Button("View Assets…") {
+                                            model.request("property.register", context: ["account": account.id])
+                                        }
+                                    }
                                     Button("Edit Account…") {
                                         model.request(
                                             "ledger.account", context: ["editing": true, "account": account.id])

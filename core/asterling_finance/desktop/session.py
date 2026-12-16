@@ -13,14 +13,14 @@ from ..error_reporting import report_exception
 from ..models import ASSET_ACCOUNT_TYPES, SYSTEM_CATEGORY_NAMES, Account, cents_to_dollars
 from ..service import FinanceService
 from . import (adjustments, assets, billing, controls, documents, equity, files, handoff, imports, ledger, manage,
-    parties, reports, settlements)
+    parties, property, reports, settlements)
 from .menu import DATABASE_OPTIONAL_ACTIONS, menus
 from .views import LEDGER_HEADERS, STATUSES, ledger_row, private_output, table
 
 DOMAINS = {"billing": billing, "parties": parties, "settlements": settlements,
     "adjustments": adjustments, "controls": controls, "documents": documents, "handoff": handoff,
     "assets": assets, "equity": equity, "files": files, "imports": imports, "ledger": ledger,
-    "manage": manage, "reports": reports}
+    "manage": manage, "property": property, "reports": reports}
 LAST_DATABASE_PATH = DEFAULT_DATABASE.with_name("last-database.json")
 STARTUP_DATABASE_PATH = DEFAULT_DATABASE.with_name("startup-database.json")
 DATABASE_HISTORY_PATH = DEFAULT_DATABASE.with_name("database-history.json")
@@ -84,10 +84,12 @@ class Session:
         self.report = None
         self.business_report = None
         self.report_view = None
+        self.property_view = {}
         self._temporary = TemporaryDirectory(prefix="asterling-")
         self.temporary = Path(self._temporary.name)
         self.undo_version = None
         self.undo_path = None
+        self.edit_generation = 0
         self.ledger_page_size = ledger_page_size
 
     def open(self, path=DEFAULT_DATABASE, *, create=False, business_name="", remember=False):
@@ -309,6 +311,7 @@ class Session:
 
         self.discard_undo()
         self.database = self.service = self.import_plan = None
+        self.property_view = {}
         self.report = self.business_report = self.report_view = None
 
     def shutdown(self):
@@ -324,11 +327,19 @@ class Session:
         backup = self.database.restore_from(path)
         self.book_token = uuid4().hex
         self.discard_undo()
+        self.property_view = {}
         self.import_plan = self.report = self.business_report = self.report_view = None
         return backup
 
+    def asset_revision(self):
+        return [self.book_token, self.version(), self.edit_generation]
+
+    def _check_asset_revision(self, revision, current):
+        if revision is not None and revision != current:
+            raise ValueError("The book changed while this form was open. Cancel and reopen the form.")
+
     @contextmanager
-    def edit(self, *, expected_version=None):
+    def edit(self, *, expected_version=None, asset_revision=None):
         version = self.version()
         if expected_version is not None and expected_version != version:
             raise ValueError("Another window changed this database. Cancel the edit and reopen the form.")
@@ -339,9 +350,11 @@ class Session:
 
             # Another connection can write between taking the backup and acquiring the write lock.
             with self.database.connection.atomic():
-                if version != self.version():
+                current_version = self.version()
+                if version != current_version:
                     raise ValueError("Another window changed this database. Refresh and try again.")
 
+                self._check_asset_revision(asset_revision, [self.book_token, current_version, self.edit_generation])
                 changes = self.database.connection.total_changes
                 yield
                 changed = self.database.connection.total_changes != changes
@@ -353,6 +366,7 @@ class Session:
             self.remove_undo_file(staged)
             return
 
+        self.edit_generation += 1
         self.discard_undo()
         self.undo_version = version
         self.undo_path = staged
@@ -506,6 +520,11 @@ class Session:
 
         if domain in {"billing", "parties", "settlements", "documents", "controls", "handoff", "adjustments"}:
             self.service.business.require_configured()
+        property_workflow = domain == "property"
+        revision = None
+        if property_workflow or action == "assets.owner_contribution":
+            revision = self.asset_revision()
+            self._check_asset_revision(context.get("asset_revision"), revision)
         try:
             if domain == "settlements" or action in {"documents.new", "documents.setup", "documents.payment",
                     "documents.credit", "documents.apply_existing", "controls.lock", "parties.edit"}:
@@ -515,7 +534,12 @@ class Session:
         except sqlite3.IntegrityError as exc:
             if "accounting period is locked" in str(exc):
                 raise ValueError("This entry affects a locked period. Reopen it under Manage → Accounting Periods.") from exc
-            if str(exc).startswith(("Posted document", "Transaction precedes", "Journal adjustment")):
+            if str(exc).startswith(("Posted document", "Transaction precedes", "Journal adjustment",
+                    "Correct the linked asset", "Reopen the locked accounting period", "This account has tracked")):
                 raise ValueError(str(exc)) from exc
             raise
+        if revision is not None and result and result["kind"] == "form" and result["action"].startswith("property."):
+            result["context"]["asset_revision"] = revision
+        if property_workflow and result and self.edit_generation != revision[-1]:
+            result["refresh"] = True
         return result if result is not None else {"kind": "refresh"}

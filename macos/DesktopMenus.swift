@@ -12,7 +12,11 @@ enum DesktopMenuLayout: String, CaseIterable {
     private var sections: [[String]] {
         switch self {
         case .accounts:
-            return [["ledger.account", "ledger.transfer", "equity.register"], ["ledger.archive", "ledger.delete_account"]]
+            return [
+                ["ledger.account", "ledger.transfer", "equity.register"],
+                ["property.register", "property.account", "property.acquire"],
+                ["ledger.archive", "ledger.delete_account"]
+            ]
         case .transactions:
             return [
                 ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record",
@@ -21,7 +25,8 @@ enum DesktopMenuLayout: String, CaseIterable {
                 ["adjustments.post", "adjustments.reverse"],
                 ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
                 ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
-                ["assets.details", "ledger.attachment"]
+                ["assets.details", "ledger.attachment"],
+                ["property.acquire", "property.bulk", "property.link_activity", "property.link_disposal", "property.related"]
             ]
         case .reports:
             return [
@@ -29,7 +34,7 @@ enum DesktopMenuLayout: String, CaseIterable {
                 ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
                 ["trial_balance", "general_ledger", "handoff.asset_rollforward",
                     "handoff.marketplace_comparison", "handoff.accountant_package"],
-                ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"]
+                ["register", "rollforward", "tax"], ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"]
             ]
         case .manage:
             return [

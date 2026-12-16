@@ -20,7 +20,8 @@ ASSET_ACTIVITIES = {
 }
 ASSET_PURCHASE_ACCOUNT_TYPES = (*CASH_ACCOUNT_TYPES, "Credit Card", "Loan")
 BOOK_VALUE_REMOVAL = """(a.activity IN ('amortization', 'depreciation', 'owner_draw', 'sale', 'write_off')
-    OR (a.activity = 'purchase' AND t.amount < 0))"""
+    OR (a.activity = 'purchase' AND t.amount < 0)
+    OR (t.amount < 0 AND EXISTS (SELECT 1 FROM property_postings p WHERE p.id = t.id)))"""
 ASSET_TYPE_PARAMETERS = ", ".join("?" for _ in ASSET_ACCOUNT_TYPES)
 ASSET_ANCHORS = """
     SELECT selected.id AS selected_id, COALESCE(
@@ -70,13 +71,17 @@ class AssetLedger:
 
     def record(self, account_id: int, day: date, activity: str, amount: int | None = None, *,
         settlement_account_id: int | None = None, carrying_value: int | None = None, payee: str = "", memo: str = "",
-        valuation: AssetValuation = AssetValuation(), receipt: Path | None = None, equity_id: int | None = None) -> int:
+        valuation: AssetValuation = AssetValuation(), receipt: Path | None = None, equity_id: int | None = None,
+        category: str = "") -> int:
         """Use cents for all amounts. A sale amount is proceeds, separate from the carrying value removed."""
         if activity not in ASSET_ACTIVITIES:
             raise ValueError("Choose an asset activity.")
 
         if equity_id is not None and activity not in {"contribution", "owner_draw"}:
             raise ValueError("Choose an equity account for a contribution or draw.")
+
+        if category and activity != "write_off":
+            raise ValueError("Only a write-off supports a custom expense or disposal category.")
 
         optional = activity in {"write_off", "owner_draw"}
         minimum = 0 if activity == "contribution" else 1
@@ -139,7 +144,9 @@ class AssetLedger:
                     connection.execute("UPDATE transactions SET payee_id = ? WHERE transfer_group = ?",
                         (self.finance._payee_id(payee), group))
             else:
-                category = self._available_category("Gain or Loss on Asset Sale" if activity == "sale" else label)
+                category = self._available_category(
+                    "Gain or Loss on Asset Sale" if activity == "sale" else category.strip() or label
+                )
                 cursor = connection.execute(
                     """INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id, memo)
                        VALUES (?, ?, ?, ?, ?, ?)""",
@@ -170,7 +177,9 @@ class AssetLedger:
                 self.finance.business.assign_equity_account(transaction_id, equity_id)
 
             if book_change < 0:
-                self.check_book_values([asset.id])
+                # The new entry follows all existing entries on this day. Its balance
+                # was checked above, so only subsequent reductions can now fail.
+                self._check_after(asset.id, asset.name, day.isoformat(), transaction_id, available + book_change)
 
             if attachment:
                 self.finance._insert_attachment(transaction_id, attachment)
@@ -195,7 +204,7 @@ class AssetLedger:
             first = connection.execute(
                 f"""SELECT t.transaction_date, t.id, account.name
                     FROM accounts account CROSS JOIN transactions t
-                    JOIN asset_transactions a ON a.transaction_id = t.id
+                    LEFT JOIN asset_transactions a ON a.transaction_id = t.id
                     WHERE account.id = ? AND account.account_type IN ({ASSET_TYPE_PARAMETERS})
                         AND t.account_id = account.id AND t.transaction_state = 'posted'
                         AND {BOOK_VALUE_REMOVAL}
@@ -205,21 +214,24 @@ class AssetLedger:
             if first is None:
                 continue
 
-            balance = self.finance._balance_through(account_id, first["transaction_date"], first["id"] - 1,
-                posted_only=True)
-            for row in connection.execute(
-                f"""SELECT t.transaction_date, t.amount, {BOOK_VALUE_REMOVAL} AS is_reduction
-                    FROM transactions t LEFT JOIN asset_transactions a ON a.transaction_id = t.id
-                    WHERE t.account_id = ? AND t.transaction_state = 'posted' AND (t.transaction_date, t.id) >= (?, ?)
-                    ORDER BY t.transaction_date, t.id""",
-                (account_id, first["transaction_date"], first["id"]),
-            ):
-                balance += row["amount"]
-                if row["is_reduction"] and balance < 0:
-                    raise ValueError(
-                        f"The posted asset balance for {first['name']} would be too low for the activity dated "
-                        f"{row['transaction_date']}. Adjust that activity or its supporting entries first."
-                    )
+            day, previous = first["transaction_date"], first["id"] - 1
+            balance = self.finance._balance_through(account_id, day, previous, posted_only=True)
+            self._check_after(account_id, first["name"], day, previous, balance)
+
+    def _check_after(self, account_id: int, name: str, day: str, entry_id: int, balance: int) -> None:
+        for row in self.finance.db.connection.execute(
+            f"""SELECT t.transaction_date, t.amount, {BOOK_VALUE_REMOVAL} AS is_reduction
+                FROM transactions t LEFT JOIN asset_transactions a ON a.transaction_id = t.id
+                WHERE t.account_id = ? AND t.transaction_state = 'posted' AND (t.transaction_date, t.id) > (?, ?)
+                ORDER BY t.transaction_date, t.id""",
+            (account_id, day, entry_id),
+        ):
+            balance += row["amount"]
+            if row["is_reduction"] and balance < 0:
+                raise ValueError(
+                    f"The posted asset balance for {name} would be too low for the activity dated "
+                    f"{row['transaction_date']}. Adjust that activity or its supporting entries first."
+                )
 
     def recorded_ids(self, transaction_ids: Sequence[int]) -> set[int]:
         placeholders = ",".join("?" for _ in transaction_ids)

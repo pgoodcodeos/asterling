@@ -10,7 +10,7 @@ from pathlib import Path
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 4
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 SQLITE_INTEGER_MAX = (1 << 63) - 1
@@ -29,6 +29,17 @@ PERIOD_GUARDS = {
     *(f"transactions_b{event}_guard" for event in "iud"),
     *(f"{table}_{event}_guard" for event in "iud" for table in
         ("splits", "asset_transactions", "equity_sources", "equity_transfers", "category_roles_extra")),
+}
+
+
+PROPERTY_GUARDS_V3 = {
+    "property_posting_update", "property_posting_delete", "property_account_update",
+    "property_split_insert", "property_split_update", "property_split_delete",
+}
+PROPERTY_GUARDS = PROPERTY_GUARDS_V3 | {
+    "property_posting_insert", "property_split_link_insert", "property_split_link_update",
+    "property_split_link_delete", "property_event_locked_insert", "property_event_locked_update",
+    "property_event_locked_delete",
 }
 
 
@@ -405,13 +416,19 @@ class Database:
             return
 
         with self.connection.atomic():
-            if self._validate_schema(self.connection, allow_older=True) == CURRENT_SCHEMA_VERSION:
+            version = self._validate_schema(self.connection, allow_older=True)
+            if version == CURRENT_SCHEMA_VERSION:
                 return
 
             if preserve_legacy:
                 self._back_up_legacy_schema()
 
-            self._install_schema_two()
+            if version < 2:
+                self._install_schema_two()
+            if version == 3:
+                self._upgrade_property_register()
+            else:
+                self._install_property_register()
             self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
             self._validate_schema(self.connection)
 
@@ -475,13 +492,85 @@ class Database:
         )""")
         db.execute("CREATE INDEX monthly_budgets_category_month ON monthly_budgets(category_id, month)")
 
+    def _install_property_register(self) -> None:
+        self._install_sql("tracked_assets.sql")
+        self._install_sql("asset_events.sql")
+
+    def _upgrade_property_register(self) -> None:
+        """Rebuild the preview register under stricter constraints without replaying postings."""
+        from .property_models import Asset, Event
+
+        db = self.connection
+        # Keep the high-water marks even when the last item was removed.
+        sequences = dict(db.execute(
+            "SELECT name, seq FROM sqlite_sequence WHERE name IN ('tracked_assets', 'asset_events')"))
+        for trigger in PROPERTY_GUARDS:
+            db.execute(f"DROP TRIGGER IF EXISTS {trigger}")
+        db.execute("DROP VIEW property_postings")
+        db.execute("ALTER TABLE tracked_assets RENAME TO prior_assets")
+        db.execute("ALTER TABLE asset_events RENAME TO prior_events")
+        self._install_sql("tracked_assets.sql")
+        statements = self._schema_statements("asset_events.sql")
+        db.execute(next(statements))  # Create the table before enforcing period locks on new writes.
+        for name, previous, model in (("tracked_assets", "prior_assets", Asset), ("asset_events", "prior_events", Event)):
+            columns = ", ".join(model.__annotations__)
+            db.execute(f"INSERT INTO {name} ({columns}) SELECT {columns} FROM {previous}")
+            if name in sequences:
+                db.execute("UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name=?", (sequences[name], name))
+
+        # The first acquisition posting of a replacement was the trade allowance.
+        # Require the reciprocal trade-in reference, not a category or payee match.
+        db.execute("""UPDATE asset_events AS acquisition SET kind='trade_allowance'
+            WHERE acquisition.kind='acquisition' AND acquisition.id=(
+                SELECT MIN(e.id) FROM asset_events e WHERE e.asset_id=acquisition.asset_id
+                    AND e.kind IN ('acquisition', 'trade_allowance'))
+            AND EXISTS (
+                SELECT 1 FROM asset_events note JOIN asset_events disposal
+                    ON note.memo='Trade-in property #' || disposal.asset_id AND disposal.kind='trade_in'
+                WHERE note.asset_id=acquisition.asset_id AND note.kind='note'
+                    AND note.day=acquisition.day AND disposal.day=acquisition.day
+                    AND disposal.proceeds=acquisition.amount
+                    AND (disposal.memo='Replacement property #' || acquisition.asset_id
+                        OR disposal.memo LIKE 'Replacement property #' || acquisition.asset_id || ' · %')
+            )""")
+        db.execute("DROP TABLE prior_events")
+        db.execute("DROP TABLE prior_assets")
+        for statement in statements:
+            db.execute(statement)
+
+    @staticmethod
+    def _validate_property_register(connection: sqlite3.Connection, tables: set[str], version: int) -> None:
+        from .property_models import Asset, Event
+
+        for table, model in (("tracked_assets", Asset), ("asset_events", Event)):
+            columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+            if table not in tables or not model.__annotations__.keys() <= columns:
+                raise sqlite3.DatabaseError("The selected database is missing tracked asset fields.")
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'view' AND name = 'property_postings'"
+        ).fetchone():
+            raise sqlite3.DatabaseError("The selected database is missing the property posting links.")
+        if not any(row[1] == "one_property_disposal" and row[2] and row[4]
+                   for row in connection.execute("PRAGMA index_list(asset_events)")):
+            raise sqlite3.DatabaseError("The selected database is missing its property disposal constraint.")
+        guards = {row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'property_%'")}
+        required = PROPERTY_GUARDS_V3 if version == 3 else PROPERTY_GUARDS
+        if not required <= guards:
+            raise sqlite3.DatabaseError("The selected database is missing tracked asset protections.")
+
     def _install_sql(self, filename: str) -> None:
+        for statement in self._schema_statements(filename):
+            self.connection.execute(statement)
+
+    @staticmethod
+    def _schema_statements(filename: str):
         # executescript would commit the surrounding upgrade before the first statement.
         statement = ""
         for line in Path(__file__).with_name(filename).read_text("utf-8").splitlines(True):
             statement += line
             if sqlite3.complete_statement(statement):
-                self.connection.execute(statement)
+                yield statement
                 statement = ""
         if statement.strip():
             raise sqlite3.DatabaseError(f"Incomplete schema in {filename}.")
@@ -549,8 +638,10 @@ class Database:
         if not Database._split_transfers_ready(connection):
             raise sqlite3.DatabaseError("The selected database is missing its split transfer links or cleanup trigger.")
 
-        if version == CURRENT_SCHEMA_VERSION:
+        if version >= 2:
             Database._validate_schema_two(connection, tables, columns["accounts"])
+        if version >= 3:
+            Database._validate_property_register(connection, tables, version)
 
         return version
 

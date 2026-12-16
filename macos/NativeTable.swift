@@ -397,6 +397,18 @@ struct NativeTable: NSViewRepresentable {
                 add(item.splitActionTitle, "ledger.split", context: target)
             }
 
+            if selection.count == 1 {
+                if item.state == "posted" {
+                    add("Record as Asset…", "property.acquire", context: ["transaction": id, "link": true])
+                    add("Link Activity to Existing Asset…", "property.link_activity", context: target)
+                    add("Link Disposal Proceeds…", "property.link_disposal", context: target)
+                    if item.split || item.splitAllocation {
+                        add("Link Multiple Assets…", "property.bulk", context: target)
+                    }
+                }
+                add("Related Assets…", "property.related", context: target)
+            }
+
             if selection.count > 1 { add("Edit Selected Transactions…", "ledger.bulk") }
 
             finishGroup()

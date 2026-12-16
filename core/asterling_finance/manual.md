@@ -134,7 +134,34 @@ Posted documents and payments are protected from ordinary edits and deletion. Us
 
 ## Track noncash assets
 
-Choose Accounts → New Account. Select **Tangible Asset** for property such as equipment, vehicles, and real estate, or **Intangible Asset** for assets such as domain names. Give each asset its own account to track its book value and activity separately. For assets you plan to record as a dated purchase or contribution, start the account at zero. Use Financial Position to see posted book balances in personal or business books.
+Choose Accounts → New Account. Select **Tangible Asset** for property such as equipment, vehicles, and real estate, or **Intangible Asset** for assets such as domain names. Use one account for a group of tangible assets, such as Computers. Each computer can have its own record in the Asset Register. For assets you plan to record as a dated purchase or contribution, start the account at zero. Use Financial Position to see posted book balances in personal or business books.
+
+## Track individual property
+
+Choose **Accounts → New Tracked Asset**. Choose a tangible asset account to capitalize the purchase, or leave the account blank and select an expense category. Expensed items stay in the register with zero book value. Classification is a separate grouping you can use across accounts. Enter serial numbers, location, warranty and other details now or later. Attach a supporting document to the purchase or contribution.
+
+- For a purchase with a down payment and loan, choose **Purchase with multiple funding sources**. Enter up to three account amounts that add up to the price. Record subsequent loan payments separately.
+- In business books, choose **Owner property contribution** for property transferred to the business. Choose **Owner-paid purchase** when the owner paid a business cost without expecting reimbursement. Select the appropriate equity account.
+- For previously owned property, first include its net book value in the account opening balance. Enter gross book cost and accumulated depreciation as of opening. The difference allocates part of that balance without adding a payment. Leave unknown historical cost and tax details blank.
+- If a purchase is already in the ledger, select it and choose **Transactions → Record as Asset**. For several items on one receipt, create splits first. Allocate shared costs and discounts to the item amounts so the splits match the payment. Transfer capitalized portions to the appropriate asset accounts. Partially linking a line without a business category role leaves that line in review until it is fully allocated or classified. Use **Link Multiple Assets** to name the items and leave unrelated lines blank.
+
+Open **Accounts → Asset Register** for all property or **Assets in Current Account** for one tangible account. Double-click an item to expand or collapse its history. Open a linked event to reveal its transaction. **Transactions → View Related Assets** goes back from a transaction. Filter by date, treatment, classification or status and sort by name or latest activity. The chronological ledger keeps the original posting dates and running balances.
+
+Expand an asset and choose **Record Activity** for a repair, improvement, refund, impairment, depreciation, account transfer or note. Repairs leave book value unchanged. Use **Link Activity to Existing Asset** for an existing payment. To fix a mistaken registration before subsequent activity, **Remove Registration** keeps the ledger entries and attachments. **Correct Latest Event** can leave a repair or improvement in the ledger. Depreciation, impairment, transfers, capitalized refunds and disposals must be corrected with their posting. Check the transaction and any attachments before confirming deletion. Check the rollforward afterward. Reconciled entries, locked periods and linked trade-ins have additional restrictions.
+
+## Depreciate or dispose of tracked property
+
+Use **Book and Tax Details** to enter an in-service date, useful life in months and residual value. Choose no depreciation, manual entries, or a monthly or annual straight-line schedule. The schedule allocates by calendar days, including partial periods, rounds cumulative amounts to cents and stops at residual value. An improvement uses the remaining life. Review the life before adding an improvement after the scheduled end date.
+
+**Depreciation Schedule** previews amounts due. Confirm posting to recognize them. Reopening the app does not post entries. Catch-up amounts can be combined on the latest financial activity date to preserve earlier postings. Policy edits affect the next calculation and leave recorded entries intact. Fully depreciated items remain in the register until disposal.
+
+Use **Dispose of Asset** for the whole item. Enter gross proceeds and selling fees separately. For an existing net deposit, use **Transactions → Link Disposal Proceeds** instead of creating another receipt. A scheduled asset receives depreciation through the disposal date. For example, a $1,200 item with $900 accumulated depreciation has $300 book value. Net proceeds of $450 produce a $150 book gain. A trade-in applies the allowance to the replacement and records only the additional funding. Owner withdrawals use remaining book value. Scrapping, loss and donation remove remaining book value as a write-off. These entries do not calculate tax consequences.
+
+Under **Reports**, use **Asset Register Report** for dated item details and **Fixed Asset Rollforward** to compare opening and closing values. Unassigned balances include legacy entries and differences between the ledger and tracked items. **Financial Position** counts each account once. Asset detail rows explain its balance. **Tax Asset Schedule** shows the latest recorded tax fields for items held or disposed of by the selected date. Blank amounts are unknown. Market estimates and tax fields do not change book balances. Use a database backup for a complete copy with history and attachments.
+
+## Record account-level asset activity
+
+Use this workflow for intangible property and activity outside the individual register. For a tracked item, open it in the Asset Register first. An account-level sale with a blank book value can remove the entire account balance.
 
 In personal books, use **Add Existing Asset** or **Remove Asset** under Record Asset Activity to record property entering or leaving your books without a payment. The General Journal offsets those entries against Personal Equity.
 

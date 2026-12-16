@@ -42,6 +42,21 @@ BUSINESS_ROLE = (
 OWNER_ASSET_ACTIVITIES = ", ".join(f"'{activity}'" for activity, role in ASSET_ACTIVITY_ROLES.items()
     if role == "owner_equity")
 
+# A matched deposit can be the split parent, and a trade-in allowance can post
+# directly to the replacement account. Neither has an asset_transactions anchor.
+PROPERTY_SALE = "property.kind IN ('sale', 'return', 'other', 'trade_in', 'trade_allowance', 'settlement')"
+# Linking a small part of a mixed purchase cannot classify the remainder. Keep
+# the line in review until fully allocated or assigned a category role.
+PROPERTY_ROLE = f"""CASE
+    WHEN {PROPERTY_SALE} AND c.is_system = 0 THEN 'non_operating'
+    WHEN (property.kind = 'repair' OR (property.kind IN ('acquisition', 'refund') AND property.account_id IS NULL))
+        AND c.is_system = 0 AND c.business_role IS NULL
+        AND NOT EXISTS (SELECT 1 FROM category_roles_extra WHERE category_id = c.id)
+        AND (SELECT SUM(e.amount) FROM asset_events e WHERE e.transaction_id = t.id
+            AND e.split_index IS s.position AND e.kind IN ('acquisition', 'repair', 'refund'))
+            = ABS({REPORT_AMOUNT}) THEN 'expense'
+    ELSE {BUSINESS_ROLE} END"""
+
 # Keep the asset and allocation lookups anchored on candidates, which can be sparse in large books.
 OWNER_CAPITAL_CANDIDATES = f"""
     WITH candidates AS (
@@ -377,6 +392,14 @@ class BusinessLedger:
                     WHERE t.category_id=:category LIMIT 1""", {"category": category_id}).fetchone():
                     raise ValueError(f"{name} is used by posted documents and must keep its business role.")
 
+                if role not in {None, "expense", "other_expense", "tax_review"} and self.connection.execute(
+                    """SELECT 1 FROM asset_events e JOIN transactions t ON t.id=e.transaction_id
+                       LEFT JOIN transaction_splits s ON s.transaction_id=t.id AND s.position=e.split_index
+                       WHERE (e.kind='repair' OR (e.kind IN ('acquisition', 'refund') AND e.account_id IS NULL))
+                           AND COALESCE(s.category_id, t.category_id)=? LIMIT 1""", (category_id,)
+                ).fetchone():
+                    raise ValueError(f"{name} is used by tracked property and must keep an expense role.")
+
                 if previous_role == "owner_equity" and self.connection.execute(
                     """SELECT 1 FROM transaction_splits WHERE category_id = ? AND equity_account_id IS NOT NULL
                        UNION ALL
@@ -568,6 +591,7 @@ class BusinessLedger:
                     (a.business_role IS NULL AND a.account_type IN ({placeholders}))
                     OR a.business_role IN ('marketplace', 'owner_reimbursements')
                     OR asset.activity IN ('depreciation', 'amortization', 'sale', 'write_off')
+                    OR property.kind = 'trade_allowance'
                     OR (
                         EXISTS (SELECT 1 FROM journal_adjustments adj WHERE adj.transaction_id = t.id)
                         AND EXISTS (SELECT 1 FROM split_transfer_links l WHERE l.transaction_id = t.id)
@@ -607,7 +631,11 @@ class BusinessLedger:
                LEFT JOIN accounts destination ON destination.id = other.account_id"""
 
         if funds == "cash":
-            detail_fields += ", other_asset.activity AS counterpart_asset_activity"
+            detail_fields += """, COALESCE(other_asset.activity, (
+                SELECT 'purchase' FROM asset_events e WHERE e.transaction_id = other.id
+                    AND e.account_id IS NOT NULL AND e.kind IN ('acquisition', 'improvement', 'refund')
+                    AND (e.split_index IS NULL OR e.split_index = counterpart_link.position) LIMIT 1
+            )) AS counterpart_asset_activity"""
             joins += " LEFT JOIN asset_transactions other_asset ON other_asset.transaction_id = other.id"
 
         if journal:
@@ -656,7 +684,12 @@ class BusinessLedger:
                SELECT t.id, t.account_id, t.transaction_date, a.name AS account, p.name AS payee,
                       a.business_role AS account_role, t.amount AS entry_amount,
                       COALESCE(s.amount, t.amount) AS amount, c.name AS category,
-                      {BUSINESS_ROLE} AS business_role, c.is_system, asset.activity AS asset_activity,
+                      {PROPERTY_ROLE} AS business_role, c.is_system,
+                      CASE WHEN asset.activity IS NOT NULL THEN asset.activity
+                           WHEN {PROPERTY_SALE} THEN 'sale'
+                           WHEN property.kind IN ('acquisition', 'improvement', 'refund')
+                               AND property.account_id IS NOT NULL THEN 'purchase'
+                           END AS asset_activity,
                       CASE WHEN {split_transfer} THEN 'split' ELSE t.transfer_group END AS transfer_group,
                       t.transaction_state, t.is_tax_related
                       {detail_fields}
@@ -665,6 +698,10 @@ class BusinessLedger:
                LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                JOIN categories c ON c.id = COALESCE(s.category_id, t.category_id)
                LEFT JOIN asset_transactions asset ON asset.transaction_id = t.id
+               LEFT JOIN asset_events property ON property.id = (
+                   SELECT e.id FROM asset_events e WHERE e.transaction_id = t.id
+                       AND (e.split_index IS NULL OR e.split_index = s.position) AND e.kind != 'note'
+                   ORDER BY e.id LIMIT 1)
                {joins}
                WHERE t.account_id = a.id AND {period}
                ORDER BY t.transaction_date, t.id, s.position""",
