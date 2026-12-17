@@ -14,10 +14,10 @@ from .widgets import button, inset, label, scroller
 ACCOUNT_TYPE_ORDER = ("Checking", "Savings", "Cash", "Credit Card", "Loan", "Other")
 ARCHIVED_SUFFIX = " · Archived"
 DEFAULT_SIDEBAR_WIDTH = 250
-MORE_ACTIONS = {"ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"}
 LEDGER_CSS = """
     .money { font-feature-settings: "tnum"; }
     menubar > item { padding-left: 4px; padding-right: 4px; }
+    popover.menu separator { min-height: 1px; background-color: alpha(currentColor, 0.28); }
     .account-form {
         padding: 16px;
         border-radius: 12px;
@@ -346,7 +346,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.row_actions = Gtk.Box(spacing=8, visible=False)
         self.edit = Gtk.Button(label="Edit")
         self.row_actions.append(self.edit)
-        self.more = Gtk.MenuButton(label="More Actions")
+        self.more_menu = Gio.Menu()
+        self.more = Gtk.MenuButton(label="More Actions", menu_model=self.more_menu)
         self.row_actions.append(self.more)
         self.delete = Gtk.Button(label="Delete…")
         self.row_actions.append(self.delete)
@@ -700,9 +701,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         selected = [item for item in self.app.selected if item in self.details]
         details = [self.details[item] for item in selected]
         menu, actions = Gio.Menu(), Gio.SimpleActionGroup()
-        groups = transaction_context_groups(identity, self.details[identity], len(details))
-        for group_index, commands in enumerate(groups):
-            section = Gio.Menu()
+        groups = []
+        for group_index, commands in enumerate(transaction_context_groups(identity, self.details[identity], len(details))):
+            entries = []
             for index, command in enumerate(commands):
                 command = {**command, "context": {**command["context"], "selected": selected}}
                 key = f"item-{group_index}-{index}"
@@ -710,10 +711,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 action.set_enabled(self.action_available(command, details))
                 action.connect("activate", lambda _, __, item=command: self.app.invoke(item))
                 actions.add_action(action)
-                section.append(command["title"], f"transaction.{key}")
+                entries.append({**command, "action_name": f"transaction.{key}"})
+            groups.append(entries)
 
-            menu.append_section(None, section)
-
+        self._populate_menu(menu, groups)
         return menu, actions
 
     def action_available(self, command, details):
@@ -772,22 +773,21 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if action == "ledger.delete_transactions":
             return bool(details) and all(can_delete_transaction(item) for item in details)
 
-        if action in MORE_ACTIONS:
+        if action == "ledger.bulk":
+            return bool(details)
+        if action == "ledger.split":
+            return len(details) == 1 and details[0].get("can_split", False)
+        if action == "ledger.attachment":
+            return len(details) == 1 and (context["mode"] == "add" or details[0]["attachments"] > 0)
+        if action == "ledger.flags":
             if not details:
                 return False
 
-            if action == "ledger.split":
-                return len(details) == 1 and details[0].get("can_split", False)
-
-            if action == "ledger.attachment":
-                return len(details) == 1 and (context["mode"] == "add" or details[0]["attachments"] > 0)
-
-            if action == "ledger.flags":
-                flags = context.get("flags", {})
-                if "state" in flags:
-                    return all(can_delete_transaction(item) and not item["transfer"] for item in details)
-                if "clearance" in flags:
-                    return all(item["clearance"] != "reconciled" for item in details)
+            flags = context.get("flags", {})
+            if "state" in flags:
+                return all(can_delete_transaction(item) and not item["transfer"] for item in details)
+            if "clearance" in flags:
+                return all(item["clearance"] != "reconciled" for item in details)
 
         return True
 
@@ -1086,7 +1086,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
     def _refresh_menu(self, name, details=()):
         menu, entries = self.menu_sections[name]
-        groups = command_groups(name, entries, details, business=bool(self.business))
+        groups = command_groups(entries, details, business=bool(self.business))
         self._populate_menu(menu, groups, details)
         return groups
 
@@ -1098,11 +1098,15 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 continue
 
             section = Gio.Menu()
+            submenu = group[0].get("submenu")
+            commands = Gio.Menu() if submenu else section
             for item in group:
-                section.append(display_title(item, details), item["action_name"])
+                commands.append(display_title(item, details), item["action_name"])
                 if item["action"] == "ledger.new_transaction":
-                    section.append("New Transaction…", "win.new-transaction-form")
+                    commands.append("New Transaction…", "win.new-transaction-form")
 
+            if submenu:
+                section.append_submenu(submenu, commands)
             menu.append_section(None, section)
 
     def _refresh_transaction_menus(self, details):
@@ -1116,7 +1120,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         self.transaction_menu_state = state
         groups = self._refresh_menu("Transactions", details)
-        more = Gio.Menu()
-        self._populate_menu(more, [[item for item in group if item["action"] in MORE_ACTIONS] for group in groups],
+        popover = self.more.get_popover()
+        if popover.get_visible():
+            self.more.popdown()
+        # GTK keeps submenu pages when sections change in place. Reattach the model to rebuild them together.
+        popover.set_menu_model(None)
+        self._populate_menu(self.more_menu, [[item for item in group if item.get("more_actions")] for group in groups],
             details)
-        self.more.set_menu_model(more)
+        popover.set_menu_model(self.more_menu)

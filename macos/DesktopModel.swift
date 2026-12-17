@@ -36,6 +36,9 @@ struct DesktopCommand: Identifiable {
     let requiresDatabase: Bool
     let requiresBusiness: Bool
     let enabled: Bool
+    let section: Int
+    let submenu: String?
+    let moreActions: Bool
     var id: String { title }
 
     init(_ object: Object) {
@@ -45,6 +48,9 @@ struct DesktopCommand: Identifiable {
         requiresDatabase = object["requires_database"] as? Bool ?? true
         requiresBusiness = object["requires_business"] as? Bool ?? false
         enabled = object["enabled"] as? Bool ?? true
+        section = object["section"] as? Int ?? 0
+        submenu = object["submenu"] as? String
+        moreActions = object["more_actions"] as? Bool ?? false
     }
 }
 

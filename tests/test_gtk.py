@@ -933,9 +933,9 @@ class GtkTests(unittest.TestCase):
         window.update(self.app.session.dashboard({"account": loan}), {})
         menus = {command["title"]: action for action, command in window.action_items}
         delete = menus["Delete Selected Transactions…"]
-        pending = menus["Mark Selected Pending"]
+        pending = menus["Pending"]
         void = menus["Void Selected…"]
-        cleared = menus["Mark Selected Cleared"]
+        cleared = menus["Cleared"]
 
         window._transactions_selected([allocation])
         self.assertFalse(window.delete.get_sensitive())
@@ -1301,18 +1301,75 @@ class GtkTests(unittest.TestCase):
         window = self.app.window
         root = window.menu.get_menu_model()
         transactions = root.get_item_link(2, "submenu")
+        more = window.more.get_menu_model()
+        more_popover = window.more.get_popover()
         window._transactions_selected([first])
-        self.assertIn("Split Transaction…", dict(menu_leaves(window.more.get_menu_model())))
+        self.assertIn("Split Transaction…", dict(menu_leaves(more)))
         service = self.app.session.service
         service.set_transaction_splits(first,
             (TransactionSplit("Groceries", -4000), TransactionSplit("Household", -3832)))
         window.update(self.app.session.dashboard({"account": self.app.account}), {})
-        self.assertIn("Edit Split…", dict(menu_leaves(window.more.get_menu_model())))
+        self.assertIs(window.more.get_menu_model(), more)
+        self.assertIs(window.more.get_popover(), more_popover)
+        self.assertIn("Edit Split…", dict(menu_leaves(more)))
         self.assertIs(window.menu.get_menu_model(), root)
         self.assertIs(root.get_item_link(2, "submenu"), transactions)
         self.assertIn("Edit Split…", dict(menu_leaves(transactions)))
         self.assertEqual(Gtk.accelerator_parse(self.app.get_accels_for_action("win.transactions-0")[0]),
             Gtk.accelerator_parse("<Primary><Shift>n"))
+
+    def test_transaction_and_asset_commands_use_nested_sections(self):
+        first, second = self.populate_ledger()
+        window = self.app.window
+        root = window.menu.get_menu_model()
+
+        def sections(menu):
+            self.assertGreater(menu.get_n_items(), 1)
+            submenus = {}
+            direct = []
+            for index in range(menu.get_n_items()):
+                section = menu.get_item_link(index, "section")
+                self.assertIsNotNone(section)
+                self.assertGreater(section.get_n_items(), 0)
+                for position in range(section.get_n_items()):
+                    title = section.get_item_attribute_value(position, "label", None).get_string()
+                    submenu = section.get_item_link(position, "submenu")
+                    if submenu is not None:
+                        submenus[title] = dict(menu_leaves(submenu))
+                    else:
+                        direct.append(title)
+            return submenus, direct
+
+        transactions, direct = sections(root.get_item_link(2, "submenu"))
+        marking = transactions["Mark Selected Transactions"]
+        self.assertEqual(set(marking), {"Cleared", "Not Cleared", "Pending", "Posted", "Reviewed", "Tax-related"})
+        self.assertIn("Void Selected…", direct)
+        self.assertTrue(set(marking).isdisjoint(direct))
+        self.assertIn("Record Asset Activity…", transactions["Assets"])
+        self.assertIn("Record as Asset…", transactions["Assets"])
+        self.assertIn("Add Attachment…", transactions["Attachments"])
+        self.assertNotIn("Invoices and Bills", transactions)
+
+        reports, direct = sections(root.get_item_link(3, "submenu"))
+        self.assertEqual(set(reports["Asset Reports"]), {"Asset Register Report…", "Fixed Asset Rollforward…"})
+        self.assertIn("Financial Position…", direct)
+
+        window._transactions_selected([first, second])
+        more, _ = sections(window.more.get_menu_model())
+        self.assertEqual(more["Mark Selected Transactions"], marking)
+        self.assertIn("View Related Assets", more["Assets"])
+        self.assertNotIn("Record Asset Activity…", more["Assets"])
+        reviewed = window.lookup_action(marking["Reviewed"].split(".", 1)[1])
+        self.assertTrue(reviewed.get_enabled())
+        reviewed.activate(None)
+        self.app.request.assert_called_once_with("ledger.flags", context={"flags": {"reviewed": True}})
+
+        window._transactions_selected([first])
+        context, _ = window.transaction_menu(first)
+        nested, direct = sections(context)
+        self.assertIn("Mark Reviewed", nested["Mark Transaction"])
+        self.assertIn("Record as Asset…", nested["Assets"])
+        self.assertIn("Void…", direct)
 
     def test_save_confirmation_highlights_only_the_saved_row_and_expires(self):
         first, second = self.populate_ledger()

@@ -317,12 +317,11 @@ struct LedgerView: View {
     }
 
     private func moreActions(for details: [LedgerDetails]) -> some View {
-        let groups = model.menus.groups(for: .transactions, details: details).map { commands in
-            commands.filter { ["ledger.split", "ledger.attachment", "ledger.flags", "ledger.bulk"].contains($0.action) }
-        }.filter { !$0.isEmpty }
+        let groups = model.menus.groups(for: .transactions, details: details, business: !model.business.isEmpty,
+            moreActionsOnly: true)
 
         return Menu("More Actions") {
-            MenuGroups(groups: groups, id: \.id) { command in
+            MenuGroups(groups: groups, id: \.id, submenu: \.submenu) { command in
                 Button(command.displayTitle(for: details)) { model.invoke(command) }
                     .disabled(!model.commandAvailable(command, for: details))
             }
