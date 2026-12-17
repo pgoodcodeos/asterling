@@ -275,6 +275,34 @@ class GtkTests(unittest.TestCase):
         table.emit("activate", 2)
         self.app.request.assert_called_once_with("property.toggle", context={"transaction": -9})
 
+    def test_asset_register_transactions_navigate_to_the_latest_ledger(self):
+        window, session = self.app.window, self.app.session
+        self.open_workflow("ledger.account")
+        equipment = self.submit_workflow(name="Equipment", type="Tangible Asset")["account"]
+        session.service.business.configure("Studio")
+        window.update(session.dashboard({"account": equipment}), {})
+        self.open_workflow("equity.register", equity=1)
+        self.assertEqual(window.equity_id, 1)
+
+        self.open_workflow("property.register", account=equipment)
+        transactions = next(widget for widget in descendants(self.app.workflow)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Transactions")
+        self.app.request.reset_mock()
+        transactions.emit("clicked")
+        self.app.request.assert_called_once_with("property.transactions", context={"account": equipment})
+
+        action, = self.app.request.call_args.args
+        context = self.app.request.call_args.kwargs["context"]
+        response = session.dispatch({"action": action, "context": context})
+        with patch.object(window.table, "scroll_to") as scroll:
+            self.app._receive(response, action, context)
+            scroll.assert_called_once_with(len(response["ledger"]["ids"]))
+
+        self.assertFalse(self.app.workflow.get_visible())
+        self.assertIsNone(window.equity_id)
+        self.assertIs(window.accounts.get_selected_row(), window.account_rows[equipment])
+        self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+
     def test_reconciliation_submit_requires_balanced_selection(self):
         self.app.workflow.show_workflow(
             {

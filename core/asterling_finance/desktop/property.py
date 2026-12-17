@@ -142,7 +142,12 @@ def _register_view(session):
         full_record = expanded_record
         if expanded_record is not None and through != date.max:
             full_record = registry.snapshot(expanded_id)
-        accounts = {item.id: item.name for item in session.service.list_accounts(include_archived=True)}
+        account_ids = {item.account_id for item in snapshots if item.account_id is not None}
+        if account is not None:
+            account_ids.add(account)
+        if expanded_record is not None:
+            account_ids.update(event.account_id for event in expanded_record.events if event.account_id is not None)
+        accounts = session.service.account_names(account_ids)
     snapshots.sort(key=lambda item: (item.asset.name.casefold(), item.asset.id))
     if state.get("sort", "latest") == "latest":
         snapshots.sort(key=lambda item: item.events[-1].day, reverse=True)

@@ -123,6 +123,30 @@ def test_catchup_after_improvement_is_idempotent(finance):
     assert finance.balance_on(account, end, posted_only=True) == 0
 
 
+def test_schedule_prorates_multiple_adjustments_across_period_boundaries(finance):
+    register = finance.property
+    account = finance.add_account("Equipment", "Tangible Asset")
+    cash = finance.add_account("Checking", "Checking", 100_000)
+    start = date(2025, 1, 15)
+    january_end = date(2025, 1, 31)
+    february_end = date(2025, 2, 28)
+    end = date(2025, 4, 14)
+    asset = register.acquire("Tool", start, "contribution", 9_011, account_id=account,
+        policy="monthly", life_months=3, in_service=start)
+    register.activity(asset, january_end, "improvement", 1_234, settlement_account_id=cash)
+    register.activity(asset, january_end, "refund", 200, settlement_account_id=cash)
+    register.activity(asset, date(2025, 2, 1), "impairment", 567)
+    register.activity(asset, february_end, "depreciation", 350)
+
+    assert register.schedule(asset, january_end) == ((january_end, 1_716),)
+    assert register.schedule(asset, end) == (
+        (january_end, 1_366), (february_end, 2_977), (date(2025, 3, 31), 3_296), (end, 1_489),
+    )
+    register.post_due(asset, end)
+    assert register.schedule(asset, end) == ()
+    assert finance.balance_on(account, end, posted_only=True) == 0
+
+
 def test_policy_change_credits_existing_manual_depreciation(finance):
     property_register = finance.property
     account = finance.add_account("Equipment", "Tangible Asset")
