@@ -91,9 +91,9 @@ Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, a
 
 Business databases also offer these reports:
 
-- Monthly Profit & Loss charts revenue, expenses, and profit. Compare with the preceding block of calendar months or the same months last year.
+- Monthly Profit & Loss charts net revenue, operating expenses, non-operating income or loss, and net profit. Add a net profit comparison for the preceding block of calendar months or the same months last year.
 - Financial Position shows posted balances, tracked assets and liabilities, and net tracked assets as of a date. It shows outstanding debits and credits from different transfers separately.
-- Business Cash Flow reconciles posted checking, savings, and cash balances. It shows marketplace settlements, card and reimbursement payments, equipment purchases, debt, and owner financing separately. Transfers between cash accounts cancel when both sides are posted in the period. The report shows dated opening balances and balance adjustments separately after Net Cash Movement.
+- Business Cash Flow reconciles posted checking, savings, and cash balances. It shows marketplace settlements, card and reimbursement payments, equipment purchases, debt, and owner financing separately. Asset Sale Proceeds shows the cash received after selling fees, or the net cash payment when fees exceed proceeds. Transfers between cash accounts cancel when both sides are posted in the period. The report shows dated opening balances and balance adjustments separately after Net Cash Movement.
 - Marketplace Settlement reconciles opening and remaining balances using sales, refunds, fees and expenses, linked payouts, and other activity. Select a marketplace or plot the combined clearing activity.
 - Year-End Tax Review shows category totals and transaction detail with receipt counts and review reasons. Flagged transfers appear separately from category amounts. Export either view for your bookkeeper.
 
