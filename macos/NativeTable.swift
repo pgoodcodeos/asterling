@@ -361,9 +361,9 @@ struct NativeTable: NSViewRepresentable {
                 table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             }
 
-            let selection = table.selectedRowIndexes.compactMap { details.indices.contains($0) ? details[$0] : nil }
-
-            let selectedIDs = table.selectedRowIndexes.compactMap { ids.indices.contains($0) ? ids[$0] : nil }
+            let selectedRows = table.selectedRowIndexes
+            let selection = selectedRows.compactMap { details.indices.contains($0) ? details[$0] : nil }
+            let selectedIDs = selectedRows.compactMap { ids.indices.contains($0) ? ids[$0] : nil }
 
             let item = details[row]
             let menu = NSMenu()
@@ -377,7 +377,7 @@ struct NativeTable: NSViewRepresentable {
                 target["selected"] = selectedIDs
                 let command = DesktopCommand(["title": title, "action": action, "context": target])
                 menuItem.representedObject = command
-                menuItem.isEnabled = !model.busy && model.commandAvailable(command, for: selection)
+                menuItem.isEnabled = model.canInvoke(command, for: selection)
                 group.append(menuItem)
             }
 
@@ -427,6 +427,7 @@ struct NativeTable: NSViewRepresentable {
             finishGroup(selection.count == 1 ? "Mark Transaction" : "Mark Selected Transactions")
             add("Add Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "add"])
             add("Save Attachment As…", "ledger.attachment", context: ["transaction": id, "mode": "save"])
+            add("Delete Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "delete"])
             finishGroup("Attachments")
 
             if selection.count == 1 {
@@ -443,7 +444,6 @@ struct NativeTable: NSViewRepresentable {
                 finishGroup("Assets")
             }
 
-            add("Delete Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "delete"])
             add("Delete Selected Transactions…", "ledger.delete_transactions")
             if item.state != "voided" {
                 add("Void…", "ledger.flags", context: ["flags": ["state": "voided"]])

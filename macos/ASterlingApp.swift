@@ -29,9 +29,9 @@ import SwiftUI
             .defaultSize(width: 1230, height: 800).defaultLaunchBehavior(.presented).commands {
                 CommandGroup(replacing: .appInfo) { aboutButton }
 
-                CommandGroup(replacing: .newItem) { FileMenu(groups: [FileMenu.opening], model: model) }
+                CommandGroup(replacing: .newItem) { FileOpeningMenu(model: model) }
 
-                CommandGroup(after: .saveItem) { FileMenu(groups: FileMenu.documentGroups, model: model) }
+                CommandGroup(after: .saveItem) { FileDocumentMenu(model: model) }
 
                 CommandGroup(after: .undoRedo) { BookkeepingUndo(model: model) }
 
@@ -43,10 +43,7 @@ import SwiftUI
 
                 CommandMenu("Manage") { DesktopMenu(layout: .manage, model: model) }
 
-                CommandGroup(replacing: .help) {
-                    aboutButton
-                    DesktopMenu(layout: .help, model: model)
-                }
+                CommandGroup(replacing: .help) { DesktopMenu(layout: .help, model: model) }
             }
     }
 

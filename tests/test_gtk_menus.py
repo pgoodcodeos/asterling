@@ -14,7 +14,7 @@ class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
         expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3, 3],
             "Transactions": [5, 6, 3, 7, 2, 8, 5, 2], "Reports": [6, 6, 4, 2, 5, 8, 1],
-            "Manage": [6, 6, 2, 2, 2, 2], "Help": [1, 1]}
+            "Manage": [6, 3, 2, 1, 2, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
                 groups = command_groups(commands)

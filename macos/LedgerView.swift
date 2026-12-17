@@ -241,7 +241,7 @@ struct LedgerView: View {
             Button(isSplitAllocation ? "Edit Original Split…" : "Edit") {
                 if let id = model.selectedTransactions.first { model.edit(id) }
             }.disabled(entry?.canEdit != true).help(entry?.editHelp ?? "Select one transaction to edit.")
-            moreActions(for: selection)
+            moreActions(for: selection, splitTitle: entry?.splitActionTitle)
             Button("Delete", role: .destructive) { model.request("ledger.delete_transactions") }
                 .disabled(selection.isEmpty || !selection.allSatisfy(\.canDelete))
         }.disabled(actionsDisabled)
@@ -316,14 +316,12 @@ struct LedgerView: View {
         }.disabled(editing)
     }
 
-    private func moreActions(for details: [LedgerDetails]) -> some View {
-        let groups = model.menus.groups(for: .transactions, details: details, business: !model.business.isEmpty,
-            moreActionsOnly: true)
+    private func moreActions(for details: [LedgerDetails], splitTitle: String?) -> some View {
+        let groups = model.menus.moreActions(business: !model.business.isEmpty, splitTitle: splitTitle)
 
         return Menu("More Actions") {
-            MenuGroups(groups: groups, id: \.id, submenu: \.submenu) { command in
-                Button(command.displayTitle(for: details)) { model.invoke(command) }
-                    .disabled(!model.commandAvailable(command, for: details))
+            MenuSections(groups: groups) { command in
+                desktopCommandButton(command, model: model, details: details, splitTitle: splitTitle)
             }
         }.menuOrder(.fixed).fixedSize().disabled(details.isEmpty)
     }

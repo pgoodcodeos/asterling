@@ -11,15 +11,6 @@ def display_title(command, details=()):
     if command["action"] == "ledger.split" and len(details) == 1:
         return split_title(details[0])
 
-    if command["action"] == "ledger.new_transaction":
-        return "Focus Transaction Entry Row"
-
-    if command["action"] == "equity.register":
-        return "Equity Accounts"
-
-    if command["action"] == "manage.about":
-        return "About ASterling Finance"
-
     return command["title"]
 
 

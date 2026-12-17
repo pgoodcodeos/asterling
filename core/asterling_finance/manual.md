@@ -53,7 +53,7 @@ Set monthly category limits in personal and business books.
 2. Choose **Add or edit a limit**, select a category, then choose **Continue**.
 3. Enter the limit in dollars and cents, then choose **Save Limit**.
 
-Use **Manage → New Category…** to create a category first. **View month** shows a saved month's limits and spending. Choose **Remove a limit** to delete a category's limit or **Copy previous month** to fill categories without a limit. Copying never replaces a limit already set for the selected month. Limits do not roll over automatically.
+Use **Manage → Categories & Labels → New Category…** to create a category first. **View month** shows a saved month's limits and spending. Choose **Remove a limit** to delete a category's limit or **Copy previous month** to fill categories without a limit. Copying never replaces a limit already set for the selected month. Limits do not roll over automatically.
 
 For example, set Food to $500.00. If the month has $125.00 in spending, the report shows $125.00 actual and $375.00 remaining for Food. A $0 limit is a saved limit, while no limit means that category is unbudgeted. **Reports → Budget vs. Actual…** compares limits with actual spending and offers a chart and export.
 
@@ -61,7 +61,7 @@ Actual spending includes outflows from all active accounts, including pending en
 
 ## Reports and small-business books
 
-Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. From the File menu, you can export all non-equity accounts to CSV, or the current regular account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
+Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. Under **File → Export**, you can export all non-equity accounts to CSV, or the current regular account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
 
 For separate business books, choose File → New Database and select Set up business bookkeeping. To set up an open database, choose Manage → Business Setup. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
 
@@ -81,7 +81,7 @@ Choose Reports → Owner Equity for direct contributions, owner-funded expenses,
 
 In business books, open **Owner Capital** or another register under **Equity** in the sidebar. To add a capital account, choose **New Account** and select **Equity** as the account type.
 
-Choose **Record Contribution** to add cash, an asset, or an expensed contribution. Use **Equity Actions** for cash draws, reclassification, and **Export Equity Register to CSV**. **File → Export Current Account to CSV** also exports the selected equity register. The CSV contains posted entries in the requested date range with their running balances.
+Choose **Record Contribution** to add cash, an asset, or an expensed contribution. Use **Equity Actions** for cash draws, reclassification, and **Export Equity Register to CSV**. **File → Export → Export Current Account to CSV** also exports the selected equity register. The CSV contains posted entries in the requested date range with their running balances.
 
 Registers open on their newest entries. Choose **Older Entries** to browse back. Select a row and press Return or double-click it to open the entry. Use **Reclassify Equity** to move capital between two equity accounts without affecting cash or profit. Open a reclassification from either register or the General Journal to inspect, edit, or delete it.
 
@@ -177,10 +177,10 @@ Business Cash Flow shows payments from cash accounts for recorded purchases and 
 
 Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to pick a database you previously created or opened. Choose Other… to browse for a file. Use File → Save As to copy the open database and switch to the copy.
 
-Use File → Back Up Database to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose File → Restore Database. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
+Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose **Restore Database** in the same submenu. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
 
 If the original database won’t open, make a separate copy of a backup and open that copy with File → Open.
 
-Use File → Check & Repair Database if you suspect a problem. It creates a safety backup before applying supported repairs. Use Undo Last Ordinary Change to reverse the latest ordinary edit in the current session. Imports and reconciliations have separate undo commands.
+Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. Use Undo Last Ordinary Change to reverse the latest ordinary edit in the current session. Imports and reconciliations have separate undo commands.
 
 Application logs are stored separately. Use Manage → Log Retention to set how long they are kept, or Clear Generated Local Data to remove logs and other generated files.
