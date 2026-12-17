@@ -1,42 +1,5 @@
 """Presentation of desktop commands in the Linux menus."""
 
-SECTIONS = {
-    "File": [
-        ["files.new", "files.open", "files.startup"], ["save_as"],
-        ["imports.file", "imports.undo"], ["files.export"],
-        ["files.copy", "files.repair", "files.restore"], ["files.undo"],
-    ],
-    "Accounts": [
-        ["ledger.account", "ledger.transfer", "equity.register"],
-        ["property.register", "property.account", "property.acquire"],
-        ["ledger.archive", "ledger.delete_account"],
-    ],
-    "Transactions": [
-        ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record", "equity.assign"],
-        ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"], ["adjustments.post", "adjustments.reverse"],
-        ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
-        ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"], ["assets.details", "ledger.attachment"],
-        ["property.acquire", "property.bulk", "property.link_activity", "property.link_disposal", "property.related"],
-    ],
-    "Reports": [
-        ["profit", "cash_profit", "month_end", "owner_equity"],
-        ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
-        ["trial_balance", "general_ledger", "handoff.asset_rollforward",
-            "handoff.marketplace_comparison", "handoff.accountant_package"],
-        ["register", "rollforward", "tax"], ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"],
-    ],
-    "Manage": [
-        ["manage.business", "manage.roles", "manage.marketplace", "parties.list", "billing.taxes"],
-        ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee",
-            "manage.monthly_budget"],
-        ["controls.periods", "controls.history"],
-        ["manage.rule"], ["manage.duplicates", "manage.verify_transfers"],
-        ["manage.local_data", "manage.log_retention"],
-    ],
-    "Help": [["manage.about"], ["manage.manual"]],
-}
-
-
 def split_title(detail):
     if detail.get("split_allocation"):
         return "Edit Original Split…"
@@ -64,24 +27,13 @@ def title_key(title):
     return title.rstrip("…").casefold()
 
 
-def command_groups(name, commands, details=(), *, business=True):
-    sections = SECTIONS[name]
-    groups = [[] for _ in range(len(sections) + 1)]
+def command_groups(commands, details=(), *, business=True):
+    groups = {}
     for command in commands:
-        if command.get("requires_business") and not business:
-            continue
+        if business or not command.get("requires_business"):
+            groups.setdefault(command.get("section", 0), []).append(command)
 
-        key = command["action"]
-        context = command.get("context", {})
-        if name == "Reports":
-            key = context.get("mode", key)
-        elif key == "files.copy" and context.get("switch"):
-            key = "save_as"
-
-        index = next((index for index, keys in enumerate(sections) if key in keys), len(sections))
-        groups[index].append(command)
-
-    return [sorted(group, key=lambda item: title_key(display_title(item, details))) for group in groups if group]
+    return [sorted(groups[section], key=lambda item: title_key(display_title(item, details))) for section in sorted(groups)]
 
 
 def property_transaction_available(action, context, details):
@@ -104,24 +56,26 @@ def transaction_context_groups(identity, detail, count):
     state = detail["state"]
     pending = state == "pending"
     editing = []
+    assets = []
     if not detail.get("split_allocation"):
         editing.append(command("Edit Transaction", "ledger.edit_transaction", transaction=identity))
 
     if detail.get("asset_transaction"):
-        editing.append(command("Asset Transaction Details…", "assets.details", transaction=identity))
+        if count == 1:
+            assets.append(command("Asset Transaction Details…", "assets.details", transaction=identity))
     else:
         editing.append(command(split_title(detail), "ledger.split", transaction=identity))
 
     if count == 1:
         if state == "posted":
-            editing.extend([
+            assets.extend([
                 command("Record as Asset…", "property.acquire", transaction=identity, link=True),
                 command("Link Activity to Existing Asset…", "property.link_activity", transaction=identity),
                 command("Link Disposal Proceeds…", "property.link_disposal", transaction=identity),
             ])
             if detail.get("split") or detail.get("split_allocation"):
-                editing.append(command("Link Multiple Assets…", "property.bulk", transaction=identity))
-        editing.append(command("Related Assets…", "property.related", transaction=identity))
+                assets.append(command("Link Multiple Assets…", "property.bulk", transaction=identity))
+        assets.append(command("Related Assets…", "property.related", transaction=identity))
 
     if count > 1:
         editing.append(command("Edit Selected Transactions…", "ledger.bulk"))
@@ -146,5 +100,7 @@ def transaction_context_groups(identity, detail, count):
     if state != "voided":
         destructive.append(command("Void…", "ledger.flags", flags={"state": "voided"}))
 
-    return [sorted(group, key=lambda item: title_key(item["title"]))
-        for group in (editing, flags, attachments, destructive)]
+    mark = "Mark Transaction" if count == 1 else "Mark Selected Transactions"
+    groups = ((None, editing), (mark, flags), ("Attachments", attachments), ("Assets", assets), (None, destructive))
+    return [[{**item, "submenu": submenu} for item in sorted(group, key=lambda item: title_key(item["title"]))]
+        for submenu, group in groups if group]

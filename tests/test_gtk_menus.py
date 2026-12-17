@@ -13,14 +13,15 @@ if find_spec("asterling_gtk") is not None:
 class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
         expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 3, 3],
-            "Transactions": [5, 8, 2, 5, 2, 7, 4, 5], "Reports": [4, 6, 5, 3, 2, 3, 8, 1],
+            "Transactions": [5, 6, 3, 7, 2, 8, 5, 2], "Reports": [6, 6, 4, 2, 5, 8, 1],
             "Manage": [6, 6, 2, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
-                groups = command_groups(name, commands)
+                groups = command_groups(commands)
                 self.assertEqual([len(group) for group in groups], expected_sizes[name])
                 self.assertCountEqual([id(item) for group in groups for item in group], [id(item) for item in commands])
                 for group in groups:
+                    self.assertEqual({item.get("submenu") for item in group}, {group[0].get("submenu")})
                     titles = [display_title(item) for item in group]
                     self.assertEqual(titles, sorted(titles, key=title_key))
 
@@ -34,7 +35,7 @@ class GtkMenuTests(unittest.TestCase):
 
     def test_personal_books_offer_journal_and_hide_business_commands(self):
         commands = menus()
-        visible = {name: [item for group in command_groups(name, items, business=False) for item in group]
+        visible = {name: [item for group in command_groups(items, business=False) for item in group]
             for name, items in commands.items()}
         modes = {item["context"]["mode"] for item in visible["Reports"]}
         self.assertTrue({"journal", "financial_position", "budget"} <= modes)
@@ -54,6 +55,7 @@ class GtkMenuTests(unittest.TestCase):
             with self.subTest(state=state):
                 detail = {"clearance": "", "reviewed": False, "tax": False, "state": state}
                 groups = transaction_context_groups(42, detail, 2)
+                self.assertEqual({item["submenu"] for item in groups[1]}, {"Mark Selected Transactions"})
                 state_commands = [(item["title"], item["context"]["flags"]["state"]) for item in groups[1]
                     if "state" in item["context"]["flags"]]
                 self.assertEqual(state_commands, transitions)
@@ -74,10 +76,12 @@ class GtkMenuTests(unittest.TestCase):
         for detail, count, expected in ((posted, 1, linked | {"property.related"}),
                 (pending, 1, {"property.related"}), (posted, 2, set())):
             with self.subTest(detail=detail, count=count):
-                editing = transaction_context_groups(42, detail, count)[0]
-                commands = {item["action"]: item for item in editing if item["action"].startswith("property.")}
+                groups = transaction_context_groups(42, detail, count)
+                commands = {item["action"]: item for group in groups for item in group
+                    if item["action"].startswith("property.")}
                 self.assertEqual(set(commands), expected)
                 for action, item in commands.items():
+                    self.assertEqual(item["submenu"], "Assets")
                     self.assertEqual(item["context"]["transaction"], 42)
                     self.assertTrue(property_transaction_available(action, item["context"], [detail]))
         self.assertFalse(property_transaction_available("property.bulk", {}, [{**posted, "split_allocation": False}]))

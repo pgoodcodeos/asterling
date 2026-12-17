@@ -28,7 +28,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 3, 3], .transactions: [5, 8, 2, 5, 2, 7, 4, 5], .reports: [4, 6, 5, 3, 2, 3, 8, 1],
+        .accounts: [4, 3, 3], .transactions: [5, 6, 3, 7, 2, 8, 5, 2], .reports: [6, 6, 4, 2, 5, 8, 1],
         .manage: [6, 6, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
@@ -47,7 +47,19 @@ import Testing
     #expect(personalReports.contains("Budget vs. Actual…"))
     let personalManageCommands = grouped.groups(for: .manage, business: false).joined()
     #expect(personalManageCommands.contains { $0.action == "manage.monthly_budget" })
-    let transactionCommands = grouped.groups(for: .transactions).joined()
+    let transactionGroups = grouped.groups(for: .transactions)
+    let marking = try #require(transactionGroups.first { $0.first?.submenu == "Mark Selected Transactions" })
+    #expect(marking.map(\.title) == ["Cleared", "Not Cleared", "Pending", "Posted", "Reviewed", "Tax-related"])
+    let transactionAssets = try #require(transactionGroups.first { $0.first?.submenu == "Assets" })
+    #expect(transactionAssets.contains { $0.action == "property.related" })
+    let moreActions = grouped.groups(for: .transactions, moreActionsOnly: true).joined()
+    #expect(moreActions.contains { $0.action == "property.related" })
+    #expect(!moreActions.contains { $0.action == "assets.record" })
+    let assetReports = try #require(grouped.groups(for: .reports, business: false)
+        .first { $0.first?.submenu == "Asset Reports" })
+    #expect(assetReports.map(\.title) == ["Asset Register Report…", "Fixed Asset Rollforward…"])
+    let transactionCommands = transactionGroups.joined()
+    #expect(transactionCommands.first { $0.title == "Void Selected…" }?.submenu == nil)
     let assetActivity = try #require(transactionCommands.first { $0.action == "assets.record" })
     let contribution = try #require(transactionCommands.first { $0.action == "assets.owner_contribution" })
     let model = DesktopModel()

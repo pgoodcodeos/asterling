@@ -8,58 +8,6 @@ func menuTitlePrecedes(_ lhs: String, _ rhs: String) -> Bool {
 
 enum DesktopMenuLayout: String, CaseIterable {
     case accounts = "Accounts", transactions = "Transactions", reports = "Reports", manage = "Manage", help = "Help"
-
-    private var sections: [[String]] {
-        switch self {
-        case .accounts:
-            return [
-                ["ledger.account", "ledger.transfer", "equity.register"],
-                ["property.register", "property.account", "property.acquire"],
-                ["ledger.archive", "ledger.delete_account"]
-            ]
-        case .transactions:
-            return [
-                ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record",
-                    "equity.assign"],
-                ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"],
-                ["adjustments.post", "adjustments.reverse"],
-                ["ledger.search", "ledger.edit_transaction", "ledger.bulk", "ledger.split", "ledger.delete_transactions"],
-                ["ledger.reconcile", "ledger.undo_reconciliation"], ["ledger.flags"],
-                ["assets.details", "ledger.attachment"],
-                ["property.acquire", "property.bulk", "property.link_activity", "property.link_disposal", "property.related"]
-            ]
-        case .reports:
-            return [
-                ["profit", "cash_profit", "month_end", "owner_equity"],
-                ["profit_trend", "financial_position", "business_cash", "marketplace_settlement", "tax_review", "journal"],
-                ["trial_balance", "general_ledger", "handoff.asset_rollforward",
-                    "handoff.marketplace_comparison", "handoff.accountant_package"],
-                ["register", "rollforward", "tax"], ["balance"], ["cash", "trend", "budget"], ["breakdown"], ["custom"]
-            ]
-        case .manage:
-            return [
-                ["manage.business", "manage.roles", "manage.marketplace", "parties.list", "billing.taxes"],
-                ["manage.classifications", "manage.new_classification", "manage.payees", "manage.forget_payee",
-                    "manage.monthly_budget"],
-                ["controls.periods", "controls.history"],
-                ["manage.rule"], ["manage.duplicates", "manage.verify_transfers"],
-                ["manage.local_data", "manage.log_retention"]
-            ]
-        case .help:
-            return [["manage.manual"]]
-        }
-    }
-
-    func groups(_ commands: [DesktopCommand]) -> [[DesktopCommand]] {
-        let sections = sections
-        let grouped = Dictionary(grouping: commands) { command in
-            let key = self == .reports ? command.context["mode"] as? String ?? command.action : command.action
-            return sections.firstIndex { $0.contains(key) } ?? sections.count
-        }
-        return grouped.keys.sorted().map { index in
-            grouped[index, default: []].sorted { menuTitlePrecedes($0.title, $1.title) }
-        }
-    }
 }
 
 struct DesktopMenus {
@@ -74,15 +22,21 @@ struct DesktopMenus {
         grouped = Dictionary(uniqueKeysWithValues: DesktopMenuLayout.allCases.map { layout in
             let commands = response[layout.rawValue, default: []].map(DesktopCommand.init)
                 .filter { $0.action != "manage.about" }
-            return (layout, layout.groups(commands))
+            let sections = Dictionary(grouping: commands, by: \.section)
+            let groups = sections.keys.sorted().map { index in
+                sections[index, default: []].sorted { menuTitlePrecedes($0.title, $1.title) }
+            }
+            return (layout, groups)
         })
     }
 
     func groups(for layout: DesktopMenuLayout, details: [LedgerDetails] = [],
-                business: Bool = true) -> [[DesktopCommand]] {
+                business: Bool = true, moreActionsOnly: Bool = false) -> [[DesktopCommand]] {
         var groups = grouped[layout, default: []]
-        if !business {
-            groups = groups.map { $0.filter { !$0.requiresBusiness } }.filter { !$0.isEmpty }
+        if !business || moreActionsOnly {
+            groups = groups.map { commands in
+                commands.filter { (business || !$0.requiresBusiness) && (!moreActionsOnly || $0.moreActions) }
+            }.filter { !$0.isEmpty }
         }
 
         if layout == .transactions, details.count == 1,
@@ -98,13 +52,21 @@ struct DesktopMenus {
 struct MenuGroups<Item, ID: Hashable, Content: View>: View {
     let groups: [[Item]]
     let id: KeyPath<Item, ID>
+    var submenu: KeyPath<Item, String?>? = nil
     @ViewBuilder let item: (Item) -> Content
 
     var body: some View {
         ForEach(groups.indices, id: \.self) { index in
             if index > groups.startIndex { Divider() }
 
-            ForEach(groups[index], id: id, content: item)
+            let group = groups[index]
+            if let submenu, let title = group.first?[keyPath: submenu] {
+                Menu(title) {
+                    ForEach(group, id: id, content: item)
+                }.menuOrder(.fixed)
+            } else {
+                ForEach(group, id: id, content: item)
+            }
         }
     }
 }
@@ -154,7 +116,7 @@ struct DesktopMenu: View {
         let groups = model.menus.groups(for: layout, details: details, business: !model.business.isEmpty)
         if layout == .help && !groups.isEmpty { Divider() }
 
-        MenuGroups(groups: groups, id: \.id) { command in
+        MenuGroups(groups: groups, id: \.id, submenu: \.submenu) { command in
             switch command.action {
             case "ledger.new_transaction":
                 Button("Focus Transaction Entry Row", action: model.focusNewTransaction).keyboardShortcut(

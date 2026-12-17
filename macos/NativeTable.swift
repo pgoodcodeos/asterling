@@ -381,34 +381,29 @@ struct NativeTable: NSViewRepresentable {
                 group.append(menuItem)
             }
 
-            func finishGroup() {
+            func finishGroup(_ title: String? = nil) {
+                guard !group.isEmpty else { return }
                 if menu.numberOfItems > 0 { menu.addItem(.separator()) }
 
-                group.sorted { menuTitlePrecedes($0.title, $1.title) }.forEach(menu.addItem)
+                let items = group.sorted { menuTitlePrecedes($0.title, $1.title) }
+                if let title {
+                    let submenu = NSMenu(title: title)
+                    submenu.autoenablesItems = false
+                    items.forEach(submenu.addItem)
+                    let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.submenu = submenu
+                    item.isEnabled = items.contains { $0.isEnabled }
+                    menu.addItem(item)
+                } else {
+                    items.forEach(menu.addItem)
+                }
                 group.removeAll(keepingCapacity: true)
             }
 
             let target: Object = ["transaction": id]
             if !item.splitAllocation { add("Edit Transaction", "ledger.edit_transaction", context: target) }
 
-            if item.assetTransaction {
-                add("Asset Transaction Details…", "assets.details", context: target)
-            } else {
-                add(item.splitActionTitle, "ledger.split", context: target)
-            }
-
-            if selection.count == 1 {
-                if item.state == "posted" {
-                    add("Record as Asset…", "property.acquire", context: ["transaction": id, "link": true])
-                    add("Link Activity to Existing Asset…", "property.link_activity", context: target)
-                    add("Link Disposal Proceeds…", "property.link_disposal", context: target)
-                    if item.split || item.splitAllocation {
-                        add("Link Multiple Assets…", "property.bulk", context: target)
-                    }
-                }
-                add("Related Assets…", "property.related", context: target)
-            }
-
+            if !item.assetTransaction { add(item.splitActionTitle, "ledger.split", context: target) }
             if selection.count > 1 { add("Edit Selected Transactions…", "ledger.bulk") }
 
             finishGroup()
@@ -417,7 +412,7 @@ struct NativeTable: NSViewRepresentable {
                 cleared ? "Mark Not Cleared" : "Mark Cleared", "ledger.flags",
                 context: ["flags": ["clearance": cleared ? "" : "cleared"]])
             add(
-                item.reviewed ? "Mark Unreviewed" : "Mark Reviewed", "ledger.flags",
+                item.reviewed ? "Mark Not Reviewed" : "Mark Reviewed", "ledger.flags",
                 context: ["flags": ["reviewed": !item.reviewed]])
             add(
                 item.state == "pending" ? "Mark Posted" : "Mark Pending", "ledger.flags",
@@ -429,10 +424,25 @@ struct NativeTable: NSViewRepresentable {
             add(
                 item.tax ? "Remove Tax Flag" : "Mark Tax-related", "ledger.flags",
                 context: ["flags": ["tax_related": !item.tax]])
-            finishGroup()
+            finishGroup(selection.count == 1 ? "Mark Transaction" : "Mark Selected Transactions")
             add("Add Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "add"])
             add("Save Attachment As…", "ledger.attachment", context: ["transaction": id, "mode": "save"])
-            finishGroup()
+            finishGroup("Attachments")
+
+            if selection.count == 1 {
+                if item.assetTransaction { add("Asset Transaction Details…", "assets.details", context: target) }
+                if item.state == "posted" {
+                    add("Record as Asset…", "property.acquire", context: ["transaction": id, "link": true])
+                    add("Link Activity to Existing Asset…", "property.link_activity", context: target)
+                    add("Link Disposal Proceeds…", "property.link_disposal", context: target)
+                    if item.split || item.splitAllocation {
+                        add("Link Multiple Assets…", "property.bulk", context: target)
+                    }
+                }
+                add("Related Assets…", "property.related", context: target)
+                finishGroup("Assets")
+            }
+
             add("Delete Attachment…", "ledger.attachment", context: ["transaction": id, "mode": "delete"])
             add("Delete Selected Transactions…", "ledger.delete_transactions")
             if item.state != "voided" {
