@@ -69,7 +69,7 @@ When ASterling first opens a book that needs a schema upgrade, it saves a dated 
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 
-ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **File → Restore Database**.
+ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **Restore Database** in the same submenu.
 
 For help with transfers, split payments, receipts, and business books, open **Help → Usage Manual** or read the [user guide](core/asterling_finance/manual.md).
 

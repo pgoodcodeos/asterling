@@ -1052,8 +1052,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         root = Gio.Menu()
         ledger_buttons = {"ledger.transfer": self.transfer, "ledger.reconcile": self.reconcile,
             "ledger.edit_transaction": self.edit, "ledger.delete_transactions": self.delete}
-        shortcuts = {"New Database…": "<Primary>n", "Open…": "<Primary>o", "Search All Transactions…": "<Primary>f",
-            "Undo Last Ordinary Change": "<Primary><Alt>z", "New Transaction…": "<Primary><Shift>n"}
+        shortcuts = {"files.new": "<Primary>n", "files.open": "<Primary>o", "ledger.search": "<Primary>f",
+            "files.undo": "<Primary><Alt>z", "ledger.new_transaction": "<Primary><Shift>n"}
         for name in ("File", "Accounts", "Transactions", "Reports", "Manage", "Help"):
             entries = []
             for index, item in enumerate(menus.get(name, [])):
@@ -1064,13 +1064,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 self.action_items.append((action, item))
                 action_name = f"win.{key}"
                 entries.append({**item, "action_name": action_name})
-                if control := ledger_buttons.get(item["action"]):
+                command = item["action"]
+                if control := ledger_buttons.get(command):
                     control.set_action_name(action_name)
 
-                if item["title"] in shortcuts:
-                    self.app.set_accels_for_action(action_name, [shortcuts[item["title"]]])
+                if shortcut := shortcuts.get(command):
+                    self.app.set_accels_for_action(action_name, [shortcut])
 
-                if item["action"] == "reports.run" and item.get("context", {}).get("mode") == "profit":
+                if command == "reports.run" and item.get("context", {}).get("mode") == "profit":
                     self.profit_action_name = action_name
 
             menu = Gio.Menu()

@@ -168,6 +168,10 @@ struct Workflow: Identifiable {
         return transactionSave
     }
 
+    func canInvoke(_ command: DesktopCommand, for details: [LedgerDetails]) -> Bool {
+        canInvoke(command) && commandAvailable(command, for: details)
+    }
+
     func canInvoke(_ command: DesktopCommand) -> Bool {
         guard command.enabled, !busy, workflow == nil, inlineTransaction == nil,
             !command.requiresDatabase || !path.isEmpty, !command.requiresBusiness || !business.isEmpty
