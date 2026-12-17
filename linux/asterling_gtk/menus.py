@@ -6,7 +6,11 @@ SECTIONS = {
         ["imports.file", "imports.undo"], ["files.export"],
         ["files.copy", "files.repair", "files.restore"], ["files.undo"],
     ],
-    "Accounts": [["ledger.account", "ledger.transfer", "equity.register"], ["property.register", "property.account", "property.acquire"], ["ledger.archive", "ledger.delete_account"]],
+    "Accounts": [
+        ["ledger.account", "ledger.transfer", "equity.register"],
+        ["property.register", "property.account", "property.acquire"],
+        ["ledger.archive", "ledger.delete_account"],
+    ],
     "Transactions": [
         ["ledger.new_transaction", "manage.owner_expense", "assets.owner_contribution", "assets.record", "equity.assign"],
         ["documents.list", "documents.new", "billing.new", "billing.drafts", "settlements.list"], ["adjustments.post", "adjustments.reverse"],

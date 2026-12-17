@@ -3,6 +3,7 @@ from importlib.resources import files
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from asterling_finance import __version__
+from asterling_finance.models import TANGIBLE_ASSET
 
 from .equity_register import EquityRegister
 from .ledger_table import LedgerTable, POSTING_LABELS
@@ -441,7 +442,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             ("edit", "Edit Account…", "ledger.account", {"editing": True}),
             ("archive", "Restore Account…" if restore else "Archive Account…", "ledger.archive", {"restore": restore}),
         ):
-            if key == "assets" and row.info["type"].removesuffix(ARCHIVED_SUFFIX) != "Tangible Asset":
+            if key == "assets" and row.info["type"].removesuffix(ARCHIVED_SUFFIX) != TANGIBLE_ASSET:
                 continue
 
             item = Gio.SimpleAction.new(key, None)
@@ -734,7 +735,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         target = self.account_rows.get(account)
         mode = context.get("mode")
         if action == "property.account":
-            return target is not None and target.info["type"].removesuffix(ARCHIVED_SUFFIX) == "Tangible Asset"
+            return target is not None and target.info["type"].removesuffix(ARCHIVED_SUFFIX) == TANGIBLE_ASSET
         if action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}:
             return target is not None
         if action == "ledger.archive" and not context.get("restore"):
@@ -790,7 +791,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         return True
 
-    def update(self, response, requested, *, select_ledger=False):
+    def update(self, response, requested, *, select_ledger=False, navigate=False):
         self.updating = True
         try:
             previous_path = self.active_path
@@ -855,7 +856,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                     self.table.focus_row(ledger["ids"].index(identity))
                 else:
                     self.table.view.grab_focus()
-            elif view_changed or previous_path != self.active_path or response.get("transaction_saved"):
+            elif navigate or view_changed or previous_path != self.active_path or response.get("transaction_saved"):
                 if not self.historical and current_filter == ("", "All") and not self.inline:
                     self.table.scroll_to(len(ledger["ids"]))
                 elif ledger["ids"]:

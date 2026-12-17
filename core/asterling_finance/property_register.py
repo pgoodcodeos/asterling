@@ -432,10 +432,12 @@ class PropertyRegister(LifecycleMixin, CorrectionMixin):
             row = connection.execute("SELECT * FROM tracked_assets WHERE id=?", (asset_id,)).fetchone()
             if row is None:
                 raise ValueError("Asset not found.")
-            events = tuple(_event(event) for event in connection.execute(
-                """SELECT * FROM asset_events WHERE asset_id=? AND (? IS NULL OR day<=?) ORDER BY day, id""",
-                (asset_id, _encode(as_of), _encode(as_of)),
-            ))
+            query = "SELECT * FROM asset_events WHERE asset_id=?"
+            params = (asset_id,)
+            if as_of is not None:
+                query += " AND day<=?"
+                params += (_encode(as_of),)
+            events = tuple(_event(event) for event in connection.execute(query + " ORDER BY day, id", params))
             if not events:
                 raise ValueError("The asset has no registered activity on or before that date.")
             return AssetSnapshot.project(_asset(row), events)

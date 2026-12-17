@@ -298,12 +298,14 @@ class FinanceApplication(Gtk.Application):
                 return
 
         self.page_context = {key: response[key] for key in ("ledger_before", "ledger_through") if key in response}
+        from_asset_register = action == "property.transactions"
         select_ledger = (
-            action in {"ledger.account", "property.transactions"}
+            from_asset_register
+            or action == "ledger.account"
             or (action == "ledger.archive" and requested.get("restore"))
             or (action == "dashboard" and requested.get("select_ledger"))
         )
-        self.window.update(response, requested, select_ledger=select_ledger)
+        self.window.update(response, requested, select_ledger=select_ledger, navigate=from_asset_register)
         if "accounts" in response:
             self.workflow_refresh = None
 

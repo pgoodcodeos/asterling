@@ -46,7 +46,9 @@ class LifecycleMixin:
         return account.id
 
     def _ordinary_link(self, transaction_id, day, amount, split_index=None):
+        """Validate a posting and return its transaction, stored split position, and category."""
         transaction = self.finance.get_transaction(transaction_id)
+        category = transaction.category
         signed_amount = transaction.amount
         if split_index is not None:
             splits = self.finance.transaction_splits(transaction_id)
@@ -55,7 +57,7 @@ class LifecycleMixin:
             split = splits[split_index]
             if split.account_id is not None or split.equity_account_id is not None:
                 raise ValueError("Choose an ordinary category split.")
-            signed_amount = split.amount
+            category, signed_amount = split.category, split.amount
         if (transaction.date != day or transaction.state != "posted" or transaction.transfer_group
             or self.finance.has_split_counterparts([transaction_id])
             or (split_index is None and transaction.split_categories)
@@ -66,11 +68,11 @@ class LifecycleMixin:
         links = self.finance.db.connection.execute(
             "SELECT split_index, amount FROM asset_events WHERE transaction_id = ?", (transaction_id,)
         ).fetchall()
-        if any(link[0] is None or split_index is None for link in links) and links:
+        if any(link[0] is None or split_index is None for link in links):
             raise ValueError("This posting is already allocated to property.")
         if sum(link[1] for link in links if link[0] == split_index) + abs(amount) > abs(signed_amount):
             raise ValueError("The amount exceeds the available allocation on the posting.")
-        return transaction
+        return transaction, split_index, category
 
     def activity(self, asset_id, day, kind, amount=0, *, settlement_account_id=None, category="",
         transaction_id=None, split_index=None, account_id=None, memo=""):
@@ -116,14 +118,10 @@ class LifecycleMixin:
                     raise ValueError("The refund exceeds the property's remaining cost or book value.")
                 signed_amount = amount if kind == "refund" else -amount
                 if transaction_id is not None:
-                    linked = self._ordinary_link(transaction_id, day, signed_amount, split_index)
+                    linked, split_index, expense = self._ordinary_link(transaction_id, day, signed_amount, split_index)
                     self._eligible_lifecycle_account(linked.account_id, ASSET_PURCHASE_ACCOUNT_TYPES)
                     if kind == "repair" or current_account is None:
-                        expense = linked.category if split_index is None else (
-                            self.finance.transaction_splits(transaction_id)[split_index].category)
                         self._expense_category(expense)
-                    if split_index is not None:
-                        split_index = self._split_position(transaction_id, split_index)
                     if current_account is not None and kind in {"refund", "improvement"}:
                         if split_index is not None or abs(linked.amount) != amount:
                             raise ValueError("Match the complete posting to move its book value.")
@@ -197,20 +195,15 @@ class LifecycleMixin:
         closing_snapshot = current.through(through)
         recognized = closing_snapshot.depreciation - historical_depreciation
         capacity = closing_snapshot.book_value - asset.residual
-        adjustments = [(start, basis)]
-        for event in current.events:
-            if not start < event.day <= schedule_end:
-                continue
-            if event.kind in {"improvement", "refund", "impairment"}:
-                sign = 1 if event.kind == "improvement" else -1
-                adjustments.append((event.day, sign * event.amount))
-
         period = date(start.year, 12, 31) if asset.policy == "annual" else date(
             start.year, start.month, monthrange(start.year, start.month)[1])
         dues = []
         forecast = 0
-        # Walk the ordered history once, even for a multi-decade monthly preview.
         remaining = opening.book_value - asset.residual
+        last_day = last.toordinal()
+        accrual_day = start.toordinal()
+        daily_rate = Fraction(basis, last_day - accrual_day + 1)
+        earned = Fraction(0)
         subsequent = iter(event for event in current.events if event.day > start)
         event = next(subsequent, None)
         while True:
@@ -220,13 +213,20 @@ class LifecycleMixin:
                     break
                 posting_day = schedule_end
             while event is not None and event.day <= posting_day:
-                if event.kind == "improvement":
-                    remaining += event.amount
-                elif event.kind in {"refund", "impairment", "depreciation"}:
+                if event.kind in {"improvement", "refund", "impairment"}:
+                    change = event.amount if event.kind == "improvement" else -event.amount
+                    remaining += change
+                    effective = event.day.toordinal()
+                    # Accrue up to the change, then spread it over the remaining life.
+                    earned += daily_rate * (effective - accrual_day)
+                    daily_rate += Fraction(change, last_day - effective + 1)
+                    accrual_day = effective
+                elif event.kind == "depreciation":
                     remaining -= event.amount
                 event = next(subsequent, None)
-            earned = sum(Fraction(amount * ((posting_day - effective).days + 1), (last - effective).days + 1)
-                for effective, amount in adjustments if effective <= posting_day)
+            next_day = posting_day.toordinal() + 1
+            earned += daily_rate * (next_day - accrual_day)
+            accrual_day = next_day
             # Match the ledger's half-up convention without converting to floating point.
             target = (2 * earned.numerator + earned.denominator) // (2 * earned.denominator)
             due = min(target - recognized, remaining, capacity) - forecast
@@ -302,7 +302,7 @@ class LifecycleMixin:
             if transaction_id is not None:
                 if net <= 0:
                     raise ValueError("An existing deposit requires positive net proceeds.")
-                deposit = self._ordinary_link(transaction_id, day, net)
+                deposit, _, _ = self._ordinary_link(transaction_id, day, net)
                 if deposit.amount != net:
                     raise ValueError("The existing deposit must equal the net proceeds.")
                 self._eligible_lifecycle_account(deposit.account_id, CASH_ACCOUNT_TYPES)

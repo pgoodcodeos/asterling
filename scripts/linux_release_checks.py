@@ -248,6 +248,59 @@ def check_assets_and_equity(session, work: Path) -> None:
         raise RuntimeError("The restored book differs from the original assets, valuations, or equity entries.")
 
 
+def check_tracked_assets(session, work: Path) -> None:
+    requests = _WorkflowRequests(session)
+    dispatch, submit = requests.dispatch, requests.submit
+
+    dispatch("open", {"path": str(work / "tracked-assets.db"), "create": True})
+    bank = dispatch("ledger.account", {"name": "Bank", "type": "Checking", "balance": "500"})["account"]
+    equipment = dispatch("ledger.account", {"name": "Equipment", "type": "Tangible Asset", "balance": "0"})["account"]
+    purchase = dispatch("ledger.new_transaction", {"date": "2025-11-01", "payee": "Camera", "debit": "120"},
+        {"account": bank})["saved_transaction_id"]
+    register = submit(dispatch("property.acquire", context={"transaction": purchase, "link": True}),
+        asset_account=str(equipment))
+    if register["title"] != "Equipment · Assets":
+        raise RuntimeError("The packaged asset register did not open for the selected account.")
+
+    details = next(button for button in register["buttons"] if button["action"] == "property.advanced")
+    asset_id = details["context"]["asset"]
+    acquisition_row = next((identity for identity in register["table"]["ids"] if identity is not None and identity < 0), None)
+    related = dispatch("property.related", context={"transaction": purchase})
+    if acquisition_row is None or asset_id not in related["table"]["ids"]:
+        raise RuntimeError("The packaged asset register lost its link to the purchase.")
+    ledger = dispatch("property.toggle", context={"transaction": acquisition_row})
+    if ledger.get("reveal") != -acquisition_row:
+        raise RuntimeError("The packaged asset register did not reveal the linked purchase in the ledger.")
+
+    submit(dispatch(details["action"], context=details["context"]), policy="manual")
+    activity = submit(dispatch("property.activity", context={"asset": asset_id}), activity="depreciation")
+    submit(activity, date="2025-11-02", amount="20")
+    if session.service.get_account(equipment).balance != 10000 or session.service.get_account(bank).balance != 38000:
+        raise RuntimeError("Packaged asset registration or depreciation changed the wrong ledger balance.")
+
+    report = submit(dispatch("property.report", context={"mode": "rollforward"}), start="2025-11-01", end="2025-11-02")
+    if report["table"]["rows"] != [["Camera", "", "Equipment", "$0.00", "$120.00", "$0.00", "-$20.00", "$0.00",
+            "$0.00", "$0.00", "$100.00"]]:
+        raise RuntimeError("The packaged fixed asset rollforward did not reconcile to the ledger.")
+
+    backup = work / "tracked-assets-backup.db"
+    dispatch("files.copy", {"path": str(backup)})
+    deposit = dispatch("ledger.new_transaction", {"date": "2025-11-03", "payee": "Camera sale", "credit": "110"},
+        {"account": bank})["saved_transaction_id"]
+    disposal = submit(dispatch("property.link_disposal", context={"transaction": deposit}))
+    sold = submit(disposal)
+    summary = next(row for row, identity in zip(sold["table"]["rows"], sold["table"]["ids"]) if identity == asset_id)
+    if (summary[4] != "Disposed · Capitalized" or summary[-1] != "$10.00"
+        or session.service.get_account(equipment).balance != 0 or session.service.get_account(bank).balance != 49000):
+        raise RuntimeError("The packaged disposal did not reconcile the proceeds, book value and gain.")
+
+    dispatch("files.restore", {"path": str(backup)})
+    restored = dispatch("property.related", context={"transaction": purchase})
+    if (asset_id not in restored["table"]["ids"] or acquisition_row not in restored["table"]["ids"]
+        or restored["table"]["rows"][0][7] != "$100.00" or session.service.get_account(bank).balance != 38000):
+        raise RuntimeError("The packaged restore did not recover the asset history and ledger links.")
+
+
 def verify(library: Path, work: Path, version: str) -> None:
     sys.path.insert(0, str(library))
     check_library(library)
@@ -262,6 +315,7 @@ def verify(library: Path, work: Path, version: str) -> None:
         check_reports(session, work)
         check_workflows(session, work)
         check_assets_and_equity(session, work)
+        check_tracked_assets(session, work)
     finally:
         session.shutdown()
 
