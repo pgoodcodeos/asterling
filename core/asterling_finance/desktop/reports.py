@@ -18,11 +18,11 @@ REPORT_FIELDS = {"account": "Account", "date": "Date", "month": "Month", "payee"
     "debit": "Money out", "credit": "Money in", "category": "Category", "labels": "Labels", "memo": "Memo",
     "status": "Status", "reviewed": "Reviewed", "tax_related": "Tax-related", "running_balance": "Running Balance"}
 MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending", "Net", "Balance",
-    "Net Revenue", "Operating Expenses", "Net Profit / Loss", "Comparison Net Revenue",
-    "Comparison Operating Expenses", "Comparison Net Profit / Loss",
+    "Net Revenue", "Operating Expenses", business_reports.NET_PROFIT_LABEL, "Comparison Net Revenue",
+    "Comparison Operating Expenses", business_reports.COMPARISON_NET_PROFIT_LABEL,
     "Opening Balance", "Gross Sales", "Refunds", "Fees & Expenses", "Payouts", "Other Activity", "Remaining Balance",
-    "Balance Difference", "Open balance", "Money in", "Money out", "Non-Operating Income / Loss",
-    "Comparison Non-Operating Income / Loss",
+    "Balance Difference", "Open balance", "Money in", "Money out", business_reports.NON_OPERATING_LABEL,
+    business_reports.COMPARISON_NON_OPERATING_LABEL,
     "Balance (debit positive)", "Book", "Statement", "Difference", "Opening Book Value", "Additions",
     "Depreciation / Amortization", "Disposals / Write-offs", "Other Change", "Closing Book Value",
     "Recorded acquisition costs to date", "Depreciation / amortization to date", "Last entered tax basis",
@@ -31,6 +31,10 @@ MONETARY = {"Amount", "Debit", "Credit", "Running Balance", "Income", "Spending"
     "Tax Basis", "Recorded Tax Depreciation", "Disposals", "Unassigned Movement",
     "Limit", "Spent", "Remaining"}
 CHART_TYPES = ("line", "bar", "pie")
+PROFIT_TREND_LINE_STYLES = {
+    business_reports.NET_PROFIT_LABEL: ("#303946", "-"),
+    business_reports.COMPARISON_NET_PROFIT_LABEL: ("#677586", "--"),
+}
 PROFIT_MODES = {"profit", "cash_profit"}
 BUSINESS_SUMMARY_MODES = PROFIT_MODES | {"owner_equity", "month_end"}
 
@@ -517,17 +521,21 @@ def action_chart(session, values, context):
             locations.sort()
 
         indexes = {label: index for index, label in enumerate(locations)}
-        bar_count = 2 if kind == "profit_trend" else len(datasets)
-        bar_width = 0.8 / bar_count
-        for series_index, (name, rows) in enumerate(datasets.items()):
-            x = [indexes[label] for label, _ in rows]
+        line_styles = PROFIT_TREND_LINE_STYLES if report.chart == "profit_trend" else {}
+        bars = [name for name in datasets if kind == "bar" or (kind == "profit_trend" and name not in line_styles)]
+        bar_width = 0.8 / (len(bars) or 1)
+        center = (len(bars) - 1) / 2
+        offsets = {name: (index - center) * bar_width for index, name in enumerate(bars)}
+        for name, rows in datasets.items():
             y = [value for _, value in rows]
-            if kind == "bar" or (kind == "profit_trend" and series_index < bar_count):
-                shift = (series_index - (bar_count - 1) / 2) * bar_width
-                axes.bar([index + shift for index in x], y, bar_width, label=name)
+            if name in offsets:
+                offset = offsets[name]
+                axes.bar([indexes[label] + offset for label, _ in rows], y, bar_width, label=name)
             else:
+                x = [indexes[label] for label, _ in rows]
+                color, linestyle = line_styles.get(name, (None, "-"))
                 axes.plot(x, y, marker="." if len(x) < 25 else None, label=name,
-                    linestyle="--" if name == "Comparison Net Profit / Loss" else "-")
+                    color=color, linestyle=linestyle)
 
     if kind != "pie":
         step = max(1, (len(locations) + 11) // 12)

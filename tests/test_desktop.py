@@ -13,11 +13,11 @@ from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, Databas
 from asterling_finance.desktop.imports import start_import
 from asterling_finance.desktop import reports as desktop_reports
 from asterling_finance.desktop.session import Session
-from asterling_finance.models import ReportRequest, ReportResult, TransactionSplit
+from asterling_finance.models import ReportRequest, ReportResult, TransactionSplit, cents_to_dollars
 from asterling_finance.service import FinanceService
 from asterling_finance.transaction_import import ImportDocument, ImportedTransaction
 from scripts.create_demo_database import create_business_demo
-from tests.unittest_support import fixture, make_load_tests, raises
+from tests.unittest_support import fixture, make_load_tests, parametrize, raises
 
 
 @fixture
@@ -1569,6 +1569,75 @@ def test_additional_business_reports_use_standard_detail_export_and_chart_workfl
             assert chart["kind"] == "image" and chart["detail"] == summary["detail"]
             assert Path(chart["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             assert dispatch(desktop, "reports.return") == summary
+
+
+@parametrize("proceeds, fees, linked", [(1300, 100, True), (1300, 300, True), (500, 1000, False), (500, 500, False)])
+def test_monthly_profit_chart_shows_current_disposal_results(desktop, tmp_path, monkeypatch, proceeds, fees, linked):
+    if find_spec("matplotlib") is None:
+        raise unittest.SkipTest("Matplotlib is required")
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    service = desktop.service
+    service.business.configure("Studio")
+    bank = add_account(desktop, "Checking")
+    equipment = add_account(desktop, "Equipment", kind="Tangible Asset")
+    assets = service.property
+    earlier, later = date(2026, 1, 10), date(2026, 2, 10)
+    previous = assets.acquire("Old tool", earlier, "contribution", 500, account_id=equipment)
+    assets.dispose(previous, earlier, "scrap")
+    item = assets.acquire("Camera", later, "contribution", 1000, account_id=equipment)
+    net_cash = proceeds - fees
+    gain = net_cash - 1000
+    if linked:
+        deposit = service.add_transaction(bank, later, "Camera buyer", net_cash, "Uncategorized")
+        settlement = {"transaction_id": deposit}
+    else:
+        settlement = {"settlement_account_id": bank}
+    assets.dispose(item, later, "sale", proceeds=proceeds, fees=fees, **settlement)
+
+    cash_flow = dispatch(desktop, "reports.run", mode="business_cash", values={"start": str(later), "end": str(later)})
+    cash_proceeds = dict(cash_flow["table"]["rows"]).get("Asset Sale Proceeds")
+    assert cash_proceeds == (cents_to_dollars(net_cash) if net_cash else None)
+    submit(desktop, open_form(desktop, "reports.run", mode="profit_trend"),
+        start="2026-02-01", end="2026-02-28", comparison="previous")
+    print_png = FigureCanvasAgg.print_png
+
+    def inspect_plot(canvas, path):
+        axes = canvas.figure.axes[0]
+        expected_bars = {"Net Revenue": [0], "Operating Expenses": [0]}
+        if gain:
+            expected_bars["Non-Operating Income / Loss"] = [gain]
+        assert {bars.get_label(): list(bars.datavalues) for bars in axes.containers} == expected_bars
+        assert {line.get_label(): (list(line.get_ydata()), line.get_linestyle()) for line in axes.lines} == {
+            "Net Profit / Loss": ([gain], "-"), "Comparison Net Profit / Loss": ([-500], "--"),
+        }
+        return print_png(canvas, path)
+
+    monkeypatch.setattr(FigureCanvasAgg, "print_png", inspect_plot)
+    chart = dispatch(desktop, "reports.chart")
+    assert Path(chart["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_category_trend_line_uses_category_name_only_as_the_label(desktop, tmp_path, monkeypatch):
+    if find_spec("matplotlib") is None:
+        raise unittest.SkipTest("Matplotlib is required")
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path / "matplotlib"))
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+
+    bank = add_account(desktop, "Checking")
+    category = "Comparison Net Profit / Loss"
+    desktop.service.add_transaction(bank, date(2026, 1, 10), "Shop", -500, category)
+    submit(desktop, open_form(desktop, "reports.run", mode="trend"), start="2026-01-01", end="2026-01-31")
+    print_png = FigureCanvasAgg.print_png
+
+    def inspect_plot(canvas, path):
+        line, = canvas.figure.axes[0].lines
+        assert line.get_label() == category and line.get_linestyle() == "-"
+        return print_png(canvas, path)
+
+    monkeypatch.setattr(FigureCanvasAgg, "print_png", inspect_plot)
+    assert dispatch(desktop, "reports.chart")["kind"] == "image"
 
 
 def test_older_schema_rejected_on_open_and_restore(desktop, tmp_path):

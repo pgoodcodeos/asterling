@@ -4,7 +4,6 @@ from calendar import monthrange
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
-from itertools import chain
 from typing import TYPE_CHECKING, Iterable
 
 from .business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
@@ -27,6 +26,10 @@ REPORT_TITLES = {
     "journal": "General Journal", "trial_balance": "Trial Balance", "general_ledger": "General Ledger",
 }
 SHARED_REPORT_MODES = frozenset({"financial_position", "journal"})
+NET_PROFIT_LABEL = "Net Profit / Loss"
+COMPARISON_NET_PROFIT_LABEL = f"Comparison {NET_PROFIT_LABEL}"
+NON_OPERATING_LABEL = "Non-Operating Income / Loss"
+COMPARISON_NON_OPERATING_LABEL = f"Comparison {NON_OPERATING_LABEL}"
 
 
 def _shift_month(day: date, offset: int, *, month_end: bool = False) -> date:
@@ -99,22 +102,25 @@ def profit_trend(ledger: BusinessLedger, start: date, end: date, comparison: str
             comparison_period = (prior_start, prior_end)
             prior, prior_reviews = _monthly_profit(ledger, prior_start, prior_end)
 
-    headers = ("Month", "Net Revenue", "Operating Expenses", "Net Profit / Loss")
+    headers = ("Month", "Net Revenue", "Operating Expenses", NET_PROFIT_LABEL)
     datasets = {
         "Net Revenue": [(row.month, row.revenue) for row in current],
         "Operating Expenses": [(row.month, row.expenses) for row in current],
-        "Net Profit / Loss": [(row.month, row.profit) for row in current],
     }
+    current_has_other = any(row.other for row in current)
+    if current_has_other:
+        datasets[NON_OPERATING_LABEL] = [(row.month, row.other) for row in current]
+    datasets[NET_PROFIT_LABEL] = [(row.month, row.profit) for row in current]
     if prior:
         headers += ("Comparison Month", "Comparison Net Revenue", "Comparison Operating Expenses",
-            "Comparison Net Profit / Loss")
-        datasets["Comparison Net Profit / Loss"] = [(row.month, previous.profit) for row, previous in zip(current, prior)]
+            COMPARISON_NET_PROFIT_LABEL)
+        datasets[COMPARISON_NET_PROFIT_LABEL] = [(row.month, previous.profit) for row, previous in zip(current, prior)]
 
-    show_other = any(row.other for row in chain(current, prior))
+    show_other = current_has_other or any(row.other for row in prior)
     if show_other:
-        headers += ("Non-Operating Income / Loss",)
+        headers += (NON_OPERATING_LABEL,)
         if prior:
-            headers += ("Comparison Non-Operating Income / Loss",)
+            headers += (COMPARISON_NON_OPERATING_LABEL,)
 
     rows = []
     for index, row in enumerate(current):
