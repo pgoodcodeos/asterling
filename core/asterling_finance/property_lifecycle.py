@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from datetime import date, timedelta
+from datetime import date
 from fractions import Fraction
 
 from .assets import ASSET_PURCHASE_ACCOUNT_TYPES
 from .models import CASH_ACCOUNT_TYPES, TANGIBLE_ASSET, TransactionSplit
-from .property_models import DISPOSALS
+from .property_models import DISPOSALS, AssetSnapshot
 
 
 SALE_CATEGORY = "Gain or Loss on Asset Sale"
@@ -18,9 +18,14 @@ def _amount(value: int) -> None:
         raise ValueError("Enter a nonnegative amount in cents.")
 
 
-def _advance_month(day: date, months: int) -> date:
+def _month_after(day: date, months: int) -> tuple[int, int]:
     year, month = divmod(day.year * 12 + day.month - 1 + months, 12)
-    return date(year, month + 1, min(day.day, monthrange(year, month + 1)[1]))
+    return year, month + 1
+
+
+def latest_financial_date(snapshot: AssetSnapshot) -> date:
+    return next((event.day for event in reversed(snapshot.events) if event.kind in FINANCIAL_EVENTS),
+        snapshot.events[0].day)
 
 
 class LifecycleMixin:
@@ -58,9 +63,9 @@ class LifecycleMixin:
             if split.account_id is not None or split.equity_account_id is not None:
                 raise ValueError("Choose an ordinary category split.")
             category, signed_amount = split.category, split.amount
-        if (transaction.date != day or transaction.state != "posted" or transaction.transfer_group
-            or self.finance.has_split_counterparts([transaction_id])
-            or (split_index is None and transaction.split_categories)
+        whole_split = split_index is None and (transaction.split_categories
+            or self.finance.has_split_counterparts([transaction_id]))
+        if (transaction.date != day or transaction.state != "posted" or transaction.transfer_group or whole_split
             or signed_amount * amount <= 0):
             raise ValueError("The selected posting must match the activity date and payment direction.")
         if split_index is not None:
@@ -170,12 +175,14 @@ class LifecycleMixin:
 
     def schedule(self, asset_id, through):
         """Return unposted straight-line amounts at the selected calendar period ends."""
-        with self.finance.db.connection.read_snapshot():
-            return self._schedule(self.snapshot(asset_id), through)
+        return self.project_schedule(self.snapshot(asset_id), through)
 
-    def _schedule(self, current, through, *, closing=False):
+    @staticmethod
+    def project_schedule(current: AssetSnapshot, through: date, *, closing: bool = False) -> tuple[tuple[date, int], ...]:
+        """Project unposted depreciation from an asset snapshot already loaded by the caller."""
         if type(through) is not date:
             raise ValueError("Choose a valid depreciation date.")
+
         asset = current.asset
         if (asset.policy not in {"monthly", "annual"} or not asset.life_months
             or current.disposal is not None):
@@ -183,7 +190,14 @@ class LifecycleMixin:
         first_posting = current.events[0].day
         service_day = asset.in_service or asset.acquired
         start = max(service_day, first_posting)
-        last = max(start, _advance_month(service_day, asset.life_months) - timedelta(days=1))
+        year, month = _month_after(service_day, asset.life_months)
+        anniversary_day = min(service_day.day, monthrange(year, month)[1])
+
+        # Gregorian leap years repeat every 400 years. Preserve the useful life even beyond date.max.
+        cycles, cycle_year = divmod(year - 1, 400)
+        anniversary = cycles * 146_097 + date(cycle_year + 1, month, anniversary_day).toordinal()
+        last_day = max(start.toordinal(), anniversary - 1)
+        last = date.fromordinal(min(last_day, date.max.toordinal()))
         schedule_end = min(through, last)
         if schedule_end < start:
             return ()
@@ -200,7 +214,6 @@ class LifecycleMixin:
         dues = []
         forecast = 0
         remaining = opening.book_value - asset.residual
-        last_day = last.toordinal()
         accrual_day = start.toordinal()
         daily_rate = Fraction(basis, last_day - accrual_day + 1)
         earned = Fraction(0)
@@ -238,8 +251,8 @@ class LifecycleMixin:
             if asset.policy == "annual":
                 period = date(period.year + 1, 12, 31)
             else:
-                next_month = _advance_month(period.replace(day=1), 1)
-                period = date(next_month.year, next_month.month, monthrange(next_month.year, next_month.month)[1])
+                year, month = _month_after(period, 1)
+                period = date(year, month, monthrange(year, month)[1])
         return tuple(dues)
 
     def post_due(self, asset_id, through):
@@ -255,13 +268,12 @@ class LifecycleMixin:
     def _post_schedule(self, snapshot, through, *, closing=False):
         # Derived catch-up never rewrites a completed period. If an intervening event
         # has already posted, recognize older scheduled amounts on its effective date.
-        dues = self._schedule(snapshot, through, closing=closing)
+        dues = self.project_schedule(snapshot, through, closing=closing)
         if not dues:
             return ()
         if snapshot.account_id is None:
             raise ValueError("This activity requires capitalized property.")
-        latest = next((event.day for event in reversed(snapshot.events) if event.kind in FINANCIAL_EVENTS),
-            snapshot.asset.acquired)
+        latest = latest_financial_date(snapshot)
         if latest > through:
             raise ValueError("Post through the latest asset activity to recognize earlier depreciation.")
         grouped = {}

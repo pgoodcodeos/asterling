@@ -3,7 +3,8 @@ from datetime import date
 from gi.repository import Gio, GLib, GObject, Gtk, Pango
 
 MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance",
-    "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding", "Unit rate", "Discount", "Subtotal", "Tax"}
+    "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding", "Unit rate", "Discount", "Subtotal", "Tax",
+    "Book Value", "Cost / Amount", "Depreciation", "Proceeds", "Fees", "Book Gain / Loss"}
 
 
 def amount_labels(liability):

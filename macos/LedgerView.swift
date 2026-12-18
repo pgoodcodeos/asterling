@@ -3,17 +3,19 @@ import SwiftUI
 
 struct LedgerView: View {
     private static let saveMessage = String(localized: "Transaction saved")
+    private static let assetAccountTypes = ["Tangible Asset", "Intangible Asset"]
 
     @ObservedObject var model: DesktopModel
+    @State private var accountsExpanded = true
+    @State private var assetsExpanded = false
 
     private var editing: Bool { model.inlineTransaction != nil }
 
     private var actionsDisabled: Bool { model.busy || editing }
 
-    private var accountGroups: [(type: String, accounts: [LedgerAccount])] {
+    private func accountGroups(_ groups: [String: [LedgerAccount]]) -> [(type: String, accounts: [LedgerAccount])] {
         let order = ["Checking", "Savings", "Cash", "Credit Card", "Loan", "Other"]
-        let groups = Dictionary(grouping: model.accounts, by: \.groupType)
-        let types = order + Set(groups.keys).subtracting(order).sorted()
+        let types = order + Set(groups.keys).subtracting(order).subtracting(Self.assetAccountTypes).sorted()
         return types.compactMap { type in groups[type].map { (type, $0) } }
     }
 
@@ -58,51 +60,50 @@ struct LedgerView: View {
     }
 
     private var ledgerView: some View {
-        NavigationSplitView {
+        let accountsByType = Dictionary(grouping: model.accounts, by: \.groupType)
+        return NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text("Accounts").font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Button("New Account", systemImage: "plus") {
-                        model.request("ledger.account")
-                    }.labelStyle(.titleAndIcon).buttonStyle(.borderless).disabled(actionsDisabled)
-                }.padding(14)
                 List(selection: Binding(get: { model.sidebarAccount }, set: model.selectSidebarAccount)) {
-                    ForEach(accountGroups, id: \.type) { group in
-                        Section(group.type) {
-                            ForEach(group.accounts) { account in
-                                sidebarAccountRow(
-                                    account.archived ? "\(account.name) · Archived" : account.name,
-                                    balance: account.balance
-                                ).tag(SidebarAccount.ledger(account.id)).contextMenu {
-                                    if account.groupType == "Tangible Asset" {
-                                        Button("View Assets…") {
-                                            model.request("property.register", context: ["account": account.id])
-                                        }
-                                    }
-                                    Button("Edit Account…") {
-                                        model.request(
-                                            "ledger.account", context: ["editing": true, "account": account.id])
-                                    }
-
-                                    Button(account.archived ? "Restore Account…" : "Archive Account…") {
-                                        model.request("ledger.archive", context: ["account": account.id,
-                                            "restore": account.archived])
-                                    }
-                                }
-                            }
-                        }
+                    sidebarHeading("Accounts", expanded: $accountsExpanded, actionTitle: "New Account") {
+                        model.request("ledger.account")
                     }
+                    if accountsExpanded {
+                        ForEach(accountGroups(accountsByType), id: \.type) { group in
+                            sidebarGroupLabel(group.type)
+                            ForEach(group.accounts, id: \.sidebarID) { accountRow($0) }
+                        }
 
-                    if !model.equityAccounts.isEmpty {
-                        Section("Equity") {
-                            ForEach(model.equityAccounts) { account in
+                        if !model.equityAccounts.isEmpty {
+                            sidebarGroupLabel("Equity")
+                            ForEach(model.equityAccounts, id: \.sidebarID) { account in
                                 sidebarAccountRow(account.name, balance: account.balance)
-                                    .help(account.name).tag(SidebarAccount.equity(account.id))
+                                    .help(account.name).tag(account.sidebarID)
                             }
                         }
                     }
-                }.disabled(actionsDisabled)
+
+                    sidebarHeading("Assets", expanded: $assetsExpanded, actionTitle: "New Asset…") {
+                        model.request("property.acquire")
+                    }
+                    if assetsExpanded {
+                        Button(action: openAssetRegister) {
+                            Label("Asset Register", systemImage: "archivebox")
+                        }.buttonStyle(.borderless).help("Browse individual assets across all accounts")
+
+                        sidebarGroupLabel("Asset Accounts")
+                        ForEach(Self.assetAccountTypes, id: \.self) { type in
+                            if let accounts = accountsByType[type] {
+                                sidebarGroupLabel(type).padding(.leading, 8)
+                                ForEach(accounts, id: \.sidebarID) { accountRow($0, indented: true) }
+                            }
+                        }
+                        Button("New Asset Account…") {
+                            model.request("ledger.account", context: ["asset_account_only": true])
+                        }.buttonStyle(.borderless).help("Create a ledger account for tangible or intangible assets")
+                    }
+                }.listStyle(.sidebar).disabled(actionsDisabled)
+                    .onChange(of: model.sidebarAccount, initial: true) { revealSelectedAccount() }
+                    .onChange(of: model.account?.isAssetAccount) { revealSelectedAccount() }
                 Divider()
                 VStack(alignment: .leading, spacing: 7) {
                     ForEach(model.totals, id: \.0) { title, value in
@@ -124,7 +125,65 @@ struct LedgerView: View {
                 Button("Import", systemImage: "square.and.arrow.down") { model.request("imports.file") }
                     .disabled(actionsDisabled).help("Import transactions from a statement file")
             }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button("Asset Register", systemImage: "archivebox", action: openAssetRegister)
+                    .labelStyle(.titleAndIcon).help("Browse tracked assets across all accounts").disabled(actionsDisabled)
+                Button("New Asset…", systemImage: "plus.rectangle") {
+                    model.request("property.acquire")
+                }.labelStyle(.titleAndIcon).help("Add a tracked asset").disabled(actionsDisabled)
+            }
         }
+    }
+
+    private func sidebarHeading(_ title: String, expanded: Binding<Bool>, actionTitle: String,
+        action: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                expanded.wrappedValue.toggle()
+            } label: {
+                Label(title, systemImage: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+            }.buttonStyle(.borderless).fixedSize().accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+
+            Spacer(minLength: 0)
+            Button(actionTitle, action: action).buttonStyle(.bordered).controlSize(.small).fixedSize()
+        }
+    }
+
+    private func revealSelectedAccount() {
+        switch model.sidebarAccount {
+        case .ledger where model.account?.isAssetAccount == true: assetsExpanded = true
+        case .some: accountsExpanded = true
+        case nil: break
+        }
+    }
+
+    private func sidebarGroupLabel(_ title: String) -> some View {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func accountRow(_ account: LedgerAccount, indented: Bool = false) -> some View {
+        sidebarAccountRow(account.archived ? "\(account.name) · Archived" : account.name, balance: account.balance)
+            .padding(.leading, indented ? 8 : 0)
+            .tag(account.sidebarID).contextMenu {
+                if account.tracksProperty {
+                    Button("View Assets…") {
+                        model.request("property.account", context: ["account": account.id])
+                    }
+                }
+                Button("Edit Account…") {
+                    model.request("ledger.account", context: ["editing": true, "account": account.id])
+                }
+                Button(account.archived ? "Restore Account…" : "Archive Account…") {
+                    model.request("ledger.archive", context: ["account": account.id, "restore": account.archived])
+                }
+            }
+    }
+
+    private func openAssetRegister() {
+        assetsExpanded = true
+        model.request("property.register", context: ["global_register": true])
     }
 
     private func sidebarAccountRow(_ name: String, balance: String) -> some View {
@@ -165,8 +224,16 @@ struct LedgerView: View {
     ) -> some View {
         ledgerHeader(
             name: account.name, balanceCaption: account.balanceCaption, balance: account.displayBalance,
-            balanceHelp: "Pending entries count toward the balance. Voided entries have no effect on it.",
-            actions: actions)
+            balanceHelp: "Pending entries count toward the balance. Voided entries have no effect on it."
+        ) {
+            if account.tracksProperty {
+                Button("View Tracked Assets") {
+                    model.request("property.account", context: ["account": account.id])
+                }.fixedSize().disabled(actionsDisabled)
+                    .help("Browse assets tracked in this account")
+            }
+            actions()
+        }
     }
 
     private var unavailableLedger: some View {

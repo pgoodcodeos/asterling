@@ -30,7 +30,7 @@ import SwiftUI
 
 final class WorkflowDraft: ObservableObject {
     @Published var values: Object
-    @Published var selected: Set<Int> = []
+    @Published var selected: Set<Int>
     @Published var allocations: [SplitAllocation]
     private let splitKey: String?
 
@@ -46,6 +46,7 @@ final class WorkflowDraft: ObservableObject {
         let rows = splitKey.flatMap { values.removeValue(forKey: $0) as? [[String: String]] } ?? []
         self.splitKey = splitKey
         self.values = values
+        selected = workflow.selectedRow.map { [$0] } ?? []
         allocations = rows.map(SplitAllocation.init)
     }
 
@@ -81,6 +82,8 @@ struct WorkflowView: View {
     @ObservedObject var model: DesktopModel
     let workflow: Workflow
     private let guideTopics: [UserGuideTopic]
+    private let navigationCommands: [DesktopCommand]
+    private let workflowCommands: [DesktopCommand]
     @StateObject private var draft: WorkflowDraft
     @FocusState private var accountFocus: String?
 
@@ -93,6 +96,8 @@ struct WorkflowView: View {
     private var visibleFieldIndices: [Int] {
         workflow.fields.indices.filter { isVisible(workflow.fields[$0]) }
     }
+
+    private var emptyAssetRegister: Bool { workflow.rowAction == "property.toggle" && workflow.actionableRows.isEmpty }
 
     private var reconciliationDifference: Decimal? {
         guard let field = workflow.fields.first(where: { $0["amounts"] != nil }), let key = field["key"] as? String,
@@ -107,6 +112,9 @@ struct WorkflowView: View {
         self.model = model
         self.workflow = workflow
         guideTopics = (workflow.object["topics"] as? [Object] ?? []).compactMap(UserGuideTopic.init)
+        let navigationActions = Set(workflow.object["navigation_actions"] as? [String] ?? [])
+        navigationCommands = workflow.buttons.filter { navigationActions.contains($0.action) }
+        workflowCommands = workflow.buttons.filter { !navigationActions.contains($0.action) }
         _draft = StateObject(wrappedValue: WorkflowDraft(workflow))
     }
 
@@ -114,16 +122,36 @@ struct WorkflowView: View {
         let difference = reconciliationDifference
         let accountForm = workflow.action == "ledger.account"
         let wide = !guideTopics.isEmpty || workflow.table != nil || workflow.kind == "image"
-        let width: CGFloat = accountForm ? 530 : wide ? 900 : 570
+        let width: CGFloat = if accountForm {
+            530
+        } else if emptyAssetRegister {
+            650
+        } else {
+            wide ? 900 : 570
+        }
         VStack(alignment: .leading, spacing: 15) {
             Text(workflow.title).font(.title2.weight(.semibold)).lineLimit(2).help(workflow.title)
             if !workflow.detail.isEmpty && workflow.kind != "text" {
                 workflowMessage(workflow.detail, color: .secondary, maxHeight: 100)
             }
 
-            if let table = workflow.table {
+            if !navigationCommands.isEmpty {
+                HStack {
+                    ForEach(navigationCommands) { command in
+                        if command.action == "property.acquire" {
+                            workflowButton(command).buttonStyle(.borderedProminent)
+                                .keyboardShortcut(emptyAssetRegister && command.enabled ? .defaultAction : nil)
+                        } else {
+                            workflowButton(command)
+                        }
+                    }
+                }.disabled(model.busy)
+            }
+
+            if let table = workflow.table, !emptyAssetRegister {
                 NativeTable(
-                    data: table, selected: draft.selected, singleEntrySelection: workflow.rowAction != nil,
+                    data: table, selected: draft.selected, focus: workflow.selectedRow,
+                    singleEntrySelection: workflow.rowAction != nil,
                     select: { draft.selected = $0 }, activate: openRow
                 ).frame(height: workflow.fields.isEmpty ? 350 : 165)
             }
@@ -161,14 +189,14 @@ struct WorkflowView: View {
             if let error = model.error { workflowMessage(error, color: .red, maxHeight: 70) }
 
             VStack(alignment: .leading, spacing: 12) {
-                if workflow.buttons.count > 2 {
+                if workflowCommands.count > 2 {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3)) {
                         workflowButtons
                     }
                 }
 
                 HStack {
-                    if workflow.buttons.count <= 2 { workflowButtons }
+                    if workflowCommands.count <= 2 { workflowButtons }
 
                     Spacer()
                     if let difference {
@@ -235,11 +263,22 @@ struct WorkflowView: View {
     }
 
     private var workflowButtons: some View {
-        ForEach(workflow.buttons) { command in
-            Button(command.title) {
-                if model.workflow?.id == workflow.id { model.invoke(command) }
-            }.disabled(!command.enabled)
+        ForEach(workflowCommands, content: workflowButton)
+    }
+
+    private func workflowButton(_ command: DesktopCommand) -> some View {
+        Button(command.title) {
+            if model.workflow?.id == workflow.id { model.invoke(command) }
+        }.disabled(!command.enabled)
+    }
+
+    private func assetRowTitle(_ selected: Int?) -> String {
+        if let selected {
+            if selected < 0 { return "Show in Ledger" }
+            if selected == workflow.expandedAsset { return "Collapse Asset" }
         }
+
+        return "Expand Asset"
     }
 
     private func openRow(_ id: Int) {
@@ -283,7 +322,7 @@ struct WorkflowView: View {
             let result = draft.selected.first.flatMap { workflow.actionableRows.contains($0) ? $0 : nil }
             let title = switch action {
             case "ledger.reveal": "Show in Ledger"
-            case "property.toggle": (result ?? 0) < 0 ? "Show in Ledger" : "Expand or Collapse Asset"
+            case "property.toggle": assetRowTitle(result)
             case "settlements.reverse": "Reverse Payment…"
             case "billing.tax": "Edit Tax Table…"
             default: "Open Entry"
@@ -293,7 +332,10 @@ struct WorkflowView: View {
                 if let result { openRow(result) }
             }.keyboardShortcut(.defaultAction).disabled(result == nil)
         } else {
-            Button("Done") { model.dismiss() }.keyboardShortcut(.defaultAction)
+            let canAddAsset = emptyAssetRegister && navigationCommands.contains {
+                $0.action == "property.acquire" && $0.enabled
+            }
+            Button("Done") { model.dismiss() }.keyboardShortcut(canAddAsset ? .cancelAction : .defaultAction)
         }
     }
 

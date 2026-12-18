@@ -1,12 +1,13 @@
 """Desktop workflows for individually tracked tangible property."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 from .. import property_reports
 from ..assets import ASSET_PURCHASE_ACCOUNT_TYPES
 from ..models import CASH_ACCOUNT_TYPES, TANGIBLE_ASSET, cents_to_decimal, cents_to_dollars
+from ..property_lifecycle import latest_financial_date
 from . import ledger, reports
 from .equity import equity_field
 from .views import choice, date_fields, dates, day, field, form, notice, optional_amount, table
@@ -15,6 +16,8 @@ from .views import choice, date_fields, dates, day, field, form, notice, optiona
 STATUSES = ("active", "fully_depreciated", "disposed")
 ACTIVITIES = ("improvement", "repair", "depreciation", "impairment", "refund", "transfer", "note")
 DISPOSALS = ("sale", "scrap", "loss", "donation", "trade_in", "return", "owner_draw", "other")
+REGISTER_HEADERS = ("Asset / Event", "Book Value", "Account", "Status / Memo", "Date / Latest activity", "Cost / Amount",
+    "Depreciation", "Classification", "Proceeds", "Fees", "Book Gain / Loss")
 
 
 def _title(key):
@@ -34,7 +37,7 @@ def _accounts(session, types, *, blank="Choose account"):
         for item in session.service.active_ordinary_accounts(types))]
 
 
-def _button(title, action, **context):
+def _button(title, action, /, **context):
     return {"title": title, "action": f"property.{action}", "context": context}
 
 
@@ -69,13 +72,16 @@ def _metadata_fields(asset=None):
 
 
 def _book_fields(asset):
-    fields = [
-        field("in_service", "Placed in service (YYYY-MM-DD)", str(_value(asset, "in_service"))),
-        _choice_field("policy", "Book depreciation", _choices(("none", "manual", "monthly", "annual")),
-            _value(asset, "policy", "none")),
-        field("life_months", "Useful life in months", str(_value(asset, "life_months"))),
-    ]
-    for key, label in (("residual", "Residual value"), ("original_cost", "Historical original cost"),
+    fields = [field("in_service", "Placed in service (YYYY-MM-DD)", str(_value(asset, "in_service")))]
+    if asset.treatment == "capitalized":
+        fields.extend([
+            _choice_field("policy", "Book depreciation", _choices(("none", "manual", "monthly", "annual")),
+                asset.policy),
+            field("life_months", "Useful life in months", str(_value(asset, "life_months"))),
+            field("residual", "Residual value", cents_to_decimal(asset.residual)),
+        ])
+
+    for key, label in (("original_cost", "Historical original cost"),
             ("tax_basis", "Tax basis"), ("tax_depreciation", "Recorded tax depreciation"),
             ("market_value", "Estimated market value")):
         amount = _value(asset, key, None)
@@ -104,7 +110,7 @@ def _metadata(values):
     return metadata
 
 
-def _correction_buttons(registry, visible, full):
+def _correction_buttons(registry, visible, full, context):
     event = full.events[-1]
     if visible.events[-1].id != event.id:
         return []
@@ -112,58 +118,95 @@ def _correction_buttons(registry, visible, full):
     if action is None:
         return []
     title = "Remove Registration…" if action == "unregister" else "Correct Latest Event…"
-    return [_button(title, action, asset=full.asset.id, event=event.id, from_register=True)]
+    return [_button(title, action, event=event.id, **context)]
 
 
-def _register_view(session):
-    state = session.property_view
+def _asset_buttons(registry, visible, full, revision):
+    asset = full.asset
+    actions = [("Edit Details…", "edit"), ("Book and Tax Details…", "advanced")]
+    if full.disposal is None or full.events[0].day < full.disposal.day:
+        actions.append(("Record Activity…", "activity"))
+
+    if full.disposal is None:
+        if asset.policy in {"monthly", "annual"}:
+            actions.append(("Depreciation Schedule…", "schedule"))
+
+        actions.append(("Dispose of Asset…", "dispose"))
+
+    context = {"asset": asset.id, "from_register": True, "asset_revision": revision}
+    return [*(_button(label, action, **context) for label, action in actions),
+        *_correction_buttons(registry, visible, full, context)]
+
+
+def _register_view(session, *, scope_state=None):
+    state = session.property_view if scope_state is None else scope_state
     account = state.get("account")
-    through = day(state["end"]) if state.get("end") else date.today()
+    filters = state.get("filters", {})
+    end = filters.get("end", state.get("end"))
+    through = day(end) if end else date.today()
     registry = session.service.property
     allowed_ids = state.get("ids")
     allowed = set(allowed_ids) if allowed_ids is not None else None
-    query = state.get("query", "").casefold().strip()
-    status = state.get("status")
-    treatment = state.get("treatment")
-    classification = state.get("classification", "")
-    normalized_classification = classification.casefold().strip()
+    query = filters.get("query", "").casefold()
+    status = filters.get("status")
+    treatment = filters.get("treatment")
+    classification = filters.get("classification", "").casefold()
     expanded_id = state.get("expanded")
     with session.database.connection.read_snapshot():
+        scope = _account_scope(session, account)
+        if account is not None and scope is None:
+            if scope_state is not None:
+                raise ValueError("Select a tangible asset account, or open the global Asset Register.")
+
+            state.pop("account")
+            account = None
+
         snapshots = [item for item in registry.snapshots(through) if
             (account is None or item.account_id == account)
             and (allowed is None or item.asset.id in allowed)
             and (not status or item.status == status)
             and (not treatment or item.asset.treatment == treatment)
-            and (not classification or item.asset.classification.casefold() == normalized_classification)
+            and (not classification or item.asset.classification.casefold() == classification)
             and (not query or any(query in str(value).casefold() for value in
                 (item.asset.name, item.asset.classification, item.asset.description, item.asset.manufacturer,
                     item.asset.model, item.asset.serial, item.asset.location, item.asset.notes, item.asset.id)))]
         expanded_record = next((item for item in snapshots if item.asset.id == expanded_id), None)
         full_record = expanded_record
         if expanded_record is not None and through != date.max:
-            full_record = registry.snapshot(expanded_id)
+            full_record = registry.snapshot(expanded_record.asset.id)
+
         account_ids = {item.account_id for item in snapshots if item.account_id is not None}
-        if account is not None:
-            account_ids.add(account)
         if expanded_record is not None:
             account_ids.update(event.account_id for event in expanded_record.events if event.account_id is not None)
+
         accounts = session.service.account_names(account_ids)
-    snapshots.sort(key=lambda item: (item.asset.name.casefold(), item.asset.id))
-    if state.get("sort", "latest") == "latest":
-        snapshots.sort(key=lambda item: item.events[-1].day, reverse=True)
-    headers = ("Asset / Event", "Date / Latest activity", "Account", "Classification", "Status / Memo", "Cost / Amount",
-        "Depreciation", "Book value", "Proceeds", "Fees", "Book gain / loss")
+        revision = session.asset_revision() if expanded_record is not None else None
+
+    latest_first = filters.get("sort", "latest") == "latest"
+    snapshots.sort(key=lambda item: (-item.events[-1].day.toordinal() if latest_first else 0,
+        item.asset.name.casefold(), item.asset.id))
+    expanded_id = expanded_record.asset.id if expanded_record is not None else None
+    archived = scope is not None and scope["is_archived"]
     rows, ids = [], []
-    buttons = [_button("Filter and Sort…", "filter"), _button("New Asset…", "acquire", account=account, from_register=True)]
-    if account is not None:
-        buttons.insert(0, _button("Transactions", "transactions", account=account))
+    buttons = [] if archived or allowed is not None else [
+        _button("New Asset…", "acquire", account=account, from_register=True)]
+    buttons.append(_button("Filter and Sort…", "filter"))
+    if filters:
+        buttons.append(_button("Reset Filters", "reset_filters"))
+
+    if scope is not None or allowed is not None:
+        buttons.append(_button("All Assets", "register", global_register=True))
+
+    if scope is not None:
+        buttons.append(_button("Account Transactions", "transactions", account=account))
+
+    navigation_actions = [item["action"] for item in buttons]
     for item in snapshots:
         asset = item.asset
         expanded = expanded_id == asset.id
-        rows.append((f"{'▾' if expanded else '▸'} {asset.name}", item.events[-1].day,
-            accounts.get(item.account_id, ""), asset.classification,
-            f"{_title(item.status)} · {_title(asset.treatment)}", cents_to_dollars(item.cost),
-            cents_to_dollars(item.depreciation), cents_to_dollars(item.book_value),
+        rows.append((f"{'▾' if expanded else '▸'} {asset.name}", cents_to_dollars(item.book_value),
+            accounts.get(item.account_id, ""), f"{_title(item.status)} · {_title(asset.treatment)}",
+            item.events[-1].day, cents_to_dollars(item.cost), cents_to_dollars(item.depreciation), asset.classification,
             cents_to_dollars(item.disposal.proceeds) if item.disposal and item.disposal.proceeds is not None else "",
             cents_to_dollars(item.disposal.fees) if item.disposal and item.disposal.fees else "",
             "" if item.gain is None else cents_to_dollars(item.gain)))
@@ -174,25 +217,64 @@ def _register_view(session):
                 asset.location, f"Acquired {asset.acquired}", f"Warranty through {asset.warranty}" if asset.warranty else "",
                 f"Estimated market value {cents_to_dollars(asset.market_value)}" if asset.market_value is not None
                 else "", asset.notes) if part)
-            if details:
-                rows.append(("    Details", "", "", "", details, "", "", "", "", "", ""))
-                ids.append(None)
+            rows.append(("    Details", "", "", details, "", "", "", "", "", "", ""))
+            ids.append(None)
             for event in item.events:
-                rows.append((f"    {'Trade-in allowance' if event.kind == 'trade_allowance' else _title(event.kind)}", event.day, accounts.get(event.account_id, ""), "",
-                    event.memo, cents_to_dollars(event.amount), "", "",
+                name = "Trade-in allowance" if event.kind == "trade_allowance" else _title(event.kind)
+                rows.append((f"    {name}", "", accounts.get(event.account_id, ""), event.memo, event.day,
+                    cents_to_dollars(event.amount), "", "",
                     "" if event.proceeds is None else cents_to_dollars(event.proceeds),
                     cents_to_dollars(event.fees) if event.fees else "", ""))
-                ids.append(-event.transaction_id if event.transaction_id is not None else None)
-            buttons.extend(_correction_buttons(registry, item, full_record))
-            for label, action in (("Edit Details…", "edit"), ("Book and Tax Details…", "advanced"),
-                    ("Record Activity…", "activity"), ("Depreciation Schedule…", "schedule"),
-                    ("Dispose of Asset…", "dispose")):
-                if item.disposal is None or action in {"edit", "advanced", "schedule"}:
-                    buttons.append(_button(label, action, asset=asset.id, from_register=True))
-    title = "Asset Register" if account is None else f"{accounts[account]} · Assets"
-    return {"kind": "table", "title": title,
-        "detail": f"{len(snapshots)} assets as of {through} · Open an asset to expand or collapse its history.",
-        "buttons": buttons, "table": table(headers, rows, ids, "property.toggle")}
+                ids.append(-event.id if event.transaction_id is not None else None)
+
+            buttons.extend(_asset_buttons(registry, item, full_record, revision))
+
+    title = "Related Assets" if allowed is not None else "Asset Register"
+    if scope is not None:
+        title = f"{scope['name']} · Assets"
+
+    detail = f"{len(snapshots)} {'asset' if len(snapshots) == 1 else 'assets'} as of {through}"
+    if snapshots:
+        detail += " · Open an asset to see its history."
+    elif filters:
+        detail = "No assets match these filters."
+    elif archived:
+        detail = f"No tracked assets in this archived account as of {through}."
+    elif allowed is not None:
+        detail = f"No related assets as of {through}."
+    else:
+        detail = f"No tracked assets as of {through}. Choose New Asset to add one."
+    selected = state.get("selected")
+    selection = selected if selected is not None and selected in ids else expanded_id
+    if scope_state is not None:
+        session.property_view = scope_state
+
+    return {"kind": "table", "title": title, "detail": detail, "buttons": buttons,
+        "navigation_actions": navigation_actions, "expanded_asset": expanded_id, "selected_row": selection,
+        "table": table(REGISTER_HEADERS, rows, ids, "property.toggle")}
+
+
+def _account_scope(session, account):
+    if account is None:
+        return None
+
+    return session.database.connection.execute(
+        "SELECT name, is_archived FROM accounts WHERE id=? AND account_type=?", (account, TANGIBLE_ASSET)
+    ).fetchone()
+
+
+def _include_activity_day(session, effective_day):
+    state = session.property_view
+    end = state.get("filters", {}).get("end")
+    if end:
+        return day(end) >= effective_day
+
+    today = date.today()
+    base_end = day(state["end"]) if state.get("end") else today
+    if effective_day > max(today, base_end):
+        state["end"] = str(effective_day)
+
+    return True
 
 
 def action_register(session, values, context):
@@ -200,11 +282,12 @@ def action_register(session, values, context):
     if context.get("global_register"):
         state.pop("account", None)
     elif state.get("account") is not None:
-        account = session.service.get_account(state["account"])
-        if account.account_type != TANGIBLE_ASSET:
-            raise ValueError("Select a tangible asset account, or open the global Asset Register.")
-    session.property_view = state
-    return _register_view(session)
+        state["account"] = int(state["account"])
+
+    if state.get("end"):
+        state["end"] = str(day(state["end"]))
+
+    return _register_view(session, scope_state=state)
 
 
 def action_account(session, values, context):
@@ -212,7 +295,12 @@ def action_account(session, values, context):
 
 
 def action_transactions(session, values, context):
-    return session.dashboard({"account": context["account"], "show_archived": context["account"]})
+    account = ledger.account_id(context)
+    with session.database.connection.read_snapshot():
+        if _account_scope(session, account) is None:
+            return _register_view(session)
+
+        return session.dashboard({"account": account, "show_archived": account})
 
 
 def action_return(session, values, context):
@@ -222,29 +310,46 @@ def action_return(session, values, context):
 def action_toggle(session, values, context):
     identity = int(context["transaction"])
     if identity < 0:
-        return ledger.action_reveal(session, values, {"transaction": -identity})
+        with session.database.connection.read_snapshot():
+            row = session.database.connection.execute(
+                "SELECT transaction_id FROM asset_events WHERE id=?", (-identity,)
+            ).fetchone()
+            if row is None or row["transaction_id"] is None:
+                return _register_view(session)
+
+            return ledger.action_reveal(session, values, {"transaction": row["transaction_id"]})
+
     state = session.property_view
     state["expanded"] = None if state.get("expanded") == identity else identity
+    state["selected"] = identity
     return _register_view(session)
 
 
 def action_filter(session, values, context):
     state = session.property_view
+    defaults = {"end": state.get("end") or str(date.today()), "query": "", "classification": "", "status": "",
+        "treatment": "", "sort": "latest"}
+    filters = {**defaults, **state.get("filters", {})}
     if not values:
-        fields = [field("end", "As of", state.get("end", str(date.today())), kind="date"),
-            field("query", "Search assets", state.get("query", "")),
-            field("classification", "Classification", state.get("classification", "")),
+        fields = [field("end", "As of", filters["end"], kind="date"), field("query", "Search assets", filters["query"]),
+            field("classification", "Classification", filters["classification"]),
             _choice_field("status", "Status", [choice("", "All statuses"), *_choices(STATUSES)],
-                state.get("status", "")),
+                filters["status"]),
             _choice_field("treatment", "Accounting treatment",
-                [choice("", "All treatments"), *_choices(("capitalized", "expensed"))], state.get("treatment", "")),
+                [choice("", "All treatments"), *_choices(("capitalized", "expensed"))], filters["treatment"]),
             _choice_field("sort", "Sort by", [choice("latest", "Latest activity"), choice("name", "Asset name")],
-                state.get("sort", "latest"))]
+                filters["sort"])]
         return form("Filter and Sort Assets", "property.filter", fields, button="Apply",
             context={"cancel_action": "property.return"})
-    day(values["end"])
-    state.update((key, values[key]) for key in ("end", "query", "classification", "status", "treatment", "sort")
-        if key in values)
+
+    filters.update((key, values[key].strip()) for key in defaults if key in values)
+    filters["end"] = str(day(filters["end"]))
+    state["filters"] = {key: value for key, value in filters.items() if value != defaults[key]}
+    return _register_view(session)
+
+
+def action_reset_filters(session, values, context):
+    session.property_view.pop("filters", None)
     return _register_view(session)
 
 
@@ -286,8 +391,10 @@ def _asset_account(session, selected=None, *, required=False, historical=False):
     blank = "Choose account" if required else "None · expense the purchase"
     if historical:
         blank = "None · previously expensed"
-    return _choice_field("asset_account", "Asset account",
-        _accounts(session, (TANGIBLE_ASSET,), blank=blank), selected or "")
+    options = _accounts(session, (TANGIBLE_ASSET,), blank=blank)
+    selected = str(selected)
+    value = selected if any(option["value"] == selected for option in options) else ""
+    return _choice_field("asset_account", "Asset account", options, value)
 
 
 def _selected_transaction(session, context):
@@ -296,54 +403,127 @@ def _selected_transaction(session, context):
     return ledger.transaction(session, context)
 
 
-def _split_source(session, item):
-    parent_id = session.service.split_parent_transaction_id(item.id)
-    return session.service.get_transaction(parent_id) if parent_id is not None else item
+def _link_context(session, item):
+    if item is None:
+        return None, (), None
 
+    service = session.service
+    parent_id = service.split_parent_transaction_id(item.id)
+    source = service.get_transaction(parent_id) if parent_id is not None else item
+    if item.state != "posted" or source.state != "posted":
+        raise ValueError("Choose a posted transaction.")
 
-def _link_context(session, context):
-    item = _selected_transaction(session, context)
-    source = _split_source(session, item)
-    splits = session.service.transaction_splits(source.id)
-    index = next((index for index, split in enumerate(splits) if split.counterpart_id == item.id), 0)
+    splits = service.transaction_splits(source.id)
+    index = next((index for index, split in enumerate(splits) if split.counterpart_id == item.id), None)
     return source, splits, index
 
 
-def _split_field(splits, index):
-    return _choice_field("split_index", "Transaction allocation", [
-        choice(index, f"{split.category or 'Transfer'} · {cents_to_dollars(abs(split.amount))}")
-        for index, split in enumerate(splits)
-    ], str(index))
+def _allocation_label(split, account_name=None):
+    return f"{account_name or split.category} · {cents_to_dollars(abs(split.amount))}"
+
+
+def _purchase_allocations(session, splits):
+    accounts = {}
+    if any(split.account_id is not None for split in splits):
+        accounts = {row["id"]: row["name"] for row in session.service.active_ordinary_accounts((TANGIBLE_ASSET,))}
+
+    return {index: _allocation_label(split, accounts.get(split.account_id)) for index, split in enumerate(splits)
+        if split.amount < 0 and split.equity_account_id is None
+        and (split.account_id is None or split.account_id in accounts)}
+
+
+def _ordinary_splits(splits):
+    return ((index, split) for index, split in enumerate(splits)
+        if split.account_id is None and split.equity_account_id is None)
+
+
+def _allocation(item, candidates, counterpart, values, context, *, action, title):
+    if counterpart is not None:
+        candidates = {counterpart: candidates[counterpart]} if counterpart in candidates else {}
+
+    if not candidates:
+        raise ValueError("This transaction has no eligible allocation for the selected asset activity.")
+
+    default = next(iter(candidates))
+    index = _int(context if "split_index" in context else values, "split_index")
+    if index is not None:
+        if index not in candidates:
+            raise ValueError("Choose an eligible transaction allocation.")
+
+        return index, None
+
+    if len(candidates) == 1:
+        return default, None
+
+    if values or "split_index" in context:
+        raise ValueError("Choose an eligible transaction allocation.")
+
+    options = [choice(index, label) for index, label in candidates.items()]
+    return None, form(title, action, [_choice_field("split_index", "Transaction allocation", options, default)],
+        detail=f"{item.date} · {item.payee}", button="Continue", context=_form_context(context, choose_allocation=True))
 
 
 def action_acquire(session, values, context):
     service = session.service
     linked = context.get("link")
-    item, splits, index = _link_context(session, context) if linked else (None, (), 0)
+    item, splits, counterpart = _link_context(session, _selected_transaction(session, context) if linked else None)
     method = "purchase" if linked else context.get("method")
     if method is None:
         if values:
-            return action_acquire(session, {}, {**context, "method": values["method"]})
-        options = [choice("purchase", "Purchase"), choice("financed", "Purchase with multiple funding sources"),
-            choice("opening", "Previously owned property")]
+            return action_acquire(session, {}, {**context, "method": values["method"], "pick_method": True})
+        payment_accounts = service.active_ordinary_accounts(ASSET_PURCHASE_ACCOUNT_TYPES)
+        has_asset_account = bool(service.active_ordinary_accounts((TANGIBLE_ASSET,)))
+        options = []
+        notes = []
+        if payment_accounts:
+            options.append(choice("purchase", "Purchase"))
+        else:
+            notes.append("To record a purchase paid by the book, first create a payment account, such as Checking or Credit Card.")
+        if has_asset_account and len(payment_accounts) >= 2:
+            options.append(choice("financed", "Purchase with multiple funding sources"))
+        options.append(choice("opening", "Previously owned property"))
         if service.business.name():
-            options.extend([choice("contribution", "Owner property contribution"),
-                choice("owner_paid", "Owner-paid purchase")])
-        return form("New Asset", "property.acquire", [_choice_field("method", "Acquisition method", options, "purchase")],
-            button="Continue", context=_form_context(context))
+            if has_asset_account:
+                options.append(choice("contribution", "Owner property contribution"))
+            options.append(choice("owner_paid", "Owner-paid purchase"))
+        if not has_asset_account:
+            notes.append("Create a tangible asset account first if you want to record the asset on the books.")
+        return form("New Asset", "property.acquire",
+            [_choice_field("method", "Acquisition method", options, options[0]["value"])],
+            detail=" ".join(notes), button="Continue", context=_form_context(context))
+
+    index = None
+    if splits:
+        candidates = _purchase_allocations(session, splits)
+        index, picker = _allocation(item, candidates, counterpart, values, context,
+            action="property.acquire", title="Choose Acquisition Allocation")
+        if picker is not None:
+            return picker
+
+        if context.get("choose_allocation"):
+            context = {key: value for key, value in context.items() if key != "choose_allocation"}
+            values = {}
+
     if not values:
         default_account = context.get("account")
-        if splits and splits[index].account_id is not None:
-            default_account = splits[index].account_id
-        if default_account is not None and service.get_account(default_account).account_type != TANGIBLE_ASSET:
-            default_account = None
-        fields = [field("name", "Asset name", item.payee if item else ""),
-            _asset_account(session, default_account, required=method in {"contribution", "financed"},
-                historical=method == "opening")]
+        if item is not None and not splits:
+            default_account = item.account_id if item.amount > 0 else None
+            if item.transfer_group and item.amount < 0:
+                peer = session.database.connection.execute(
+                    "SELECT account_id FROM transactions WHERE transfer_group=? AND amount>0 AND transaction_state='posted'",
+                    (item.transfer_group,),
+                ).fetchone()
+                if peer is not None:
+                    default_account = peer["account_id"]
+
+        fields = [field("name", "Asset name", item.payee if item else "")]
+        if not splits:
+            fields.append(_asset_account(session, default_account, required=method in {"contribution", "financed"},
+                historical=method == "opening"))
+
         if item is None:
             fields.append(field("date", "Acquisition date", str(date.today()), kind="date"))
-        elif splits:
-            fields.append(_split_field(splits, index))
+
         fields.append(field("amount", "Opening gross book cost" if method == "opening" else "Acquisition amount",
             cents_to_decimal(abs(splits[index].amount if splits else item.amount)) if item else ""))
         if method == "opening":
@@ -362,9 +542,23 @@ def action_acquire(session, values, context):
         fields.extend(_metadata_fields())
         if method != "opening":
             fields.append(field("receipt", "Supporting document (optional)", kind="open"))
-        return form("Record as Asset" if linked else "New Asset", "property.acquire", fields,
-            detail=f"{item.date} · {item.payee}" if item else "", context=_form_context(context, method=method))
-    asset_account = _int(values, "asset_account")
+        detail = f"{item.date} · {item.payee}" if item else ""
+        if splits:
+            detail += f" · {candidates[index]}"
+            context = {**context, "split_index": index}
+
+        view = form("Record as Asset" if linked else "New Asset", "property.acquire", fields, detail=detail,
+            context=_form_context(context, method=method))
+        if context.get("pick_method"):
+            back = {key: value for key, value in context.items() if key not in {"method", "pick_method"}}
+            view["buttons"] = [_button("Back to Acquisition Method", "acquire", **back)]
+        elif splits and counterpart is None and len(candidates) > 1:
+            back = {key: value for key, value in context.items() if key != "split_index"}
+            view["buttons"] = [_button("Back to Transaction Allocations", "acquire", **back)]
+
+        return view
+
+    asset_account = splits[index].account_id if splits else _int(values, "asset_account")
     funding = _funding(values)
     if method == "financed" and (asset_account is None or not funding):
         raise ValueError("Choose a tangible asset account and enter funding allocations.")
@@ -374,7 +568,7 @@ def action_acquire(session, values, context):
             "purchase" if method == "financed" else method, _amount(values, "amount") or 0,
             account_id=asset_account, settlement_account_id=_int(values, "settlement"),
             category=values.get("category", ""), transaction_id=item.id if item else None,
-            split_index=_int(values, "split_index") if splits else None,
+            split_index=index,
             opening_depreciation=_amount(values, "opening_depreciation") or 0, funding=funding,
             opening_day=day(values["opening_day"].strip()) if values.get("opening_day", "").strip() else None,
             equity_id=_int(values, "equity"), receipt=Path(values["receipt"]) if values.get("receipt") else None,
@@ -382,7 +576,8 @@ def action_acquire(session, values, context):
     if context.get("contribution"):
         return session.dashboard({"account": asset_account})
     acquired = registry.snapshot(asset_id).events[0].day
-    return action_register(session, {}, {"account": asset_account, "expanded": asset_id,
+    register_account = None if context.get("from_register") and context.get("account") is None else asset_account
+    return action_register(session, {}, {"account": register_account, "expanded": asset_id,
         "end": str(max(date.today(), acquired))})
 
 
@@ -420,16 +615,42 @@ def _active_asset_choices(session, through):
 def action_link_activity(session, values, context):
     if not values:
         selected = _selected_transaction(session, context)
-        source = _split_source(session, selected)
+        source, splits, counterpart = _link_context(session, selected)
+        amounts = ([split.amount for index, split in _ordinary_splits(splits) if counterpart in (None, index)]
+            if splits else [source.amount])
+        activities = ["repair", "improvement"] if any(amount < 0 for amount in amounts) else []
+        if any(amount > 0 for amount in amounts):
+            activities.append("refund")
+
+        if source.transfer_group or not activities:
+            raise ValueError("Choose an ordinary expense or refund transaction to link to property.")
+
         asset_choices = _active_asset_choices(session, source.date)
         if not asset_choices:
             raise ValueError("Add an active asset before linking activity.")
+
         fields = [_choice_field("asset", "Asset", asset_choices, asset_choices[0]["value"]),
-            _choice_field("activity", "Activity", _choices(("repair", "improvement", "refund")), "repair")]
+            _choice_field("activity", "Activity", _choices(activities), activities[0])]
         return form("Link Asset Activity", "property.link_activity", fields, button="Continue",
             context={**context, "transaction": selected.id})
     return action_activity(session, {}, {**context, "link": True,
         "asset": _int(values, "asset"), "activity": values["activity"]})
+
+
+def _default_activity_date(snapshot, activity):
+    earliest = snapshot.events[0].day
+    today = date.today()
+    if activity in {"repair", "note"} and snapshot.disposal is not None:
+        if snapshot.disposal.day <= earliest:
+            raise ValueError("This asset has no recorded history before disposal.")
+
+        today = min(today, snapshot.disposal.day - timedelta(days=1))
+    elif activity not in {"repair", "note"}:
+        earliest = latest_financial_date(snapshot)
+        if activity == "depreciation" and snapshot.asset.in_service is not None:
+            earliest = max(earliest, snapshot.asset.in_service)
+
+    return max(earliest, today)
 
 
 def action_activity(session, values, context):
@@ -439,14 +660,50 @@ def action_activity(session, values, context):
     if activity is None:
         if values:
             return action_activity(session, {}, {**context, "activity": values["activity"]})
+        current = registry.snapshot(asset_id)
+        asset = current.asset
+        activities = ACTIVITIES if asset.treatment == "capitalized" else ("repair", "refund", "note")
+        if asset.policy == "none":
+            activities = tuple(kind for kind in activities if kind != "depreciation")
+        if current.disposal is not None:
+            activities = ("repair", "note")
         return form("Record Property Activity", "property.activity",
-            [_choice_field("activity", "Activity", _choices(ACTIVITIES), "improvement")], button="Continue",
+            [_choice_field("activity", "Activity", _choices(activities), activities[0])], button="Continue",
+            detail="Enter a repair or note dated before disposal." if current.disposal is not None else "",
             context=_form_context(context))
-    item, splits, index = _link_context(session, context) if context.get("link") else (None, (), 0)
+    selected = _selected_transaction(session, context) if context.get("link") else None
+    item, splits, counterpart = _link_context(session, selected)
+    index = None
+    if splits:
+        candidates = {index: _allocation_label(split) for index, split in _ordinary_splits(splits)
+            if (split.amount > 0 if activity == "refund" else split.amount < 0)}
+        index, picker = _allocation(item, candidates, counterpart, values, context,
+            action="property.activity", title="Choose Activity Allocation")
+        if picker is not None:
+            return picker
+
+        if context.get("choose_allocation"):
+            context = {key: value for key, value in context.items() if key != "choose_allocation"}
+            values = {}
+
     if not values:
-        fields = [] if item else [field("date", "Date", str(date.today()), kind="date")]
+        fields = []
+        if item is None:
+            default_day = _default_activity_date(registry.snapshot(asset_id), activity)
+            fields.append(field("date", "Date", str(default_day), kind="date"))
+        elif activity in {"improvement", "refund"}:
+            current = registry.snapshot(asset_id)
+            if activity == "improvement" and current.account_id is None:
+                raise ValueError("Choose capitalized property for an improvement.")
+
+            if splits and current.account_id is not None:
+                raise ValueError("Choose a complete posting for an improvement or refund that changes book value.")
+
+        detail = f"{item.payee} · {item.date}" if item else ""
         if splits:
-            fields.append(_split_field(splits, index))
+            context = {**context, "split_index": index}
+            detail += f" · {candidates[index]}"
+
         if activity not in {"transfer", "note"}:
             fields.append(field("amount", "Amount",
                 cents_to_decimal(abs(splits[index].amount if splits else item.amount)) if item else ""))
@@ -458,17 +715,28 @@ def action_activity(session, values, context):
             if activity == "repair":
                 fields.append(_choice_field("category", "Expense category", _categories(session)))
         fields.append(field("memo", "Memo"))
-        return form(_title(activity), "property.activity", fields, detail=f"{item.payee} · {item.date}" if item else "",
-            context=_form_context(context))
+        view = form(_title(activity), "property.activity", fields, detail=detail, context=_form_context(context))
+        if splits and counterpart is None and len(candidates) > 1:
+            back = {key: value for key, value in context.items() if key != "split_index"}
+            view["buttons"] = [_button("Back to Transaction Allocations", "activity", **back)]
+
+        return view
+
+    effective_day = item.date if item else day(values["date"])
+    account = _int(values, "asset_account")
     with session.edit(asset_revision=context.get("asset_revision")):
-        registry.activity(asset_id, item.date if item else day(values["date"]), activity, _amount(values, "amount") or 0,
-            account_id=_int(values, "asset_account"), settlement_account_id=_int(values, "settlement"),
+        registry.activity(asset_id, effective_day, activity, _amount(values, "amount") or 0,
+            account_id=account, settlement_account_id=_int(values, "settlement"),
             category=values.get("category", ""), memo=values.get("memo", ""), transaction_id=item.id if item else None,
-            split_index=_int(values, "split_index") if splits else None)
+            split_index=index)
     if item:
         return action_related(session, {}, {"transaction": item.id})
-    if activity == "transfer" and session.property_view.get("account"):
-        session.property_view["account"] = _int(values, "asset_account")
+
+    state = session.property_view
+    visible = _include_activity_day(session, effective_day)
+    if activity == "transfer" and state.get("account") is not None and visible:
+        state["account"] = account
+
     return _register_view(session)
 
 
@@ -499,7 +767,11 @@ def action_dispose(session, values, context):
     registry = session.service.property
     deposit = session.service.get_transaction(context["deposit"]) if "deposit" in context else None
     if not values:
-        fields = [] if deposit else [field("date", "Disposal date", str(date.today()), kind="date")]
+        fields = []
+        if deposit is None:
+            default_day = _default_activity_date(registry.snapshot(asset_id), "dispose")
+            fields.append(field("date", "Disposal date", str(default_day), kind="date"))
+
         if kind == "trade_in":
             fields += [field("proceeds", "Trade-in allowance"), field("name", "Replacement asset"), _asset_account(session, required=True),
                 field("amount", "Replacement acquisition price"), *_funding_fields(session)]
@@ -525,21 +797,33 @@ def action_dispose(session, values, context):
                 memo=memo)
     if deposit:
         return action_related(session, {}, {"transaction": deposit.id})
+
+    _include_activity_day(session, through)
     return _register_view(session)
 
 
 def action_schedule(session, values, context):
     asset_id = int(context["asset"])
     registry = session.service.property
-    through = day(values["through"]) if values else date.today()
-    projected = registry.schedule(asset_id, through)
+    snapshot = registry.snapshot(asset_id)
+    latest = latest_financial_date(snapshot)
+    through = day(values["through"]) if values else max(latest, date.today())
+    projected = registry.project_schedule(snapshot, through)
+
     rows = [(due, cents_to_dollars(amount)) for due, amount in projected]
+    buttons = []
+    detail = "No depreciation is due through this date."
+    if rows and through < latest:
+        detail = f"Preview only. Choose {latest} or later to post depreciation after the latest financial activity."
+    elif rows:
+        detail = "Scheduled entries shown here have yet to be posted."
+        buttons.append(_button("Post Through Date…", "post_due", asset=asset_id, through=str(through),
+            from_register=context.get("from_register", False)))
+
     return {**form("Depreciation Schedule", "property.schedule",
         [field("through", "Schedule through", str(through), kind="date")], button="Preview Schedule",
-        detail="Scheduled entries shown here have yet to be posted.",
-        context=_form_context(context), table=table(("Date", "Book depreciation"), rows)),
-        "buttons": [_button("Post Through Date…", "post_due", asset=asset_id, through=str(through),
-            from_register=context.get("from_register", False))]}
+        detail=detail, context=_form_context(context), table=table(("Date", "Book depreciation"), rows)),
+        "buttons": buttons}
 
 
 def action_post_due(session, values, context):
@@ -547,8 +831,13 @@ def action_post_due(session, values, context):
         return form("Post Scheduled Depreciation", "property.post_due",
             [field("through", "Post through", context.get("through", str(date.today())), kind="date")],
             button="Post Depreciation", context=_form_context(context))
+    through = day(values["through"])
     with session.edit(asset_revision=context.get("asset_revision")):
-        session.service.property.post_due(int(context["asset"]), day(values["through"]))
+        posted = session.service.property.post_due(int(context["asset"]), through)
+
+    if posted:
+        _include_activity_day(session, through)
+
     return _register_view(session)
 
 
@@ -584,23 +873,23 @@ def action_report(session, values, context):
 
 
 def action_bulk(session, values, context):
-    item, splits, _ = _link_context(session, context)
+    item, splits, _ = _link_context(session, _selected_transaction(session, context))
     if not splits:
         raise ValueError("Split this transaction into allocations before linking multiple assets.")
+
+    eligible = _purchase_allocations(session, splits)
+    if not eligible:
+        raise ValueError("This transaction has no eligible purchase allocations.")
+
     if not values:
-        fields = []
-        accounts = _accounts(session, (TANGIBLE_ASSET,), blank="None · expensed allocation")
-        for index, split in enumerate(splits):
-            if not split.amount:
-                continue
-            fields.append(field(f"name_{index}", f"{split.category} · {cents_to_dollars(abs(split.amount))} · Asset name"))
-            fields.append(_choice_field(f"asset_{index}", "Asset account", accounts, split.account_id or ""))
+        fields = [field(f"name_{index}", f"{label} · Asset name") for index, label in eligible.items()]
         return form("Link Multiple Assets", "property.bulk", fields, button="Link Assets",
             detail="Enter a name for each allocation to track. Leave ordinary expenses blank.",
             context={**context, "transaction": item.id})
-    allocations = [dict(name=values[f"name_{index}"], day=item.date, method="purchase", amount=abs(split.amount),
-        account_id=_int(values, f"asset_{index}"), category=split.category, transaction_id=item.id, split_index=index)
-        for index, split in enumerate(splits) if values.get(f"name_{index}", "").strip()]
+
+    allocations = [dict(name=values[f"name_{index}"], day=item.date, method="purchase", amount=-splits[index].amount,
+        account_id=splits[index].account_id, transaction_id=item.id, split_index=index)
+        for index in eligible if values.get(f"name_{index}", "").strip()]
     if not allocations:
         raise ValueError("Enter at least one asset name.")
     with session.edit(asset_revision=context.get("asset_revision")):

@@ -5,7 +5,7 @@ import subprocess
 import sys
 import unittest
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -1088,28 +1088,188 @@ def test_tracked_asset_register_groups_events_and_reveals_ledger(desktop):
     register = submit(desktop, link, asset_account=str(equipment), classification="Computers")
     asset = next(identity for identity in register["table"]["ids"] if identity and identity > 0)
     assert register["title"] == "Computers · Assets"
+    assert register["table"]["headers"][:3] == ["Asset / Event", "Book Value", "Account"]
+    assert register["table"]["rows"][0][1:3] == ["$25.00", "Computers"]
     assert any(row[0].strip() == "Acquisition" for row in register["table"]["rows"])
     assert desktop.service.get_account(bank).balance == 7_500
 
     collapsed = dispatch(desktop, "property.toggle", transaction=asset)
     assert collapsed["table"]["ids"] == [asset]
+    assert collapsed["selected_row"] == asset
+    assert collapsed["expanded_asset"] is None
     expanded = dispatch(desktop, "property.toggle", transaction=asset)
+    assert expanded["selected_row"] == expanded["expanded_asset"] == asset
     transaction_row = next(identity for identity in expanded["table"]["ids"] if identity and identity < 0)
     ledger = dispatch(desktop, "property.toggle", transaction=transaction_row)
-    assert ledger["reveal"] == -transaction_row
+    event = desktop.service.property.snapshot(asset).events[0]
+    assert transaction_row == -event.id
+    assert ledger["reveal"] == event.transaction_id
     related = dispatch(desktop, "property.related", transaction=purchase)
     assert asset in related["table"]["ids"]
-    filtered = submit(desktop, open_form(desktop, "property.filter"), query="unmatched")
+    assert related["title"] == "Related Assets"
+    assert "property.acquire" not in related["navigation_actions"]
+    assert "property.register" in related["navigation_actions"]
+    filter_form = open_form(desktop, "property.filter")
+    unchanged = submit(desktop, filter_form, classification="  ")
+    assert asset in unchanged["table"]["ids"]
+    assert all(item["action"] != "property.reset_filters" for item in unchanged["buttons"])
+    filtered = submit(desktop, open_form(desktop, "property.filter"), end="2000-01-01", query="unmatched")
     assert filtered["table"]["ids"] == []
+    assert "No assets match" in filtered["detail"]
+    reset = next(item for item in filtered["buttons"] if item["action"] == "property.reset_filters")
+    restored = dispatch(desktop, reset["action"], **reset["context"])
+    assert restored["table"] == related["table"]
+    assert restored["detail"] == related["detail"]
+
+
+def test_new_asset_in_empty_book_offers_only_available_methods(desktop):
+    empty = dispatch(desktop, "property.register", global_register=True)
+    assert "No tracked assets" in empty["detail"]
+    new_asset = next(item for item in empty["buttons"] if item["action"] == "property.acquire")
+    setup = open_form(desktop, new_asset["action"], **new_asset["context"])
+    assert "first create a payment account" in setup["detail"]
+    assert setup["fields"][0]["options"] == [{"value": "opening", "label": "Previously owned property"}]
+
+
+def test_split_asset_workflows_use_the_chosen_allocation(desktop):
+    bank = add_account(desktop, "Checking", "300")
+    equipment = add_account(desktop, "Equipment", kind="Tangible Asset")
+    service = desktop.service
+    today = date.today()
+    receipt = service.add_transaction(bank, today, "Supplier", -10_000, "Supplies")
+    service.set_transaction_splits(receipt, (TransactionSplit("Repairs and Maintenance", -300),
+        TransactionSplit("Equipment Expense", -700), TransactionSplit("Transfer", -9_000, equipment)))
+
+    choice = open_form(desktop, "property.acquire", link=True, transaction=receipt)
+    details = submit(desktop, choice, split_index="2")
+    assert "Equipment · $90.00" in details["detail"]
+    assert next(spec["value"] for spec in details["fields"] if spec["key"] == "amount") == "90.00"
+    assert not {"split_index", "asset_account"}.intersection(spec["key"] for spec in details["fields"])
+    back = details["buttons"][0]
+    assert open_form(desktop, back["action"], **back["context"])["fields"] == choice["fields"]
+    register = submit(desktop, details, name="Camera")
+    asset = register["expanded_asset"]
+    snapshot = service.property.snapshot(asset)
+    assert snapshot.account_id == equipment
+    assert snapshot.cost == 9_000
+
+    for index, amount in ((0, "3.00"), (1, "7.00")):
+        options = open_form(desktop, "property.link_activity", transaction=receipt)
+        choice = submit(desktop, options, asset=str(asset), activity="repair")
+        assert [option["value"] for option in choice["fields"][0]["options"]] == ["0", "1"]
+        details = submit(desktop, choice, split_index=str(index))
+        assert next(spec["value"] for spec in details["fields"] if spec["key"] == "amount") == amount
+        register = submit(desktop, details)
+
+    events = [row_id for row_id in register["table"]["ids"] if row_id is not None and row_id < 0]
+    assert len(set(events)) == len(events) == 3
+    assert all(dispatch(desktop, "property.toggle", transaction=row_id)["reveal"] == receipt for row_id in events)
+
+
+def test_asset_register_recovers_after_its_account_changes(desktop):
+    equipment = add_account(desktop, "Equipment", kind="Tangible Asset")
+    register = dispatch(desktop, "property.register", account=str(equipment))
+    assert register["title"] == "Equipment · Assets"
+    with closing(Database(desktop.database.path, initialize=False)) as connection:
+        other_window = FinanceService(connection)
+        other_window.set_account_archived(equipment, True)
+        archived = dispatch(desktop, "property.return")
+        assert "property.acquire" not in archived["navigation_actions"]
+        other_window.delete_account(equipment)
+
+    restored = dispatch(desktop, "property.transactions", account=equipment)
+    assert restored["title"] == "Asset Register"
+    assert "property.acquire" in restored["navigation_actions"]
+
+
+def test_historical_asset_register_keeps_its_scope_after_a_future_transfer(desktop):
+    source = add_account(desktop, "Equipment", kind="Tangible Asset")
+    destination = add_account(desktop, "Furniture", kind="Tangible Asset")
+    register = desktop.service.property
+    acquired = date(2025, 1, 1)
+    asset = register.acquire("Desk", acquired, "contribution", 3_100, account_id=source,
+        in_service=acquired, policy="monthly", life_months=3)
+    original = dispatch(desktop, "property.register", account=source, expanded=asset)
+    edit = next(item for item in original["buttons"] if item["action"] == "property.edit")
+    submit(desktop, open_form(desktop, "property.filter"), end="2025-01-31")
+
+    method = open_form(desktop, "property.activity", asset=asset)
+    transfer = submit(desktop, method, activity="transfer")
+    updated = submit(desktop, transfer, date="2025-02-01", asset_account=str(destination))
+    assert updated["title"] == "Equipment · Assets"
+    assert updated["expanded_asset"] == asset
+    assert register.snapshot(asset).account_id == destination
+    with raises(ValueError, match="book changed"):
+        open_form(desktop, edit["action"], **edit["context"])
+
+    schedule = open_form(desktop, "property.schedule", asset=asset)
+    preview = submit(desktop, schedule, through="2025-01-31")
+    assert preview["table"]["rows"]
+    assert "2025-02-01 or later" in preview["detail"]
+    assert preview["buttons"] == []
+
+
+def test_account_asset_register_opens_acquisition_and_returns_to_all_assets(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    setup = open_form(desktop, "ledger.account", asset_account_only=True)
+    account_type = next(item for item in setup["fields"] if item["key"] == "type")
+    assert setup["title"] == "New Asset Account"
+    assert account_type["value"] == "Tangible Asset"
+    assert [item["value"] for item in account_type["options"]] == ["Tangible Asset", "Intangible Asset"]
+    with raises(ValueError, match="Choose a tangible or intangible asset account type"):
+        submit(desktop, setup, name="Not an asset account", type="Checking")
+    equipment = submit(desktop, setup, name="Computers")["account"]
+    register = dispatch(desktop, "property.account", account=equipment)
+    buttons = {item["title"]: item for item in register["buttons"]}
+    new_asset = buttons["New Asset…"]
+    method = open_form(desktop, new_asset["action"], **new_asset["context"])
+    form = submit(desktop, method, method="purchase")
+    account = next(item for item in form["fields"] if item["key"] == "asset_account")
+    assert account["value"] == str(equipment)
+    back = next(item for item in form["buttons"] if item["title"] == "Back to Acquisition Method")
+    previous = open_form(desktop, back["action"], **back["context"])
+    assert previous["fields"][0]["key"] == "method"
+    assert previous["context"]["account"] == equipment
+    assert previous["context"]["cancel_action"] == "property.return"
+    created = submit(desktop, form, name="Laptop", amount="25", settlement=str(bank))
+    assert created["title"] == "Computers · Assets"
+    assert any("Laptop" in row[0] for row in created["table"]["rows"])
+
+    all_assets = buttons["All Assets"]
+    full = dispatch(desktop, all_assets["action"], account=equipment, **all_assets["context"])
+    assert full["title"] == "Asset Register"
+    assert any("Laptop" in row[0] for row in full["table"]["rows"])
+    new_asset = next(item for item in full["buttons"] if item["action"] == "property.acquire")
+    method = open_form(desktop, new_asset["action"], **new_asset["context"])
+    form = submit(desktop, method, method="purchase")
+    created = submit(desktop, form, name="Monitor", amount="15", asset_account=str(equipment), settlement=str(bank))
+    assert created["title"] == "Asset Register"
+    assert created["expanded_asset"] == created["selected_row"]
+    assert any("Monitor" in row[0] for row in created["table"]["rows"])
+    assert any("Laptop" in row[0] for row in created["table"]["rows"])
+
+    archived = add_account(desktop, "Old Equipment", kind="Tangible Asset")
+    submit(desktop, open_form(desktop, "ledger.archive", account=archived))
+    assert all(item["action"] != "property.acquire"
+        for item in dispatch(desktop, "property.account", account=archived)["buttons"])
+    method = open_form(desktop, "property.acquire", account=archived)
+    form = submit(desktop, method, method="purchase")
+    account = next(item for item in form["fields"] if item["key"] == "asset_account")
+    assert account["value"] == ""
 
 
 def test_tracked_property_matches_existing_disposal_deposit(desktop):
     bank = add_account(desktop, "Checking", "100")
     today = date.today()
     service = desktop.service
-    purchase = service.add_transaction(bank, today, "Desk lamp", -2_500, "Office Supplies")
+    purchase = service.add_transaction(bank, today - timedelta(days=1), "Desk lamp", -2_500, "Office Supplies")
     registered = submit(desktop, open_form(desktop, "property.acquire", link=True, transaction=purchase))
     asset = next(identity for identity in registered["table"]["ids"] if identity and identity > 0)
+    assert all(item["action"] != "property.schedule" for item in registered["buttons"])
+    activity = open_form(desktop, "property.activity", asset=asset)
+    assert [item["value"] for item in activity["fields"][0]["options"]] == ["repair", "refund", "note"]
+    tax_details = open_form(desktop, "property.advanced", asset=asset)
+    assert "policy" not in {item["key"] for item in tax_details["fields"]}
     deposit = service.add_transaction(bank, today, "Local sale", 950, "Uncategorized")
 
     select = open_form(desktop, "property.link_disposal", transaction=deposit)
@@ -1120,7 +1280,15 @@ def test_tracked_property_matches_existing_disposal_deposit(desktop):
     assert service.get_account(bank).balance == 8_450
     assert service.property.for_transaction(deposit) == (asset,)
     assert service.property.snapshot(asset).gain == 950
-    assert any(row[4] == "Disposed · Expensed" for row in disposed["table"]["rows"])
+    status_column = disposed["table"]["headers"].index("Status / Memo")
+    assert any(row[status_column] == "Disposed · Expensed" for row in disposed["table"]["rows"])
+    commands = {item["action"]: item for item in disposed["buttons"]}
+    assert "property.dispose" not in commands
+    activity = open_form(desktop, "property.activity", **commands["property.activity"]["context"])
+    assert [item["value"] for item in activity["fields"][0]["options"]] == ["repair", "note"]
+    note = submit(desktop, activity, activity="note")
+    updated = submit(desktop, note, date=str(today - timedelta(days=1)), memo="Replaced shade before sale")
+    assert any("Replaced shade before sale" in row for row in updated["table"]["rows"])
 
 
 def test_tracked_property_form_cannot_modify_another_book(desktop, tmp_path):
