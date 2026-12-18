@@ -4,9 +4,13 @@
 
 If your account starts partway through the book, enter an opening date on or before its first transaction. The opening balance takes effect at the start of that day. Leave it blank when the balance predates all activity. Older books retain undated openings until you specify dates. Opening balances offset Opening Balance Equity. Use zero openings and dated contribution or transfer entries for new financing.
 
-Use **New Account** in the sidebar or **Accounts → New Account**. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose Import opening history to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
+Use **New Account** in the sidebar or **Accounts → New Account**. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose **Import opening history** to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
 
-Pick an account to see up to 250 of its latest entries. Choose Older Transactions to open an earlier page. Fill in the entry row and click **Add** or press Return. Press Shift-Command-N on macOS or Ctrl+Shift+N on Linux to focus the entry row. Choose **Transactions → New Transaction** for the full form. Double-click a saved row to edit it. The balance includes pending transactions. Voided transactions stay visible and have no effect on the balance. To keep an account's history while removing it from active totals, right-click the account and choose **Archive Account**. Right-click a visible archived account and choose **Restore Account** to add transactions again. To restore an account that isn't listed, choose **Accounts → Restore Archived Account**.
+Expand **Accounts** or **Assets** in the sidebar to find a ledger. In business books, look for **Equity** in the **Accounts** section. Select an account to see up to 250 recent entries. Choose **Older Transactions** to go back.
+
+Fill in the entry row and choose **Add** or press Return. Use **Transactions → Focus Transaction Entry Row** to jump to it with Shift-Command-N on macOS or Ctrl+Shift+N on Linux. Choose **Transactions → New Transaction** for the full form. Double-click an editable entry to change it. The balance includes pending transactions. Voided entries stay visible and have no effect on the balance.
+
+Right-click an account and choose **Archive Account** to keep its history and remove it from active totals. To bring it back, right-click the account and choose **Restore Account**, or use **Accounts → Restore Archived Account** if the account is hidden.
 
 A brief “Transaction saved” message confirms a saved entry, edit, or transfer. Right-click a saved row for transaction, status, and attachment actions. On Linux, you can also select a row and press Shift+F10 or the Menu key to open these actions.
 
@@ -28,7 +32,7 @@ Choose File → Undo Last Import to remove the latest import for the selected ac
 
 Use Accounts → Transfer Between Accounts for a single movement between accounts you track, such as a credit card payment. ASterling creates a linked entry in each account.
 
-For a payment that covers several expenses or accounts, select the saved entry and choose Transactions → Edit Transaction Split. Enter signed amounts that add up to the original entry. A $2,500 mortgage withdrawal could use these allocations.
+For a payment that covers several expenses or accounts, select the saved entry and choose **Transactions → Split Transaction**. Use **Edit Split** or **Edit Original Split** when a split already exists. Enter signed amounts that add up to the original entry. A $2,500 mortgage withdrawal could use these allocations.
 
 - Enter -700 for the mortgage account to reduce the amount owed.
 - Enter -1500 for the interest expense category.
@@ -36,7 +40,7 @@ For a payment that covers several expenses or accounts, select the saved entry a
 
 Check off the original payment when reconciling checking. To change principal or escrow, open the original split from the linked entry. Undo any affected reconciliations before changing account amounts or destinations, or deleting the payment.
 
-Use **Transactions → Mark Selected Transactions** to mark saved entries as cleared, reviewed, pending, posted, or tax-related. Use **Transactions → Attachments → Add Attachment** to attach a receipt to the selected entry. Use **Save Attachment As** in the same submenu to export a copy.
+Use **Transactions → Mark Selected Transactions** to mark saved entries as cleared, reviewed, pending, posted, or tax-related. Use **Transactions → Attachments → Add Attachment** to attach a receipt, or **Save Attachment As** to export a copy. The ledger’s **More Actions** menu also offers shortcuts for splits, status changes, attachments, and linked assets.
 
 ## Reconcile an account
 
@@ -91,8 +95,8 @@ Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, a
 
 Business databases also offer these reports:
 
-- Monthly Profit & Loss charts net revenue, operating expenses, non-operating income or loss, and net profit. Add a net profit comparison for the preceding block of calendar months or the same months last year.
-- Financial Position shows posted balances, tracked assets and liabilities, and net tracked assets as of a date. It shows outstanding debits and credits from different transfers separately.
+- **Monthly Profit & Loss** charts net revenue and operating expenses as bars. A separate bar shows non-operating income or loss when it’s nonzero. Net profit is shown as a line. Choose **Previous period** or **Same period last year** to add a comparison line.
+- **Financial Position** shows posted assets and liabilities as of a date. Asset detail rows explain tangible account balances with tracked cost, depreciation, impairment, and any unassigned balance. Outstanding debits and credits from different transfers appear separately.
 - Business Cash Flow reconciles posted checking, savings, and cash balances. It shows marketplace settlements, card and reimbursement payments, equipment purchases, debt, and owner financing separately. Asset Sale Proceeds shows the cash received after selling fees, or the net cash payment when fees exceed proceeds. Transfers between cash accounts cancel when both sides are posted in the period. The report shows dated opening balances and balance adjustments separately after Net Cash Movement.
 - Marketplace Settlement reconciles opening and remaining balances using sales, refunds, fees and expenses, linked payouts, and other activity. Select a marketplace or plot the combined clearing activity.
 - Year-End Tax Review shows category totals and transaction detail with receipt counts and review reasons. Flagged transfers appear separately from category amounts. Export either view for your bookkeeper.
@@ -130,34 +134,49 @@ Posted documents and payments are protected from ordinary edits and deletion. Us
 - **Reports → Compare Marketplace Statement** compares amounts you enter against the selected clearing register. Use signed amounts for refunds, fees, payouts and other activity. Check the unexplained difference to see whether the opening balance and activity add up to the ending balance. Compare totals with the platform statement and investigate differences before closing.
 - **Reports → Asset Reports → Asset Rollforward by Account** reconciles recorded book values, additions, reductions and disposals. Lifetime costs and depreciation include activity on assets since sold. An optional tax basis comes from the most recent entry where you supplied it.
 - Run **Month-End Review** before locking a period. Resolve outstanding classifications, statement differences and document mismatches. **Manage → Accounting Periods** protects posted amounts and classifications through the locked end date, including earlier entries that determine the opening balances. To make a correction, reopen each lock covering or following the entry and give a reason. Locking a period does not post closing entries. **Manage → Change History** shows the latest 500 recorded changes. Amounts in the history details are in cents. Restoring an entire backup restores that copy’s locks and history.
-- **Reports → Accountant Package** saves a private ZIP of CSV reports including both profit and loss reports, financial position, trial balance, general ledger, journal, asset and tax reviews, and any applicable aging and marketplace reports. Receipts remain in the book. Export supporting attachments separately.
+- **Reports → Accountant Package** saves a private ZIP of CSV reports, including financial statements, journals, tax reviews, and any applicable aging and marketplace reports. If the book has tracked property, it also includes the Asset Register, Fixed Asset Rollforward, and recorded tax asset details. Export supporting attachments separately.
 
 ## Track noncash assets
 
-Expand **Assets** in the sidebar and click **New Asset Account…** under **Asset Accounts**. Select **Tangible Asset** for property such as equipment, vehicles, and real estate, or **Intangible Asset** for assets such as domain names. Use one account for a group of tangible assets, such as Computers. Each computer can have its own record in the Asset Register. For assets you plan to record as a dated purchase or contribution, start the account at zero. Use Financial Position to see posted book balances in personal or business books.
+Expand **Assets** in the sidebar and choose **New Asset Account** under **Asset Accounts**. You can also use **Accounts → Assets → New Asset Account**. Choose **Tangible Asset** for equipment, vehicles, or real estate, and **Intangible Asset** for assets such as domain names.
+
+An account can hold several items. For example, use one **Computers** account and give each computer its own record in the Asset Register. Start with a zero opening balance when you plan to record the purchases or contributions yourself.
 
 ## Track individual property
 
-Click **New Asset…** next to **Assets** in the sidebar or in the main toolbar. Choose a tangible asset account to capitalize the purchase, or leave the account blank and select an expense category. Expensed items stay in the register with zero book value. Classification is a separate grouping you can use across accounts. Enter serial numbers, location, warranty and other details now or later. Attach a supporting document to the purchase or contribution.
+Choose **New Asset** next to **Assets** in the sidebar or in the toolbar. Select a tangible asset account to capitalize a purchase. To expense it, leave **Asset account** blank and choose an expense category. Expensed items stay in the register with zero book value. Use **Classification** to group items across accounts. You can also save serial numbers, locations, warranty dates, and supporting documents.
 
-- For a purchase with a down payment and loan, choose **Purchase with multiple funding sources**. Enter up to three account amounts that add up to the price. Record subsequent loan payments separately.
-- In business books, choose **Owner property contribution** for property transferred to the business. Choose **Owner-paid purchase** when the owner paid a business cost without expecting reimbursement. Select the appropriate equity account.
-- For previously owned property, first include its net book value in the account opening balance. Enter gross book cost and accumulated depreciation as of opening. The difference allocates part of that balance without adding a payment. Leave unknown historical cost and tax details blank.
-- If a purchase is already in the ledger, select it and choose **Transactions → Assets → Record as Asset**. For several items on one receipt, create splits first. Allocate shared costs and discounts to the item amounts so the splits match the payment. Transfer capitalized portions to the appropriate asset accounts. Choose the allocation before entering the asset details. Partially linking a line without a business category role leaves that line in review until it is fully allocated or classified. Use **Link Multiple Assets** in the same submenu to name the items and leave unrelated lines blank.
+- **Purchase** uses **Acquisition date** for the ledger entry. For a down payment and loan, choose **Purchase with multiple funding sources**. Enter up to three amounts that add up to the price. Record later loan payments separately.
+- In business books, use **Owner property contribution** for an item the owner contributes, or **Owner-paid purchase** when the owner paid a business cost without expecting reimbursement. Choose the matching equity account.
+- For **Previously owned property**, include the item’s net book value in the account opening balance. Enter its original acquisition date, then its gross book cost and accumulated depreciation as of opening. ASterling allocates part of the opening balance without posting a payment. Leave unknown historical cost and tax details blank.
+- For a purchase already posted, choose **Transactions → Assets → Record as Asset**. The asset uses the ledger entry’s date. If the receipt covers multiple items, split the payment first and send capitalized lines to the appropriate asset accounts. Choose a line before entering the asset details, or use **Link Multiple Assets** to name several lines at once. Leave unrelated lines blank. A partially linked line stays in business review until it is fully allocated or the category has a reporting role.
 
-Open **Asset Register** from **Assets** in the sidebar or from the main toolbar to browse all tracked property. To scope the register to one tangible asset account, select it under **Asset Accounts** and click **View Tracked Assets** in its ledger. Use **All Assets** to widen the list or **Account Transactions** to return to that account’s ledger. Select a row and choose **Expand Asset** or **Collapse Asset**, or double-click the row. Open a linked event to reveal its transaction. **Transactions → Assets → View Related Assets** goes back from a transaction. Filter by date, treatment, classification or status and sort by name or latest activity. **Reset Filters** restores the original list and scope. The chronological ledger keeps the original posting dates and running balances.
+Open **Asset Register** from the toolbar, the sidebar, or **Accounts → Assets → Asset Register**. To see one account’s items, select a tangible asset account and choose **View Tracked Assets**. Use **Account Transactions** to return to its ledger or **All Assets** to see the full register.
 
-Expand an asset and choose **Record Activity** for a repair, improvement, refund, impairment, depreciation, account transfer or note. Repairs leave book value unchanged. Use **Link Activity to Existing Asset** for an existing payment. To fix a mistaken registration before subsequent activity, **Remove Registration** keeps the ledger entries and attachments. **Correct Latest Event** can leave a repair or improvement in the ledger. Depreciation, impairment, transfers, capitalized refunds and disposals must be corrected with their posting. Check the transaction and any attachments before confirming deletion. Check the rollforward afterward. Reconciled entries, locked periods and linked trade-ins have additional restrictions.
+Double-click an item to expand or collapse its history, or select it and choose **Expand Asset** or **Collapse Asset**. Use **Show in Ledger** on a linked event to open its transaction. From a transaction, use **Transactions → Assets → View Related Assets** to see its items. Choose **All Assets** to leave that view.
+
+Use **Filter and Sort** to search, choose an **As of** date, or narrow by treatment, classification, or status. The register shows the account an item belonged to on that date. Fully depreciated and disposed items remain available. **Reset Filters** clears the filters and keeps the account or related assets you opened.
+
+Expand an asset and choose **Record Activity** to see its available actions. Repairs leave book value unchanged. Use **Transactions → Assets → Link Activity to Existing Asset** for a posted payment or refund, and choose the matching line if the form offers allocations. You can add a repair or note dated before disposal when the asset has earlier history.
+
+Use **Remove Registration** to undo a mistaken registration before adding other activity. It keeps the ledger entries and attachments. **Correct Latest Event** can keep the ledger entry for a repair or improvement. Linked depreciation, impairment, transfers, capitalized refunds, and disposals require removing the posting too. Check its attachments before confirming. Reconciled entries, locked periods, and linked trade-ins can limit corrections.
 
 ## Depreciate or dispose of tracked property
 
-Use **Book and Tax Details** to enter an in-service date, useful life in months and residual value. Choose no depreciation, manual entries, or a monthly or annual straight-line schedule. The schedule allocates by calendar days, including partial periods, rounds cumulative amounts to cents and stops at residual value. An improvement uses the remaining life. Review the life before adding an improvement after the scheduled end date.
+In **Book and Tax Details**, set **Placed in service** to the day the item is ready to use. If you buy a computer on Monday and it arrives ready to use on Thursday, use Monday for the purchase and Thursday for **Placed in service**.
 
-**Depreciation Schedule** previews amounts due. Confirm posting to recognize them. Reopening the app does not post entries. Catch-up amounts can be combined on the latest financial activity date to preserve earlier postings. Policy edits affect the next calculation and leave recorded entries intact. Fully depreciated items remain in the register until disposal.
+For capitalized items, choose no depreciation, manual entries, or a monthly or annual straight-line schedule. A schedule needs a service date and useful life in months. It prorates by calendar days and stops at residual value. An improvement uses the remaining life, so review the useful life when making improvements near or after the scheduled end date.
 
-Use **Dispose of Asset** for the whole item. Enter gross proceeds and selling fees separately. For an existing net deposit, use **Transactions → Assets → Link Disposal Proceeds** instead of creating another receipt. A scheduled asset receives depreciation through the disposal date. For example, a $1,200 item with $900 accumulated depreciation has $300 book value. Net proceeds of $450 produce a $150 book gain. A trade-in applies the allowance to the replacement and records only the additional funding. Owner withdrawals use remaining book value. Scrapping, loss and donation remove remaining book value as a write-off. These entries do not calculate tax consequences.
+Open **Depreciation Schedule** to preview amounts due. Choose **Post Through Date** to review the date and confirm posting. If later financial activity prevents posting for the preview date, the schedule shows the earliest date you can use. Policy edits affect future calculations and leave posted entries intact.
 
-Under **Reports → Asset Reports**, use **Asset Register Report** for dated item details and **Fixed Asset Rollforward** to compare opening and closing values. **Asset Rollforward by Account** summarizes posted activity by ledger account. Unassigned balances include legacy entries and differences between the ledger and tracked items. **Financial Position** counts each account once. Asset detail rows explain its balance. **Tax Asset Schedule** shows the latest recorded tax fields for items held or disposed of by the selected date. Blank amounts are unknown. Market estimates and tax fields do not change book balances. Use a database backup for a complete copy with history and attachments.
+Use **Dispose of Asset** for the whole item. Enter gross proceeds and selling fees separately. If the net deposit is already posted, use **Transactions → Assets → Link Disposal Proceeds**. A scheduled asset receives depreciation through the disposal date. For example, an item with $300 book value and $450 net proceeds has a $150 book gain. A trade-in applies the allowance to the replacement and records any additional funding. A draw, loss, donation, or scrapping removes the remaining book value.
+
+Under **Reports → Asset Reports**, choose a report for the detail you need.
+
+- **Asset Register Report** lists items and their book values as of a date.
+- **Fixed Asset Rollforward** explains changes in book values over a period, including ledger balances that haven’t been assigned to individual items.
+- **Asset Rollforward by Account** summarizes posted activity by ledger account in business books.
+- **Tax Asset Schedule** shows the latest tax details you entered for the items in the report. The **As of** date controls which items and disposals appear. Blank amounts are unknown.
 
 ## Record account-level asset activity
 
@@ -175,11 +194,11 @@ Business Cash Flow shows payments from cash accounts for recorded purchases and 
 
 ## Back up and restore
 
-Your books and receipts are stored in the database. On first launch, create a database at a location you choose or open an existing one. The suggested location is ~/.asterling/finance.db. ASterling reopens the last database you used by default. Choose File → Startup Database to always open a specific file. Use File → Open to pick a database you previously created or opened. Choose Other… to browse for a file. Use File → Save As to copy the open database and switch to the copy.
+Your books and receipts are stored in the database. The suggested location is `~/.asterling/finance.db`. ASterling reopens the last database you used by default. Choose **File → Startup Database** to always open a specific file. To open another database, choose **File → Open** and select a recent book or choose **Other** to browse. Use **File → Save As** to copy the open database and switch to the copy.
 
 Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose **Restore Database** in the same submenu. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
 
-If the original database won’t open, make a separate copy of a backup and open that copy with File → Open.
+When an older book needs an upgrade, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to return to the older version. If your original database won’t open, make a separate copy of a backup and open the copy with **File → Open**.
 
 Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. Use Undo Last Ordinary Change to reverse the latest ordinary edit in the current session. Imports and reconciliations have separate undo commands.
 

@@ -51,7 +51,7 @@ On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK comma
 
 ## Property register
 
-Schema 4 includes `tracked_assets` and `asset_events` and upgrades the schema 3 preview in place after creating a safety backup. Opening a version 1 or 2 book creates an upgrade backup and leaves existing activity unassigned. Keep the SQL resources in the Python package and both platform builds. Database copies preserve all links. Statement imports are matched explicitly after import.
+Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It rebuilds the schema 3 preview register without replaying ledger postings. Opening an older book creates a pre-upgrade backup. Keep the SQL resources in the Python package and both platform builds. Users link existing and imported transactions to assets through the desktop workflows.
 
 Use `FinanceService.property` for individual tangible assets. The existing `FinanceService.assets` posts account-level entries, including intangible activity. Each register event allocates an amount to a posting or split, or describes an opening allocation or nonfinancial action. Use integer cents and run compound writes inside the connection's atomic context. Query snapshots by date for historical reports. The ledger holds net balances and the register supplies the cost, depreciation and impairment breakdown.
 
