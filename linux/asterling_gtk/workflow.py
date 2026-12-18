@@ -3,7 +3,7 @@ from gi.repository import Gdk, Gio, GObject, Gtk, Pango
 from asterling_finance.models import cents_to_dollars
 
 from .user_guide import UserGuide
-from .widgets import NativeTable, button, date_entry, inset, label, scroller
+from .widgets import NativeTable, SuggestionPicker, button, date_entry, inset, label, scroller
 
 ROW_ACTION_TITLES = {
     "ledger.reveal": "Show in Ledger",
@@ -491,35 +491,9 @@ class WorkflowWindow(Gtk.Window):
     def _suggestion_entry(self, entry, options):
         row = Gtk.Box(spacing=5)
         row.append(entry)
-        if not options:
-            return row
+        if options:
+            row.append(SuggestionPicker(entry, options, limit=60))
 
-        choices = Gtk.MenuButton(icon_name="pan-down-symbolic", tooltip_text="Suggestions")
-        popover = Gtk.Popover()
-        choices.set_popover(popover)
-        row.append(choices)
-
-        def populate(*_):
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-            needle = entry.get_text().casefold()
-            matches = [option for option in options if needle in option["label"].casefold()]
-            if not matches:
-                matches = options
-
-            def assign(value):
-                entry.set_text(value)
-                popover.popdown()
-
-            for option in matches[:60]:
-                box.append(button(option["label"], lambda value=option["value"]: assign(value), classes=("flat",)))
-
-            scroll = scroller(box)
-            scroll.set_max_content_height(250)
-            scroll.set_propagate_natural_height(True)
-            popover.set_child(scroll)
-
-        populate()
-        entry.connect("changed", populate)
         return row
 
     def _allocation_editor(self, container, values, options, importing, accounts=()):

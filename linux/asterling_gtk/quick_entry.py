@@ -2,7 +2,7 @@ from datetime import date
 
 from gi.repository import Gdk, Gtk
 
-from .widgets import amount_labels, button, date_entry, label, scroller
+from .widgets import SuggestionPicker, amount_labels, button, date_entry, label
 
 CLASSIFICATION_FIELDS = ("payee", "debit", "credit")
 
@@ -50,15 +50,13 @@ class QuickEntry(Gtk.Box):
             self.add_controller(keys)
 
         self.layout.cell(self.grid, actions, 0, 2)
-        self.category_options = []
+        self.category_names = ()
         category = Gtk.Box(spacing=3)
-        category.append(self._entry("category", "Category"))
-        self.category_popover = Gtk.Popover()
-        self.categories = Gtk.MenuButton(icon_name="pan-down-symbolic", tooltip_text="Choose a category",
-            popover=self.category_popover)
+        category_entry = self._entry("category", "Category")
+        category.append(category_entry)
+        self.categories = SuggestionPicker(category_entry, title="Choose a category", minimum_query=3,
+            empty="No matching categories")
         self.categories.add_css_class("ledger-picker")
-        self.category_popover.connect("notify::visible",
-            lambda *_: self._category_choices() if self.category_popover.get_visible() else None)
         category.append(self.categories)
         self.layout.cell(self.grid, category, 1, 2)
         labels = Gtk.Box(spacing=3)
@@ -110,28 +108,10 @@ class QuickEntry(Gtk.Box):
         return False
 
     def set_categories(self, options):
-        self.category_options = list(options)
-
-    def _category_choices(self):
-        query = self.fields["category"].get_text().strip().casefold()
-        matches = [name for name in self.category_options if len(query) < 3 or query in name.casefold()]
-        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-
-        def choose(name):
-            self.fields["category"].set_text(name)
-            self.category_popover.popdown()
-
-        for name in matches:
-            choices.append(button(name, lambda value=name: choose(value), classes=("flat",)))
-
-        if not matches:
-            choices.append(label("No matching categories", secondary=True))
-
-        scroll = scroller(choices)
-        scroll.set_min_content_width(200)
-        scroll.set_max_content_height(280)
-        scroll.set_propagate_natural_height(True)
-        self.category_popover.set_child(scroll)
+        names = tuple(options)
+        if names != self.category_names:
+            self.category_names = names
+            self.categories.set_options([{"label": name, "value": name} for name in names])
 
     def set_liability(self, liability):
         if self.liability == liability:
@@ -192,9 +172,6 @@ class QuickEntry(Gtk.Box):
 
         if key in {"debit", "credit"}:
             self.layout.fit_amounts()
-
-        if key == "category" and self.category_popover.get_visible():
-            self._category_choices()
 
         self._update_label_button()
         self._update_submit()

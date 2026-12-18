@@ -264,13 +264,23 @@ def check_tracked_assets(session, work: Path) -> None:
 
     details = next(button for button in register["buttons"] if button["action"] == "property.advanced")
     asset_id = details["context"]["asset"]
+
+    def asset_summary(table):
+        for identity, row in zip(table["ids"], table["rows"]):
+            if identity == asset_id:
+                return dict(zip(table["headers"], row))
+
+        return {}
+
     acquisition_row = next((identity for identity in register["table"]["ids"] if identity is not None and identity < 0), None)
     related = dispatch("property.related", context={"transaction": purchase})
     if acquisition_row is None or asset_id not in related["table"]["ids"]:
         raise RuntimeError("The packaged asset register lost its link to the purchase.")
     ledger = dispatch("property.toggle", context={"transaction": acquisition_row})
-    if ledger.get("reveal") != -acquisition_row:
-        raise RuntimeError("The packaged asset register did not reveal the linked purchase in the ledger.")
+    purchase_group = session.service.get_transaction(purchase).transfer_group
+    equipment_entry = session.service.transfer_entry_id(purchase_group, equipment) if purchase_group else None
+    if equipment_entry is None or (ledger.get("account"), ledger.get("reveal")) != (equipment, equipment_entry):
+        raise RuntimeError("The packaged asset register did not reveal the equipment entry linked to the purchase.")
 
     submit(dispatch(details["action"], context=details["context"]), policy="manual")
     activity = submit(dispatch("property.activity", context={"asset": asset_id}), activity="depreciation")
@@ -288,16 +298,15 @@ def check_tracked_assets(session, work: Path) -> None:
     deposit = dispatch("ledger.new_transaction", {"date": "2025-11-03", "payee": "Camera sale", "credit": "110"},
         {"account": bank})["saved_transaction_id"]
     disposal = submit(dispatch("property.link_disposal", context={"transaction": deposit}))
-    sold = submit(disposal)
-    summary = next(row for row, identity in zip(sold["table"]["rows"], sold["table"]["ids"]) if identity == asset_id)
-    if (summary[4] != "Disposed · Capitalized" or summary[-1] != "$10.00"
+    summary = asset_summary(submit(disposal)["table"])
+    if (summary.get("Status / Memo") != "Disposed · Capitalized" or summary.get("Book Gain / Loss") != "$10.00"
         or session.service.get_account(equipment).balance != 0 or session.service.get_account(bank).balance != 49000):
         raise RuntimeError("The packaged disposal did not reconcile the proceeds, book value and gain.")
 
     dispatch("files.restore", {"path": str(backup)})
-    restored = dispatch("property.related", context={"transaction": purchase})
-    if (asset_id not in restored["table"]["ids"] or acquisition_row not in restored["table"]["ids"]
-        or restored["table"]["rows"][0][7] != "$100.00" or session.service.get_account(bank).balance != 38000):
+    restored = dispatch("property.related", context={"transaction": purchase})["table"]
+    if (acquisition_row not in restored["ids"] or asset_summary(restored).get("Book Value") != "$100.00"
+        or session.service.get_account(bank).balance != 38000):
         raise RuntimeError("The packaged restore did not recover the asset history and ledger links.")
 
 
