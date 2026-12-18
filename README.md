@@ -15,7 +15,7 @@ ASterling Finance is a desktop ledger for personal and small-business bookkeepin
 - Manage customers and vendors, draft itemized invoices and bills, calculate sales tax by line, and print invoices and statements.
 - Allocate payments across documents, track advances, reverse returned payments, issue credits and refunds, and review overdue balances.
 - Review the trial balance and general ledger, post adjusting entries, lock accounting periods and export an accountant package.
-- Track individual property across shared accounts, link purchases to transaction splits, post book depreciation and record sales or trade-ins.
+- Track equipment and other property in the Asset Register. Link purchases to ledger entries, post book depreciation, and record sales or trade-ins. [Track individual property](core/asterling_finance/manual.md#track-individual-property)
 - Back up and restore your local books and receipts together.
 
 ## Supported import formats
@@ -65,13 +65,13 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Your data and backups
 
-When ASterling first opens a book that needs a schema upgrade, it saves a dated `before-upgrade` backup next to the original database. This release upgrades books from schema 1 to schema 2. ASterling 0.2 requires a schema 1 backup to reopen a book after the upgrade. For existing business books, run **Month-End Review** to check legacy non-operating categories and unlinked loan principal.
+Current builds upgrade books from schema versions 1–3 to schema 4. Before upgrading, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to reopen the book in the older version. Purchases already in your ledger can be linked to individual items in the Asset Register after the upgrade.
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 
 ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **Restore Database** in the same submenu.
 
-For help with transfers, split payments, receipts, and business books, open **Help → Usage Manual** or read the [user guide](core/asterling_finance/manual.md).
+For step-by-step help, open **Help → Usage Manual** in the app or read the [user guide](core/asterling_finance/manual.md).
 
 ## Contributing
 
