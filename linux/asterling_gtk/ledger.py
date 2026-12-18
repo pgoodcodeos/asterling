@@ -1,6 +1,6 @@
 from importlib.resources import files
 
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from asterling_finance import __version__
 from asterling_finance.models import ASSET_ACCOUNT_TYPES, TANGIBLE_ASSET
@@ -9,14 +9,15 @@ from .equity_register import EquityRegister
 from .ledger_table import LedgerTable, POSTING_LABELS
 from .menus import command_groups, display_title, property_transaction_available, split_title, transaction_context_groups
 from .quick_entry import QuickEntry
-from .widgets import button, inset, label, scroller
+from .widgets import button, icon_button, inset, label, scroller
 
 ACCOUNT_TYPE_ORDER = ("Checking", "Savings", "Cash", "Credit Card", "Loan", "Other")
 ARCHIVED_SUFFIX = " · Archived"
 DEFAULT_SIDEBAR_WIDTH = 250
 LEDGER_CSS = """
     .money { font-feature-settings: "tnum"; }
-    menubar > item { padding-left: 4px; padding-right: 4px; }
+    .book-menu { padding: 1px 0; border-bottom: 1px solid alpha(currentColor, 0.12); }
+    .book-menu > item { padding: 3px 4px; border-radius: 5px; }
     popover.menu separator { min-height: 1px; background-color: alpha(currentColor, 0.28); }
     .account-form {
         padding: 16px;
@@ -29,11 +30,23 @@ LEDGER_CSS = """
     .ledger-cell { padding: 3px 8px; }
     .ledger-secondary { background-color: alpha(currentColor, 0.035); }
     .ledger-record { border-bottom: 1px solid alpha(currentColor, 0.15); }
-    .ledger-header { border-bottom: 1px solid alpha(currentColor, 0.22); }
+    .ledger-header { background-color: alpha(currentColor, 0.045);
+                     border-bottom: 1px solid alpha(currentColor, 0.17); }
     .ledger-saved { background-color: alpha(@theme_selected_bg_color, 0.18);
                     box-shadow: inset 3px 0 @theme_selected_bg_color; }
     .ledger-list > row { padding: 0; margin: 0; }
-    .navigation-sidebar { background-color: transparent; }
+    .book-sidebar { background-color: alpha(currentColor, 0.035); }
+    .book-sidebar .navigation-sidebar { background-color: transparent; }
+    .book-sidebar .sidebar-account { border-radius: 7px; }
+    .book-sidebar .sidebar-account .account-name { font-weight: 500; }
+    .book-sidebar button.sidebar-section { background: none; border-color: transparent; box-shadow: none; }
+    .book-sidebar button.sidebar-section:hover { background: alpha(currentColor, 0.07); }
+    .sidebar-summary { padding: 10px 12px; border-radius: 9px; background-color: alpha(currentColor, 0.045); }
+    .book-toolbar button.flat { border-radius: 7px; }
+    .empty-book-icon { color: alpha(currentColor, 0.6); }
+    .value-picker > contents { padding: 4px; border-radius: 8px; }
+    .value-picker button { min-height: 0; padding: 4px 8px; border-radius: 5px; }
+    .value-picker scrollbar.vertical slider { min-height: 16px; }
     .quick-entry { background-color: alpha(@theme_selected_bg_color, 0.08);
                    border-bottom: 1px solid alpha(@theme_selected_bg_color, 0.45); }
     .quick-entry .ledger-secondary { background-color: alpha(@theme_selected_bg_color, 0.05); }
@@ -106,11 +119,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         header = Gtk.HeaderBar()
+        header.add_css_class("book-toolbar")
         self.set_titlebar(header)
         self.sidebar_choice = None
         self.layout_source = 0
         self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
             tooltip_text="Show or hide the sidebar")
+        self.sidebar_toggle.add_css_class("flat")
         self.sidebar_toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Sidebar"])
         header.pack_start(self.sidebar_toggle)
         self.title = label("ASterling Finance")
@@ -121,8 +136,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.transfer = Gtk.Button(label="Transfer…", tooltip_text="Transfer money between accounts")
         header.pack_start(self.import_button)
         header.pack_start(self.transfer)
-        self.asset_register = Gtk.Button(label="Asset Register", tooltip_text="Browse tracked assets across all accounts")
-        self.new_asset = Gtk.Button(label="New Asset…", tooltip_text="Add a tracked asset")
+        self.asset_register = icon_button("view-list-symbolic", "Asset Register")
+        self.new_asset = icon_button("list-add-symbolic", "New Asset…")
         header.pack_end(self.new_asset)
         header.pack_end(self.asset_register)
         self.contribution = button("Record Contribution…", lambda: self.equity_register.record_contribution())
@@ -131,6 +146,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.menu = Gtk.PopoverMenuBar.new_from_model(Gio.Menu())
+        self.menu.add_css_class("book-menu")
         self.root.append(self.menu)
         self.set_child(self.root)
         panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=DEFAULT_SIDEBAR_WIDTH, vexpand=True)
@@ -143,6 +159,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         # Hiding the pane keeps the sidebar itself measurable.
         self.sidebar = self._sidebar()
         self.sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.sidebar_pane.add_css_class("book-sidebar")
         self.sidebar_pane.append(self.sidebar)
         self.sidebar_toggle_handler = self.sidebar_toggle.connect("toggled", self._toggle_sidebar)
         self.ledger_stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
@@ -225,27 +242,37 @@ class LedgerWindow(Gtk.ApplicationWindow):
         keys.connect("key-pressed", self._account_context_key)
         self.accounts.add_controller(keys)
 
-        self.new_account = button("New Account", lambda: self.app.request("ledger.account"))
+        self.new_account = icon_button("list-add-symbolic", "New Account")
+        self.new_account.connect("clicked", lambda *_: self.app.request("ledger.account"))
         self.accounts_toggle, _ = self._sidebar_section("Accounts", self.new_account, expanded=True)
-        self.sidebar_new_asset = Gtk.Button(label="New Asset…",
-            tooltip_text="Track an individual item, such as a computer or vehicle")
+        self.sidebar_new_asset = icon_button("list-add-symbolic", "New Asset…")
         self.assets_toggle, self.assets_heading = self._sidebar_section("Assets", self.sidebar_new_asset, expanded=False)
 
-        self.sidebar_asset_register = Gtk.Button(child=label("Asset Register"))
+        self.sidebar_asset_register = Gtk.Button(child=label("Asset Register"), tooltip_text="Asset Register")
+        self.sidebar_asset_register.get_child().set_ellipsize(Pango.EllipsizeMode.END)
         self.sidebar_asset_register.add_css_class("flat")
         self._sidebar_row(self.sidebar_asset_register, section="assets")
         self._sidebar_row(label("Asset Accounts", secondary=True), section="assets")
         self.new_asset_account = button("New Asset Account…",
             lambda: self.app.request("ledger.account", context={"asset_account_only": True}), classes=("flat",))
+        self.new_asset_account.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+        self.new_asset_account.get_child().set_xalign(0)
         self.new_asset_account.set_tooltip_text("Create a ledger account for tangible or intangible assets")
         self.new_asset_account_row = self._sidebar_row(self.new_asset_account, section="assets")
         self.accounts.set_filter_func(self._sidebar_row_visible)
-        sidebar.append(scroller(self.accounts))
+        account_scroll = scroller(self.accounts)
+        account_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar.append(account_scroll)
         self.account_menu = Gtk.PopoverMenu()
         sidebar.append(self.account_menu)
-        sidebar.append(Gtk.Separator())
+        summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        summary.add_css_class("sidebar-summary")
+        sidebar.append(summary)
         self.totals = {}
         for key, caption in (("assets", "Assets"), ("liabilities", "Liabilities"), ("net", "Net worth")):
+            if key == "net":
+                summary.append(Gtk.Separator())
+
             line = Gtk.Box(spacing=5)
             name = label(caption, secondary=key != "net")
             name.set_hexpand(True)
@@ -256,7 +283,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 balance.add_css_class("heading")
 
             line.append(balance)
-            sidebar.append(line)
+            summary.append(line)
             self.totals[key] = balance
 
         return sidebar
@@ -270,7 +297,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
     def _sidebar_section(self, title, action, *, expanded):
         heading = Gtk.Box(spacing=4)
-        caption = Gtk.Box(spacing=5)
+        caption = Gtk.Box(spacing=6, halign=Gtk.Align.START)
         indicator = Gtk.Image(icon_name="pan-down-symbolic" if expanded else "pan-end-symbolic")
         caption.append(indicator)
         name = label(title)
@@ -278,6 +305,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         caption.append(name)
         toggle = Gtk.ToggleButton(child=caption, active=expanded, hexpand=True)
         toggle.add_css_class("flat")
+        toggle.add_css_class("sidebar-section")
         toggle.update_property([Gtk.AccessibleProperty.LABEL], [title])
         heading.append(toggle)
         heading.append(action)
@@ -317,8 +345,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         return panel
 
     def _no_accounts(self):
-        panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER,
+        panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER), 16)
+        icon = Gtk.Image(icon_name="folder-documents-symbolic", pixel_size=32)
+        icon.add_css_class("empty-book-icon")
+        panel.append(icon)
         title = label("No Accounts")
         title.add_css_class("title-2")
         title.set_xalign(0.5)
@@ -982,12 +1013,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
         rows = self.equity_rows if equity else self.account_rows
         for item in accounts:
             row = Gtk.ListBoxRow(activatable=not equity)
+            row.add_css_class("sidebar-account")
             row.account_id = item["id"]
             row.equity = equity
             row.sidebar_section = section
             content = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4), 8)
             row.name_label = label("")
-            row.name_label.set_ellipsize(3)
+            row.name_label.add_css_class("account-name")
+            row.name_label.set_ellipsize(Pango.EllipsizeMode.END)
             row.name_label.set_max_width_chars(24)
             content.append(row.name_label)
             row.balance_label = label("", secondary=True)

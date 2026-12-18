@@ -1,6 +1,7 @@
 from datetime import date
+from itertools import islice
 
-from gi.repository import Gio, GLib, GObject, Gtk, Pango
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
 MONETARY = {"Debit", "Credit", "Balance", "Amount", "Change", "Income", "Spending", "Net", "Running Balance",
     "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding", "Unit rate", "Discount", "Subtotal", "Tax",
@@ -28,6 +29,13 @@ def button(title, callback, *, classes=()):
     return widget
 
 
+def icon_button(icon_name, title):
+    widget = Gtk.Button(icon_name=icon_name, tooltip_text=title)
+    widget.add_css_class("flat")
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [title])
+    return widget
+
+
 def scroller(child, *, minimum=0):
     widget = Gtk.ScrolledWindow(child=child, hexpand=True, vexpand=True)
     if minimum:
@@ -42,6 +50,104 @@ def inset(widget, size=12):
     widget.set_margin_top(size)
     widget.set_margin_bottom(size)
     return widget
+
+
+class SuggestionPicker(Gtk.MenuButton):
+    """Show a text entry's suggestions on demand, with keyboard focus inside the list."""
+
+    def __init__(self, entry, options=(), *, title="Suggestions", minimum_query=1, limit=None, empty=None):
+        popover = Gtk.Popover(has_arrow=False, halign=Gtk.Align.START)
+        popover.add_css_class("value-picker")
+        super().__init__(icon_name="pan-down-symbolic", tooltip_text=title, popover=popover)
+        self.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        self._popover = popover
+        self.entry = entry
+        self.options = options
+        self.minimum_query = minimum_query
+        self.limit = limit
+        self.empty = empty
+        self.visible_options = None
+        self.option_buttons = {}
+        popover.connect("notify::visible", self._refresh)
+        entry.connect("changed", self._refresh)
+
+    def set_options(self, options):
+        self.options = options
+        self._refresh()
+
+    def _matching_options(self, query):
+        selected = next((option for option in self.options if query == option["value"].casefold()), None)
+        matches = self.options
+        if len(query) >= self.minimum_query and selected is None:
+            matches = (option for option in self.options if query in option["label"].casefold())
+
+        visible = list(islice(matches, self.limit))
+        if not visible and self.empty is None:
+            visible = list(islice(self.options, self.limit))
+
+        # Keep the current value reachable even when it falls outside the result limit.
+        if selected is not None and selected not in visible:
+            visible = [selected, *visible[:-1]]
+
+        return tuple((option["label"], option["value"]) for option in visible)
+
+    def _refresh(self, *_):
+        if not self._popover.get_visible():
+            return
+
+        query = self.entry.get_text().strip().casefold()
+        options = self._matching_options(query)
+        scroll = self._popover.get_child()
+        if scroll is None:
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                max_content_height=250, propagate_natural_height=True)
+            self._popover.set_child(scroll)
+
+        scroll.set_size_request(self._anchor_width(), -1)
+        if options != self.visible_options:
+            self.visible_options = options
+            scroll.set_child(self._build_choices(options))
+
+        if self.option_buttons:
+            focused = self.option_buttons.get(query) or next(iter(self.option_buttons.values()))
+            focused.grab_focus()
+
+    def _anchor_width(self):
+        # Anchor to the full field in the menu button's coordinate space.
+        positioned, bounds = self.entry.get_parent().compute_bounds(self)
+        if not positioned:
+            return 180
+
+        rect = Gdk.Rectangle()
+        rect.x, rect.y = int(bounds.get_x()), int(bounds.get_y())
+        rect.width, rect.height = int(bounds.get_width()), int(bounds.get_height())
+        self._popover.set_pointing_to(rect)
+        return max(180, min(360, rect.width))
+
+    def _build_choices(self, options):
+        choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.option_buttons.clear()
+        for title, value in options:
+            control = button(title, lambda value=value: self._choose(value), classes=("flat",))
+            caption = control.get_child()
+            caption.set_xalign(0)
+            caption.set_ellipsize(Pango.EllipsizeMode.END)
+            control.set_tooltip_text(title)
+            choices.append(control)
+            self.option_buttons.setdefault(value.casefold(), control)
+
+        if not options:
+            message = label(self.empty or "No matches", secondary=True)
+            message.set_wrap(True)
+            message.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            choices.append(inset(message, 6))
+
+        return choices
+
+    def _choose(self, value):
+        self._popover.popdown()
+        self.entry.set_text(value)
+        self.entry.grab_focus()
 
 
 class TableRow(GObject.Object):

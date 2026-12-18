@@ -1731,19 +1731,88 @@ class GtkTests(unittest.TestCase):
 
     def test_category_picker_has_named_options_and_new_transaction_focuses_editor(self):
         self.populate_ledger()
-        draft = self.app.window.quick
+        window = self.app.window
+        draft = window.quick
         draft.set_categories(["Groceries", "Income"])
-        draft.fields["category"].set_text("gro")
-        draft._category_choices()
-        options = [
-            widget.get_label() for widget in descendants(draft.category_popover) if isinstance(widget, Gtk.Button)
-        ]
-        self.assertEqual(options, ["Groceries"])
-        self.app.window.focus_quick()
+        field = draft.fields["category"]
+        field.set_text("gro")
+        popover = draft.categories.get_popover()
+        draft.categories.popup()
         self.settle()
-        focus = self.app.window.get_focus()
+        options = [widget for widget in descendants(popover) if isinstance(widget, Gtk.Button)]
+        self.assertEqual([widget.get_label() for widget in options], ["Groceries"])
+        self.assertEqual(options[0].get_child().get_xalign(), 0)
+        scroll = popover.get_child()
+        self.assertGreaterEqual(scroll.get_width(), 180)
+        self.assertLessEqual(scroll.get_height(), options[0].get_height() + 12)
+        self.assertFalse(popover.get_has_arrow())
+        positioned, field_bounds = field.compute_bounds(draft.categories)
+        self.assertTrue(positioned)
+        has_anchor, anchor = popover.get_pointing_to()
+        self.assertTrue(has_anchor)
+        self.assertAlmostEqual(anchor.x, field_bounds.get_x(), delta=1)
+        self.assertIs(window.get_focus(), options[0])
+        options[0].emit("clicked")
+        self.assertEqual(field.get_text(), "Groceries")
+        self.settle()
+        self.assertFalse(popover.get_visible())
+
+        draft.categories.popup()
+        self.settle()
+        options = [widget for widget in descendants(popover) if isinstance(widget, Gtk.Button)]
+        self.assertEqual([widget.get_label() for widget in options], ["Groceries", "Income"])
+        self.assertIs(window.get_focus(), options[0])
+        popover.popdown()
+        self.settle()
+
+        draft.categories.popup()
+        self.settle()
+        self.assertIs(window.get_focus(), options[0])
+        popover.popdown()
+        self.settle()
+
+        settings = Gtk.Settings.get_default()
+        self.addCleanup(settings.set_property, "gtk-font-name", settings.get_property("gtk-font-name"))
+        settings.set_property("gtk-font-name", "DejaVu Sans 24")
+        field.set_text("No match")
+        draft.categories.popup()
+        self.settle()
+        self.assertLessEqual(popover.get_child().get_width(), 360)
+        self.assertIn("No matching categories",
+            [widget.get_text() for widget in descendants(popover) if isinstance(widget, Gtk.Label)])
+        popover.popdown()
+        self.settle()
+
+        window.focus_quick()
+        self.settle()
+        focus = window.get_focus()
         self.assertIsNotNone(focus)
         self.assertTrue(focus is draft.fields["payee"] or focus.is_ancestor(draft.fields["payee"]))
+
+    def test_transaction_form_lists_other_categories_after_a_selection(self):
+        service = self.app.session.service
+        for index in range(61):
+            service.add_category(f"Category {index:02}")
+
+        service.add_category("Travel")
+        self.app.window.present()
+        workflow = self.app.workflow
+        self.open_workflow("ledger.new_transaction", account=self.app.account)
+        caption = next(widget for widget in descendants(workflow)
+            if isinstance(widget, Gtk.Label) and widget.get_text() == "Category")
+        field = caption.get_mnemonic_widget()
+        picker = field.get_next_sibling()
+        field.set_text("Travel")
+        picker.popup()
+        self.settle()
+        options = {widget.get_label(): widget for widget in descendants(picker.get_popover())
+            if isinstance(widget, Gtk.Button)}
+        self.assertIn("Category 00", options)
+        self.assertIs(workflow.get_focus(), options["Travel"])
+        options["Category 00"].emit("clicked")
+        self.assertEqual(field.get_text(), "Category 00")
+        self.settle()
+        self.assertFalse(picker.get_popover().get_visible())
 
     def test_inline_save_restores_row_and_keeps_the_new_entry_draft(self):
         first, _ = self.populate_ledger()
