@@ -24,13 +24,13 @@ import Testing
     defer { client.close(wait: true) }
 
     let model = DesktopModel(client: client)
-    func settled() async throws {
+    func settled(expectingError: Bool = false) async throws {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(5))
         while model.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
 
         try #require(!model.busy)
-        try #require(model.error == nil)
+        try #require((model.error != nil) == expectingError)
     }
 
     model.request("open", values: ["path": directory.appendingPathComponent("business.db").path, "create": true])
@@ -50,7 +50,18 @@ import Testing
     try await settled()
     #expect(model.sidebarAccount == .ledger(1))
 
-    model.selectSidebarAccount(.equity(1))
+    let bank = try #require(model.accounts.first)
+    let ownerCapital = try #require(model.equityAccounts.first)
+    #expect(bank.id == ownerCapital.id)
+    #expect(bank.sidebarID != ownerCapital.sidebarID)
+    #expect(bank.name == "Bank")
+
+    model.selectSidebarAccount(ownerCapital.sidebarID)
+    #expect(model.busy)
+    #expect(model.equityRegister == nil)
+    #expect(model.sidebarAccount == ownerCapital.sidebarID)
+    model.selectSidebarAccount(bank.sidebarID)
+    #expect(model.sidebarAccount == ownerCapital.sidebarID)
     try await settled()
     #expect(model.sidebarAccount == .equity(1))
     #expect(model.equityRegister?.title == "Owner Capital")
@@ -65,9 +76,11 @@ import Testing
     #expect(model.canInvoke(DesktopCommand(["action": "files.export", "context": ["mode": "all"]])))
     #expect(model.canInvoke(DesktopCommand(["action": "ledger.archive", "context": ["restore": true]])))
 
-    model.selectSidebarAccount(.ledger(1))
+    model.selectSidebarAccount(bank.sidebarID)
     #expect(model.sidebarAccount == .ledger(1))
-    model.selectSidebarAccount(.equity(1))
+    try await settled()
+    model.selectSidebarAccount(ownerCapital.sidebarID)
+    #expect(model.sidebarAccount == ownerCapital.sidebarID)
     try await settled()
     model.request("equity.cash", context: ["equity": 1])
     try await settled()
@@ -130,6 +143,17 @@ import Testing
     model.invoke(transactions)
     try await settled()
     #expect(model.workflow == nil)
+    #expect(model.sidebarAccount == .ledger(equipment))
+
+    model.selectSidebarAccount(.equity(Int.max))
+    #expect(!model.busy)
+    #expect(model.sidebarAccount == .ledger(equipment))
+
+    let invalidCursor: [Any] = ["invalid", false, 1]
+    model.request("equity.register", context: ["equity": ownerCapital.id, "equity_before": invalidCursor])
+    #expect(model.sidebarAccount == ownerCapital.sidebarID)
+    try await settled(expectingError: true)
+    #expect(model.equityRegister == nil)
     #expect(model.sidebarAccount == .ledger(equipment))
 }
 

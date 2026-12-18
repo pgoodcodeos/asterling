@@ -190,7 +190,8 @@ class FinanceApplication(Gtk.Application):
         if equity is not None:
             if action in {"assets.owner_contribution", "assets.record", "manage.owner_expense"}:
                 requested.setdefault("equity", equity)
-            if action == "imports.file" or (action == "reports.run" and requested.get("mode") == "custom"):
+            new_asset = action == "property.acquire" and not requested.get("link")
+            if action == "imports.file" or new_asset or (action == "reports.run" and requested.get("mode") == "custom"):
                 requested["account"] = context.get("account")
 
         if self.window.is_archived and requested["account"] == self.account:

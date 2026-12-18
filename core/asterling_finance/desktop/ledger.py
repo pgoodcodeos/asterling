@@ -1,13 +1,18 @@
 from datetime import date
 
-from ..models import (ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES, LIABILITY_ACCOUNT_TYPES,
-    TransactionSplit, cents_to_dollars, dollars_to_cents, draft_to_transaction)
+from ..models import (ACCOUNT_TYPES, ASSET_ACCOUNT_TYPES, BUSINESS_ACCOUNT_TYPES, CASH_ACCOUNT_TYPES,
+    INTANGIBLE_ASSET, LIABILITY_ACCOUNT_TYPES, TANGIBLE_ASSET, TransactionSplit, cents_to_dollars, dollars_to_cents,
+    draft_to_transaction)
 from .views import (LEDGER_HEADERS, STATUSES, choice, day, destination_path, field, form, labels, ledger_row, notice,
     optional_amount, private_output, table)
 
 OPENING_BALANCE_HINTS = {
     "Credit Card": "Enter a negative balance for an amount owed or a positive balance for a credit.",
     "Loan": "Enter the amount owed as a positive number.",
+}
+ASSET_ACCOUNT_TYPE_HINTS = {
+    TANGIBLE_ASSET: "Use for property such as equipment. Individual items can appear in the Asset Register.",
+    INTANGIBLE_ASSET: "Use for rights such as domain names. Manage their entries in this account’s ledger.",
 }
 
 
@@ -41,41 +46,59 @@ def account_options(session, *, archived=False, exclude=None):
 
 def action_account(session, values, context):
     editing = context.get("editing", False)
+    asset_only = not editing and context.get("asset_account_only", False)
     item = session.service.get_account(account_id(context)) if editing else None
-    title = "Edit Account" if item else "New Account"
     if not values:
-        offers_equity = not editing and bool(session.service.business.name())
-        regular = (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES) if session.service.business.name() else ACCOUNT_TYPES
-        if item and item.business_role:
+        title, submit = ("Edit Account", "Save Changes") if editing else ("New Account", "Create Account")
+        type_properties = {}
+        offers_equity = False
+        if asset_only:
+            title, submit = "New Asset Account", "Create Asset Account"
+            regular = ASSET_ACCOUNT_TYPES
+            type_properties["hint"] = {"field": "type", "messages": ASSET_ACCOUNT_TYPE_HINTS}
+            balance_hint = "Use zero if you’ll record acquisitions as separate transactions."
+        elif item and item.business_role:
             regular = tuple(dict.fromkeys((item.account_type, "Other")))
+        else:
+            business = bool(session.service.business.name())
+            regular = (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES) if business else ACCOUNT_TYPES
+            offers_equity = not editing and business
+
+        if not asset_only:
+            balance_hints = {kind: OPENING_BALANCE_HINTS.get(kind, "Enter the amount owed as a negative balance.")
+                for kind in regular if kind.casefold() in LIABILITY_ACCOUNT_TYPES}
+            balance_hint = {"field": "type", "messages": balance_hints}
+
         types = (*regular, "Equity") if offers_equity else regular
         ledger_fields = {"visible_when": "type", "visible_values": regular} if offers_equity else {}
-        balance_hints = {kind: OPENING_BALANCE_HINTS.get(kind, "Enter the amount owed as a negative balance.")
-            for kind in regular if kind.casefold() in LIABILITY_ACCOUNT_TYPES}
+        default_type = TANGIBLE_ASSET if asset_only else "Checking"
         fields = [
             field("name", "Account name", item.name if item else ""),
-            field("type", "Account type", item.account_type if item else "Checking", kind="choice",
-                options=types),
+            field("type", "Account type", item.account_type if item else default_type, kind="choice", options=types,
+                **type_properties),
             field("balance", "Opening balance", cents_to_dollars(item.opening_balance) if item else "0",
-                hint={"field": "type", "messages": balance_hints}, **ledger_fields),
+                hint=balance_hint, **ledger_fields),
             field("opening_date", "Opening date", str(item.opening_date) if item and item.opening_date else "",
                 placeholder="YYYY-MM-DD (optional)", **ledger_fields),
-            field("last_four", "Account number ending", (item.account_last_four or "") if item else "",
-                placeholder="Last 4 digits (optional)", **ledger_fields),
         ]
+        if not asset_only:
+            fields.append(field("last_four", "Account number ending", (item.account_last_four or "") if item else "",
+                placeholder="Last 4 digits (optional)", **ledger_fields))
+
         if not item:
             fields.append(
                 field("setup", "After creating", "", kind="choice",
                     options=[choice("", "Open ledger"), choice("file", "Import opening history")], **ledger_fields)
             )
 
-        return form(
-            title,
-            "ledger.account",
-            fields,
-            button="Save Changes" if editing else "Create Account",
-            context={"editing": editing, "account": context.get("account")},
-        )
+        target = {"editing": editing, "account": context.get("account")}
+        if asset_only:
+            target["asset_account_only"] = True
+
+        return form(title, "ledger.account", fields, button=submit, context=target)
+
+    if asset_only and values["type"] not in ASSET_ACCOUNT_TYPES:
+        raise ValueError("Choose a tangible or intangible asset account type.")
 
     if not editing and values["type"] == "Equity":
         from . import equity

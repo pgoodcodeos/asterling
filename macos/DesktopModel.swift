@@ -10,9 +10,15 @@ struct LedgerAccount: Identifiable {
     let balanceCaption: String
     let displayBalance: String
 
+    var sidebarID: SidebarAccount { .ledger(id) }
+
     var archived: Bool { type.hasSuffix(" · Archived") }
 
     var groupType: String { archived ? String(type.dropLast(" · Archived".count)) : type }
+
+    var tracksProperty: Bool { groupType == "Tangible Asset" }
+
+    var isAssetAccount: Bool { tracksProperty || groupType == "Intangible Asset" }
 
     var debitLabel: String { liability ? "Increase owed" : "Money out" }
 
@@ -23,6 +29,8 @@ struct EquityAccount: Equatable, Identifiable {
     let id: Int
     let name: String
     let balance: String
+
+    var sidebarID: SidebarAccount { .equity(id) }
 }
 
 enum SidebarAccount: Hashable {
@@ -70,6 +78,10 @@ struct Workflow: Identifiable {
     let rowAction: String?
     let actionableRows: Set<Int>
 
+    var selectedRow: Int? { (object["selected_row"] as? Int).flatMap { actionableRows.contains($0) ? $0 : nil } }
+
+    var expandedAsset: Int? { object["expanded_asset"] as? Int }
+
     init(object: Object) {
         let table = object["table"] as? Object
         let rowAction = table?["action"] as? String ?? ""
@@ -107,6 +119,7 @@ struct Workflow: Identifiable {
     @Published var accounts: [LedgerAccount] = []
     @Published private(set) var equityAccounts: [EquityAccount] = []
     @Published private(set) var equityRegister: Workflow?
+    @Published private var pendingEquityID: Int?
     @Published var selectedAccount: Int?
     @Published var selectedTransactions: Set<Int> = []
     @Published var revealed: Int?
@@ -157,7 +170,7 @@ struct Workflow: Identifiable {
     var account: LedgerAccount? { accounts.first { $0.id == selectedAccount } }
 
     var sidebarAccount: SidebarAccount? {
-        if let id = equityRegister?.equityRegisterID { return .equity(id) }
+        if let id = pendingEquityID ?? equityRegister?.equityRegisterID { return .equity(id) }
 
         return selectedAccount.map(SidebarAccount.ledger)
     }
@@ -185,7 +198,7 @@ struct Workflow: Identifiable {
 
         let mode = command.context["mode"] as? String ?? ""
         switch command.action {
-        case "property.account": return targetAccount()?.groupType == "Tangible Asset"
+        case "property.account": return targetAccount()?.tracksProperty == true
         case "ledger.delete_account", "ledger.undo_reconciliation", "imports.undo": return targetAccount() != nil
         case "ledger.archive" where command.context["restore"] as? Bool != true:
             return targetAccount()?.archived == false
@@ -358,6 +371,8 @@ struct Workflow: Identifiable {
                 request("ledger", context: ledgerPageContext)
             }
         case .equity(let id):
+            guard equityAccounts.contains(where: { $0.id == id }) else { return }
+
             request("equity.register", context: ["equity": id])
         }
     }
@@ -508,11 +523,22 @@ struct Workflow: Identifiable {
         error = nil
         busy = true
         let requestedContext = requestContext(for: action, overrides: extra)
+        let equityToOpen = action == "equity.register" ? requestedContext["equity"] as? Int : nil
+        if let equityToOpen, equityToOpen != equityRegister?.equityRegisterID {
+            pendingEquityID = equityToOpen
+        }
+
         client.send(["action": action, "values": values, "context": requestedContext]) { [weak self] result in
             guard let self else { return }
 
             busy = false
-            defer { reloadLedgerIfNeeded() }
+
+            // Keep the selected row pending until the reply has replaced the register or reported an error.
+            defer {
+                if let equityToOpen, pendingEquityID == equityToOpen { pendingEquityID = nil }
+
+                reloadLedgerIfNeeded()
+            }
 
             switch result {
             case .failure(let failure): fail(failure.localizedDescription)
@@ -525,7 +551,8 @@ struct Workflow: Identifiable {
         var result = context.merging(overrides) { _, new in new }
         let equity = equityRegister?.equityRegisterID
         let customReport = action == "reports.run" && result["mode"] as? String == "custom"
-        let usesBookScope = action == "imports.file" || customReport
+        let newAsset = action == "property.acquire" && result["link"] as? Bool != true
+        let usesBookScope = action == "imports.file" || customReport || newAsset
         if equity != nil && usesBookScope && overrides["account"] == nil {
             result.removeValue(forKey: "account")
             result.removeValue(forKey: "show_archived")

@@ -202,6 +202,7 @@ struct NativeTable: NSViewRepresentable {
     private static let moneyHeaders: Set<String> = [
         "Debit", "Credit", "Balance", "Amount", "Income", "Spending", "Net", "Running Balance",
         "Limit", "Spent", "Remaining", "Total", "Open balance", "Outstanding",
+        "Book Value", "Cost / Amount", "Depreciation", "Proceeds", "Fees", "Book Gain / Loss",
         "Unit rate", "Discount", "Subtotal", "Tax",
     ]
 

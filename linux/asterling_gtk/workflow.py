@@ -35,6 +35,7 @@ class WorkflowWindow(Gtk.Window):
         account_form = response.get("action") == "ledger.account"
         fields = response.get("fields", [])
         table = response.get("table")
+        empty_asset_register = bool(table and table.get("action") == "property.toggle" and not table["rows"])
         view = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 22 if account_form else 18)
         self.set_child(view)
         heading = label(response["title"])
@@ -50,8 +51,24 @@ class WorkflowWindow(Gtk.Window):
             detail = label(response["detail"], secondary=True)
             view.append(self._message(detail, 100))
 
+        navigation_actions = set(response.get("navigation_actions", ()))
+        commands = response.get("buttons", ())
+        navigation_commands = [item for item in commands if item["action"] in navigation_actions]
+        default_navigation = None
+        if navigation_commands:
+            navigation = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
+                min_children_per_line=1, max_children_per_line=5, halign=Gtk.Align.START)
+            for item in navigation_commands:
+                new_asset = item["action"] == "property.acquire"
+                control = self._command_button(response, item, classes=("suggested-action",) if new_asset else ())
+                navigation.append(control)
+                if new_asset and empty_asset_register and control.get_sensitive():
+                    default_navigation = control
+
+            view.append(navigation)
+
         show_result = None
-        if table:
+        if table and not empty_asset_register:
             results, show_result = self._results(response)
             view.append(scroller(results, minimum=145 if fields else 310))
 
@@ -82,9 +99,12 @@ class WorkflowWindow(Gtk.Window):
         self.error_scroll.set_visible(False)
         view.append(self.error_scroll)
 
-        self._append_actions(view, response, show_result)
+        footer_commands = [item for item in commands if item["action"] not in navigation_actions]
+        self._append_actions(view, response, show_result, footer_commands, default_navigation=default_navigation)
         if account_form:
             self.set_default_size(530, 455)
+        elif empty_asset_register:
+            self.set_default_size(650, -1)
         else:
             wide = topics or table or kind == "image"
             tall = table or kind in {"image", "text"}
@@ -107,6 +127,9 @@ class WorkflowWindow(Gtk.Window):
             return results, None
 
         selection = results.selection
+        selected = response.get("selected_row")
+        if selected is not None and selected in data["ids"]:
+            selection.set_selected(data["ids"].index(selected))
 
         def open_selected():
             row = selection.get_selected_item()
@@ -119,29 +142,37 @@ class WorkflowWindow(Gtk.Window):
         if action == "property.toggle":
             def update_label(*_):
                 row = selection.get_selected_item()
-                linked = row is not None and row.identity is not None and row.identity < 0
-                show_result.set_label("Show in Ledger" if linked else "Expand or Collapse Asset")
+                identity = row.identity if row is not None else None
+                if identity is not None and identity < 0:
+                    title = "Show in Ledger"
+                elif identity is not None and identity == response.get("expanded_asset"):
+                    title = "Collapse Asset"
+                else:
+                    title = "Expand Asset"
+                show_result.set_label(title)
 
             selection.connect("notify::selected-item", update_label)
             update_label()
         return results, show_result
 
-    def _append_actions(self, view, response, show_result):
+    def _command_button(self, response, item, *, classes=()):
+        def invoke():
+            if self.response is response and self.get_visible():
+                self.app.invoke(item)
+
+        control = button(item["title"], invoke, classes=classes)
+        control.set_sensitive(item.get("enabled", True))
+        return control
+
+    def _append_actions(self, view, response, show_result, commands, *, default_navigation=None):
         footer = Gtk.Box(spacing=8, halign=Gtk.Align.END)
-        commands = response.get("buttons", [])
         actions = footer
         if len(commands) > 2:
             actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=8,
                 min_children_per_line=1, max_children_per_line=3)
 
-        def invoke(command):
-            if self.response is response and self.get_visible():
-                self.app.invoke(command)
-
         for item in commands:
-            control = button(item["title"], lambda command=item: invoke(command))
-            control.set_sensitive(item.get("enabled", True))
-            actions.append(control)
+            actions.append(self._command_button(response, item))
 
         if actions is not footer:
             action_scroll = scroller(actions, minimum=80)
@@ -163,9 +194,9 @@ class WorkflowWindow(Gtk.Window):
             footer.append(show_result)
             self.set_default_widget(show_result)
         else:
-            done = button("Done", self.app.dismiss, classes=("suggested-action",))
+            done = button("Done", self.app.dismiss, classes=() if default_navigation else ("suggested-action",))
             footer.append(done)
-            self.set_default_widget(done)
+            self.set_default_widget(default_navigation or done)
 
         view.append(footer)
 

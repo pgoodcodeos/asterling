@@ -33,6 +33,16 @@ def test_monthly_schedule_partial_period_rounding_and_idempotency(finance):
     assert finance.balance_on(asset_account, date(2025, 4, 14), posted_only=True) == 100
 
 
+def test_monthly_schedule_retains_the_full_life_beyond_the_last_calendar_date(finance):
+    account = finance.add_account("Equipment", "Tangible Asset")
+    register = finance.property
+    asset = register.acquire("Equipment", date.max, "contribution", 3_100, account_id=account,
+        policy="monthly", life_months=1, in_service=date.max)
+    assert register.schedule(asset, date.max) == ((date.max, 100),)
+    assert len(register.post_due(asset, date.max)) == 1
+    assert register.snapshot(asset).book_value == 3_000
+
+
 def test_repairs_transfer_imported_sale_and_history(finance):
     property_register = finance.property
     source = finance.add_account("Equipment", "Tangible Asset")

@@ -31,7 +31,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 3, 3], .transactions: [5, 6, 3, 7, 2, 8, 5, 2], .reports: [6, 6, 4, 2, 5, 8, 1],
+        .accounts: [4, 4, 3], .transactions: [5, 6, 3, 7, 2, 8, 5, 2], .reports: [6, 6, 4, 2, 5, 8, 1],
         .manage: [6, 3, 2, 1, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {

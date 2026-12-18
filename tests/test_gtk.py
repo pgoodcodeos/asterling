@@ -255,7 +255,7 @@ class GtkTests(unittest.TestCase):
         widgets = list(descendants(self.app.workflow))
         table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
         open_row = next(widget for widget in widgets
-            if isinstance(widget, Gtk.Button) and widget.get_label() == "Expand or Collapse Asset")
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Expand Asset")
         self.assertFalse(open_row.get_sensitive())
 
         selection = table.get_model()
@@ -286,7 +286,7 @@ class GtkTests(unittest.TestCase):
 
         self.open_workflow("property.register", account=equipment)
         transactions = next(widget for widget in descendants(self.app.workflow)
-            if isinstance(widget, Gtk.Button) and widget.get_label() == "Transactions")
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Account Transactions")
         self.app.request.reset_mock()
         transactions.emit("clicked")
         self.app.request.assert_called_once_with("property.transactions", context={"account": equipment})
@@ -302,6 +302,48 @@ class GtkTests(unittest.TestCase):
         self.assertIsNone(window.equity_id)
         self.assertIs(window.accounts.get_selected_row(), window.account_rows[equipment])
         self.assertIs(window.ledger_stack.get_visible_child(), window.account_ledger)
+
+    def test_asset_buttons_open_global_and_account_workflows(self):
+        window = self.app.window
+        self.assertFalse(window.account_assets.get_visible())
+        self.assertTrue(window.asset_register.get_visible())
+        self.assertTrue(window.new_asset.get_visible())
+        self.assertTrue(window.accounts_toggle.get_active())
+        self.assertFalse(window.assets_toggle.get_active())
+        self.assertEqual(window.account_rows[self.app.account].sidebar_section, "accounts")
+
+        window.sidebar_new_asset.emit("clicked")
+        self.app.request.assert_called_once_with("property.acquire", context={})
+        self.app.request.reset_mock()
+
+        window.assets_toggle.set_active(True)
+        window.new_asset_account.emit("clicked")
+        self.app.request.assert_called_once_with("ledger.account", context={"asset_account_only": True})
+        self.app.request.reset_mock()
+        window.assets_toggle.set_active(False)
+
+        self.open_workflow("ledger.account", asset_account_only=True)
+        equipment = self.submit_workflow(name="Equipment", type="Tangible Asset")["account"]
+        self.assertEqual(self.app.account, equipment)
+        self.assertTrue(window.assets_toggle.get_active())
+        self.assertEqual(window.account_rows[equipment].sidebar_section, "assets")
+        self.assertIs(window.accounts.get_selected_row(), window.account_rows[equipment])
+        self.assertTrue(window.account_assets.get_visible())
+        for control, action, context in (
+            (window.asset_register, "property.register", {"global_register": True}),
+            (window.sidebar_asset_register, "property.register", {"global_register": True}),
+            (window.new_asset, "property.acquire", {}),
+            (window.account_assets, "property.account", {}),
+        ):
+            with self.subTest(action=action):
+                self.assertTrue(control.get_sensitive())
+                self.assertTrue(control.activate_action(control.get_action_name(), None))
+                self.app.request.assert_called_once_with(action, context=context)
+                self.app.request.reset_mock()
+
+        window.set_busy(True)
+        for control in (window.asset_register, window.new_asset, window.account_assets):
+            self.assertFalse(control.get_sensitive())
 
     def test_reconciliation_submit_requires_balanced_selection(self):
         self.app.workflow.show_workflow(
