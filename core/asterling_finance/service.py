@@ -17,7 +17,7 @@ from .business import BusinessLedger, validate_owner_allocation
 from .budgets import MonthlyBudgets
 from .classifications import (Classifications, ClassificationSummary, PayeeMatchDecision, PayeeMatchSuggestion,
     PayeeSummary)
-from .database import SQLITE_BATCH_SIZE, Database
+from .database import SQLITE_BATCH_SIZE, Database, id_batches as _id_batches
 from .documents import DocumentLedger
 from .ledger_queries import (ACTIVE_ACCOUNT_IDS, LEDGER_AMOUNT_BASE, SPLIT_CATEGORY_NAMES, SPLIT_EQUITY_CATEGORY_NAMES,
     LedgerQueries, build_transaction_report, matches_status_filter, matches_transaction_query, transaction_from_row)
@@ -48,12 +48,6 @@ ATTACHMENT_SIZE_LIMIT = 25 * 1024 * 1024
 TRANSACTION_STATES = frozenset({"posted", "pending", "voided"})
 EDITABLE_CLEARANCE_STATES = frozenset({"", "cleared"})
 ACCOUNT_TYPE_BY_NAME = {account_type.casefold(): account_type for account_type in (*ACCOUNT_TYPES, *BUSINESS_ACCOUNT_TYPES)}
-
-
-def _id_batches(ids: Iterable[int]) -> Iterable[list[int]]:
-    ordered = sorted(set(ids))
-    for start in range(0, len(ordered), SQLITE_BATCH_SIZE):
-        yield ordered[start : start + SQLITE_BATCH_SIZE]
 
 
 @dataclass(frozen=True)
@@ -985,18 +979,25 @@ class FinanceService:
             asset_accounts = self._asset_accounts_for_transactions(ids)
             for batch in _id_batches(ids):
                 placeholders = ",".join("?" for _ in batch)
-                groups = [row[0] for row in self.db.connection.execute(
-                    f"""SELECT DISTINCT transfer_group FROM transactions
-                        WHERE id IN ({placeholders}) AND transfer_group IS NOT NULL""",
-                    batch,
-                )]
+                groups = self.db.connection.execute(
+                    f"""SELECT transfer_group,
+                            COUNT(*) = 2 AND MIN(account_id) != MAX(account_id) AND MIN(amount) = -MAX(amount) AS paired
+                        FROM transactions WHERE transfer_group IN (
+                            SELECT transfer_group FROM transactions
+                            WHERE id IN ({placeholders}) AND transfer_group IS NOT NULL
+                        ) GROUP BY transfer_group""", batch,
+                ).fetchall()
+                if any(not group["paired"] for group in groups):
+                    raise ValueError("Run Verify Transfer Links in the Manage menu before deleting this transfer.")
+
                 self.db.connection.execute(
-                    f"DELETE FROM transactions WHERE id IN ({placeholders})", batch,
+                    f"DELETE FROM transactions WHERE id IN ({placeholders}) AND transfer_group IS NULL", batch,
                 )
                 if groups:
                     placeholders = ",".join("?" for _ in groups)
                     self.db.connection.execute(
-                        f"DELETE FROM transactions WHERE transfer_group IN ({placeholders})", groups,
+                        f"DELETE FROM transactions WHERE transfer_group IN ({placeholders})",
+                        tuple(group["transfer_group"] for group in groups),
                     )
 
             self.assets.check_book_values(asset_accounts)

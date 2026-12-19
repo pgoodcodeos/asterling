@@ -151,15 +151,16 @@ class SuggestionPicker(Gtk.MenuButton):
 
 
 class TableRow(GObject.Object):
-    def __init__(self, cells, identity=None, *, editor=None):
+    def __init__(self, cells, identity=None, *, editor=None, summary=""):
         super().__init__()
         self.cells = cells
         self.identity = identity
         self.editor = editor
+        self.summary = summary
 
 
 class NativeTable(Gtk.ColumnView):
-    def __init__(self, data=None, on_activate=None, *, ledger_style=False):
+    def __init__(self, data=None, on_activate=None, *, ledger_style=False, expanded_asset=None):
         rows = Gio.ListStore.new(TableRow)
         if ledger_style or on_activate:
             selection = Gtk.SingleSelection(model=rows, autoselect=False, can_unselect=True)
@@ -171,6 +172,13 @@ class NativeTable(Gtk.ColumnView):
         self.rows = rows
         self.selection = selection
         self.ledger_style = ledger_style
+        self.asset_register = bool(data and data.get("action") == "property.toggle")
+        self.summary_attributes = None
+        if self.asset_register:
+            self.summary_attributes = Pango.AttrList()
+            self.summary_attributes.insert(Pango.attr_scale_new(0.9))
+
+        self.expanded_asset = expanded_asset
         self.actionable_rows = on_activate is not None
         self.add_css_class("data-table")
         self.headers = []
@@ -196,7 +204,7 @@ class NativeTable(Gtk.ColumnView):
 
             for index, title in enumerate(headers):
                 factory = Gtk.SignalListItemFactory()
-                factory.connect("setup", self._setup, title)
+                factory.connect("setup", self._setup, index, title)
                 factory.connect("bind", self._bind, index, title)
                 column = Gtk.ColumnViewColumn.new(title, factory)
                 column.set_resizable(True)
@@ -208,8 +216,13 @@ class NativeTable(Gtk.ColumnView):
             self.headers = headers
 
         identities = data.get("ids", [])
-        items = [TableRow(row, identities[index] if index < len(identities) else None) for index,
-            row in enumerate(data["rows"])]
+        summaries = data.get("asset_summaries", {})
+        items = []
+        for index, row in enumerate(data["rows"]):
+            identity = identities[index] if index < len(identities) else None
+            summary = summaries.get(str(identity), "") if summaries and identity is not None else ""
+            items.append(TableRow(row, identity, summary=summary))
+
         self.rows.splice(0, self.rows.get_n_items(), items)
         if selected:
             for index, item in enumerate(items):
@@ -247,21 +260,42 @@ class NativeTable(Gtk.ColumnView):
             # Allow room for the label margins and the column's cell padding.
             column.set_fixed_width(max(105, width + 32))
 
-    def _setup(self, _, item, title):
+    def _setup(self, _, item, index, title):
         widget = label("")
-        widget.set_ellipsize(3)
+        widget.set_ellipsize(Pango.EllipsizeMode.END)
         if self.ledger_style:
             widget.set_single_line_mode(True)
 
-        widget.set_margin_start(7)
-        widget.set_margin_end(7)
-        widget.set_margin_top(5)
-        widget.set_margin_bottom(5)
         if title in MONETARY:
             widget.set_xalign(1.0)
             widget.add_css_class("money")
 
-        item.set_child(widget)
+        padded = widget
+        if self.asset_register and index == 0:
+            cell = Gtk.Box()
+            arrow = icon_button("pan-end-symbolic", "")
+            arrow.set_valign(Gtk.Align.START)
+            arrow.connect("clicked", lambda *_: self.emit("activate", item.get_position()))
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+            summary = label("", secondary=True)
+            summary.set_ellipsize(Pango.EllipsizeMode.END)
+            summary.set_single_line_mode(True)
+            summary.set_attributes(self.summary_attributes)
+            text.append(widget)
+            text.append(summary)
+            cell.append(arrow)
+            cell.append(text)
+            item.set_child(cell)
+            padded = text
+        else:
+            item.set_child(widget)
+
+        padded.set_margin_start(7)
+        padded.set_margin_end(7)
+        padded.set_margin_top(5)
+        padded.set_margin_bottom(5)
+        if self.asset_register:
+            padded.set_valign(Gtk.Align.START)
 
     def _bind(self, _, item, index, title):
         row = item.get_item()
@@ -272,6 +306,23 @@ class NativeTable(Gtk.ColumnView):
 
         text = row.cells[index]
         widget = item.get_child()
+        if self.asset_register and index == 0:
+            arrow = widget.get_first_child()
+            labels = widget.get_last_child()
+            widget = labels.get_first_child()
+            summary = labels.get_last_child()
+            is_asset = row.identity is not None and row.identity > 0
+            arrow.set_visible(is_asset)
+            summary.set_text(row.summary)
+            summary.set_visible(is_asset and bool(row.summary))
+            summary.set_tooltip_text(row.summary or None)
+            if is_asset:
+                expanded = row.identity == self.expanded_asset
+                arrow.set_icon_name("pan-down-symbolic" if expanded else "pan-end-symbolic")
+                action = f"{'Collapse' if expanded else 'Expand'} {text} history"
+                arrow.set_tooltip_text(action)
+                arrow.update_property([Gtk.AccessibleProperty.LABEL], [action])
+
         widget.set_text(text)
         widget.set_tooltip_text(text or None)
         widget.remove_css_class("error")
@@ -288,6 +339,20 @@ class NativeTable(Gtk.ColumnView):
         item = self.rows.get_item(index)
         if item and item.identity is not None:
             callback(item.identity)
+
+    def reveal_row(self, index):
+        if native_scroll := getattr(self, "scroll_to", None):
+            native_scroll(index, None, Gtk.ListScrollFlags.NONE, None)
+            return
+
+        # GTK 4.8 exposes scrolling on the column view's inner list.
+        child = self.get_first_child()
+        while child is not None:
+            if isinstance(child, Gtk.ListView):
+                child.activate_action("list.scroll-to-item", GLib.Variant("u", index))
+                return
+
+            child = child.get_next_sibling()
 
 
 def date_entry(entry, *, compact=False):

@@ -132,6 +132,85 @@ def test_unregister_preserves_posting_and_never_reuses_identity(finance):
         book.unregister(replacement, book.snapshot(replacement).events[-1].id)
 
 
+def test_unregister_can_remove_an_owner_paid_expense(finance):
+    finance.business.configure("Studio")
+    book = finance.property
+    asset = book.acquire("Keyboard", PURCHASE, "owner_paid", 2_500, category="Professional Fees", equity_id=1)
+    snapshot = book.snapshot(asset)
+    event, = snapshot.events
+    posting = finance.get_transaction(event.transaction_id)
+    assert len(finance.transaction_splits(posting.id)) == 2
+    assert book.registration_postings(snapshot) == (posting.id,)
+
+    book.unregister(asset, event.id, delete_postings=True)
+    assert not book.snapshots()
+    assert not finance.transactions(posting.account_id)
+
+
+def test_unregister_cannot_remove_a_reconciled_acquisition_peer(finance):
+    equipment = finance.add_account("Equipment", "Tangible Asset")
+    cash = finance.add_account("Bank", "Checking", 10_000)
+    register = finance.property
+    asset = register.acquire("Camera", PURCHASE, "purchase", 5_000,
+        account_id=equipment, settlement_account_id=cash)
+    event, = register.snapshot(asset).events
+    payment, = finance.transactions(cash)
+    finance.reconcile_account(cash, PURCHASE, 5_000, [payment.id])
+
+    with raises(ValueError, match="reconciliation"):
+        register.unregister(asset, event.id, delete_postings=True)
+
+    assert register.snapshot(asset).events == (event,)
+    assert finance.get_account(cash).balance == finance.get_account(equipment).balance == 5_000
+
+
+def test_unregister_leaves_malformed_transfer_groups_intact(finance):
+    equipment = finance.add_account("Equipment", "Tangible Asset")
+    cash = finance.add_account("Bank", "Checking", 10_000)
+    group = finance.create_transfer(cash, equipment, PURCHASE, 5_000)
+    extra = finance.add_transaction(cash, PURCHASE, "Unrelated purchase", -500, "Supplies")
+    with finance.db.connection.atomic():
+        finance.db.connection.execute("UPDATE transactions SET transfer_group = ? WHERE id = ?", (group, extra))
+
+    addition = finance.transfer_entry_id(group, equipment)
+    register = finance.property
+    asset = register.acquire("Camera", PURCHASE, "purchase", 5_000, account_id=equipment, transaction_id=addition)
+    snapshot = register.snapshot(asset)
+    event, = snapshot.events
+    assert not register.registration_postings(snapshot)
+    with raises(ValueError, match="can’t be removed with the asset"):
+        register.unregister(asset, event.id, delete_postings=True)
+
+    register.unregister(asset, event.id)
+    assert not register.snapshots()
+    with raises(ValueError, match="Verify Transfer Links"):
+        finance.delete_transaction(addition)
+
+    assert [item.amount for item in finance.transactions(cash)] == [-5_000, -500]
+    assert finance.get_transaction(addition).amount == 5_000
+
+
+def test_unregister_keeps_transfers_with_a_peer_in_a_locked_period(finance):
+    equipment = finance.add_account("Equipment", "Tangible Asset")
+    cash = finance.add_account("Bank", "Checking", 10_000)
+    group = finance.create_transfer(cash, equipment, ACTIVITY, 5_000)
+    payment = finance.transfer_entry_id(group, cash)
+    addition = finance.transfer_entry_id(group, equipment)
+    with finance.db.connection.atomic():
+        finance.db.connection.execute("UPDATE transactions SET transaction_date = ? WHERE id = ?",
+            (PURCHASE.isoformat(), payment))
+        lock_period(finance.db.connection, PURCHASE, PURCHASE, "Reviewed")
+
+    register = finance.property
+    asset = register.acquire("Camera", ACTIVITY, "purchase", 5_000, account_id=equipment, transaction_id=addition)
+    snapshot = register.snapshot(asset)
+    event, = snapshot.events
+    assert not register.registration_postings(snapshot)
+    register.unregister(asset, event.id)
+    assert finance.get_transaction(payment).amount == -5_000
+    assert finance.get_transaction(addition).amount == 5_000
+
+
 def test_trade_in_corrections_protect_related_assets_and_allow_ordinary_notes(finance):
     account = finance.add_account("Equipment", "Tangible Asset", 500)
     register = finance.property

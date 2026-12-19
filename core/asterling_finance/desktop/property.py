@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .. import property_reports
 from ..assets import ASSET_PURCHASE_ACCOUNT_TYPES
+from ..business import OWNER_EXPENSE_ROLES
 from ..models import CASH_ACCOUNT_TYPES, TANGIBLE_ASSET, cents_to_decimal, cents_to_dollars
 from ..property_lifecycle import latest_financial_date
 from . import ledger, reports
@@ -62,11 +63,15 @@ def _value(asset, key, default=""):
     return default if value is None else value
 
 
+def _asset_identity_fields(name="", serial=""):
+    return [field("name", "Asset name", name), field("serial", "Serial number", serial)]
+
+
 def _metadata_fields(asset=None):
     return [field("classification", "Classification", _value(asset, "classification")),
         field("description", "Description", _value(asset, "description")),
         field("manufacturer", "Manufacturer", _value(asset, "manufacturer")),
-        field("model", "Model", _value(asset, "model")), field("serial", "Serial number", _value(asset, "serial")),
+        field("model", "Model", _value(asset, "model")),
         field("warranty", "Warranty expiration (YYYY-MM-DD)", str(_value(asset, "warranty"))),
         field("location", "Location", _value(asset, "location")), field("notes", "Notes", _value(asset, "notes"))]
 
@@ -117,25 +122,38 @@ def _correction_buttons(registry, visible, full, context):
     action = registry.correction_action(full)
     if action is None:
         return []
-    title = "Remove Registration…" if action == "unregister" else "Correct Latest Event…"
-    return [_button(title, action, event=event.id, **context)]
+    title = "Remove Asset…" if action == "unregister" else "Correct Latest Event…"
+    return [{**_button(title, action, event=event.id, **context), "section": 2}]
 
 
 def _asset_buttons(registry, visible, full, revision):
     asset = full.asset
-    actions = [("Edit Details…", "edit"), ("Book and Tax Details…", "advanced")]
+    actions = [("Edit Details…", "edit", 0), ("Book and Tax Details…", "advanced", 0)]
     if full.disposal is None or full.events[0].day < full.disposal.day:
-        actions.append(("Record Activity…", "activity"))
+        actions.append(("Record Activity…", "activity", 1))
 
     if full.disposal is None:
         if asset.policy in {"monthly", "annual"}:
-            actions.append(("Depreciation Schedule…", "schedule"))
+            actions.append(("Depreciation Schedule…", "schedule", 1))
 
-        actions.append(("Dispose of Asset…", "dispose"))
+        actions.append(("Dispose of Asset…", "dispose", 2))
 
     context = {"asset": asset.id, "from_register": True, "asset_revision": revision}
-    return [*(_button(label, action, **context) for label, action in actions),
+    return [*({**_button(label, action, **context), "section": section} for label, action, section in actions),
         *_correction_buttons(registry, visible, full, context)]
+
+
+def _inline_text(value: str) -> str:
+    return " ".join(value.split())
+
+
+def _asset_summary(asset, first_event_day):
+    parts = (asset.description or asset.classification, " ".join(filter(None, (asset.manufacturer, asset.model))),
+        asset.location, f"Serial {asset.serial}" if asset.serial else "",
+        f"Acquired {asset.acquired}" if asset.acquired != first_event_day else "",
+        f"Warranty through {asset.warranty}" if asset.warranty else "",
+        f"Estimated market value {cents_to_dollars(asset.market_value)}" if asset.market_value is not None else "")
+    return " · ".join(filter(None, map(_inline_text, parts)))
 
 
 def _register_view(session, *, scope_state=None):
@@ -146,7 +164,6 @@ def _register_view(session, *, scope_state=None):
     through = day(end) if end else date.today()
     registry = session.service.property
     allowed_ids = state.get("ids")
-    allowed = set(allowed_ids) if allowed_ids is not None else None
     query = filters.get("query", "").casefold()
     status = filters.get("status")
     treatment = filters.get("treatment")
@@ -161,9 +178,8 @@ def _register_view(session, *, scope_state=None):
             state.pop("account")
             account = None
 
-        snapshots = [item for item in registry.snapshots(through) if
+        snapshots = [item for item in registry.snapshots(through, asset_ids=allowed_ids) if
             (account is None or item.account_id == account)
-            and (allowed is None or item.asset.id in allowed)
             and (not status or item.status == status)
             and (not treatment or item.asset.treatment == treatment)
             and (not classification or item.asset.classification.casefold() == classification)
@@ -188,13 +204,14 @@ def _register_view(session, *, scope_state=None):
     expanded_id = expanded_record.asset.id if expanded_record is not None else None
     archived = scope is not None and scope["is_archived"]
     rows, ids = [], []
-    buttons = [] if archived or allowed is not None else [
+    summaries = {}
+    buttons = [] if archived or allowed_ids is not None else [
         _button("New Asset…", "acquire", account=account, from_register=True)]
     buttons.append(_button("Filter and Sort…", "filter"))
     if filters:
         buttons.append(_button("Reset Filters", "reset_filters"))
 
-    if scope is not None or allowed is not None:
+    if scope is not None or allowed_ids is not None:
         buttons.append(_button("All Assets", "register", global_register=True))
 
     if scope is not None:
@@ -204,21 +221,18 @@ def _register_view(session, *, scope_state=None):
     for item in snapshots:
         asset = item.asset
         expanded = expanded_id == asset.id
-        rows.append((f"{'▾' if expanded else '▸'} {asset.name}", cents_to_dollars(item.book_value),
+        rows.append((_inline_text(asset.name), cents_to_dollars(item.book_value),
             accounts.get(item.account_id, ""), f"{_title(item.status)} · {_title(asset.treatment)}",
             item.events[-1].day, cents_to_dollars(item.cost), cents_to_dollars(item.depreciation), asset.classification,
             cents_to_dollars(item.disposal.proceeds) if item.disposal and item.disposal.proceeds is not None else "",
             cents_to_dollars(item.disposal.fees) if item.disposal and item.disposal.fees else "",
             "" if item.gain is None else cents_to_dollars(item.gain)))
         ids.append(asset.id)
+        summary = _asset_summary(asset, item.events[0].day)
+        if summary:
+            summaries[str(asset.id)] = summary
+
         if expanded:
-            details = " · ".join(part for part in (
-                asset.description, " ".join(filter(None, (asset.manufacturer, asset.model))), asset.serial,
-                asset.location, f"Acquired {asset.acquired}", f"Warranty through {asset.warranty}" if asset.warranty else "",
-                f"Estimated market value {cents_to_dollars(asset.market_value)}" if asset.market_value is not None
-                else "", asset.notes) if part)
-            rows.append(("    Details", "", "", details, "", "", "", "", "", "", ""))
-            ids.append(None)
             for event in item.events:
                 name = "Trade-in allowance" if event.kind == "trade_allowance" else _title(event.kind)
                 rows.append((f"    {name}", "", accounts.get(event.account_id, ""), event.memo, event.day,
@@ -229,29 +243,30 @@ def _register_view(session, *, scope_state=None):
 
             buttons.extend(_asset_buttons(registry, item, full_record, revision))
 
-    title = "Related Assets" if allowed is not None else "Asset Register"
+    title = "Related Assets" if allowed_ids is not None else "Asset Register"
     if scope is not None:
         title = f"{scope['name']} · Assets"
 
     detail = f"{len(snapshots)} {'asset' if len(snapshots) == 1 else 'assets'} as of {through}"
-    if snapshots:
-        detail += " · Open an asset to see its history."
-    elif filters:
-        detail = "No assets match these filters."
-    elif archived:
-        detail = f"No tracked assets in this archived account as of {through}."
-    elif allowed is not None:
-        detail = f"No related assets as of {through}."
-    else:
-        detail = f"No tracked assets as of {through}. Choose New Asset to add one."
+    if not snapshots:
+        if filters:
+            detail = "No assets match these filters."
+        elif archived:
+            detail = f"No tracked assets in this archived account as of {through}."
+        elif allowed_ids is not None:
+            detail = f"No related assets as of {through}."
+        else:
+            detail = f"No tracked assets as of {through}."
     selected = state.get("selected")
     selection = selected if selected is not None and selected in ids else expanded_id
     if scope_state is not None:
         session.property_view = scope_state
 
     return {"kind": "table", "title": title, "detail": detail, "buttons": buttons,
-        "navigation_actions": navigation_actions, "expanded_asset": expanded_id, "selected_row": selection,
-        "table": table(REGISTER_HEADERS, rows, ids, "property.toggle")}
+        "navigation_actions": navigation_actions, "expanded_asset": expanded_id,
+        "expanded_asset_name": _inline_text(expanded_record.asset.name) if expanded_record is not None else None,
+        "selected_row": selection,
+        "table": {**table(REGISTER_HEADERS, rows, ids, "property.toggle"), "asset_summaries": summaries}}
 
 
 def _account_scope(session, account):
@@ -354,12 +369,25 @@ def action_reset_filters(session, values, context):
 
 
 def action_related(session, values, context):
-    transaction = _selected_transaction(session, context)
-    ids = session.service.property.for_transaction(transaction.id)
-    if not ids:
-        raise ValueError("This transaction has no tracked property. Use Record as Asset to link a purchase.")
-    return action_register(session, {}, {"ids": list(ids), "expanded": ids[0] if len(ids) == 1 else None,
-        "end": str(max(date.today(), transaction.date))})
+    registry = session.service.property
+    with session.database.connection.read_snapshot():
+        if "transactions" in context:
+            ids = registry.for_transactions(context["transactions"], include_split_family=True)
+            if not ids:
+                raise ValueError("No tracked assets are linked to these transactions.")
+
+            today = date.today()
+            end = max(today, registry.latest_event_day(ids) or today)
+        else:
+            transaction = _selected_transaction(session, context)
+            ids = registry.for_transaction(transaction.id)
+            if not ids:
+                raise ValueError("This transaction has no tracked property. Use Record as Asset to link a purchase.")
+
+            end = max(date.today(), transaction.date)
+
+        return action_register(session, {}, {"ids": list(ids), "expanded": ids[0] if len(ids) == 1 else None,
+            "end": str(end)})
 
 
 def _funding(values):
@@ -383,18 +411,48 @@ def _funding_fields(session):
     )]
 
 
-def _categories(session):
-    return [choice("", "Choose category"), *map(choice, session.service.list_categories(include_system=False))]
+def _categories(session, *, owner_paid=False):
+    service = session.service
+    if owner_paid:
+        names = (name for _, name, role in service.business.category_roles() if role in OWNER_EXPENSE_ROLES)
+    else:
+        names = service.list_categories(include_system=False)
+
+    return [choice("", "Choose category"), *map(choice, names)]
 
 
-def _asset_account(session, selected=None, *, required=False, historical=False):
-    blank = "Choose account" if required else "None · expense the purchase"
+def _asset_account(session, selected=None, *, required=False, historical=False, purchase=False, linked_posting=None):
+    blank = "Choose account" if required else "Expense purchase · no asset account"
     if historical:
         blank = "None · previously expensed"
     options = _accounts(session, (TANGIBLE_ASSET,), blank=blank)
     selected = str(selected)
-    value = selected if any(option["value"] == selected for option in options) else ""
-    return _choice_field("asset_account", "Asset account", options, value)
+    selected_option = next((option for option in options if option["value"] == selected), None)
+    value = selected if selected_option is not None else ""
+    if not purchase:
+        return _choice_field("asset_account", "Asset account", options, value)
+
+    if linked_posting is not None and (linked_posting.amount >= 0 or linked_posting.transfer_group):
+        if selected_option is None or not value:
+            raise ValueError("Choose a posted addition to an active tangible asset account or an ordinary expense.")
+
+        account = selected_option["label"]
+        return field("asset_account", "How to record the cost", value, kind="choice",
+            options=[choice(value, f"Already capitalized in {account}")],
+            hint=f"Links the asset to the existing ledger entry in {account}.")
+
+    messages = {}
+    if not required:
+        expense = "Keeps the existing expense entry." if linked_posting else "The cost is recorded as an expense."
+        messages[""] = f"{expense} The item stays in the Asset Register at zero book value."
+
+    for option in options[1:]:
+        account_name = option["label"]
+        option["label"] = f"Capitalize in {account_name}"
+        messages[option["value"]] = f"The cost is added to the book value in {account_name}."
+
+    return field("asset_account", "How to record the cost", value, kind="choice", options=options,
+        hint={"field": "asset_account", "messages": messages})
 
 
 def _selected_transaction(session, context):
@@ -485,9 +543,15 @@ def action_acquire(session, values, context):
         if service.business.name():
             if has_asset_account:
                 options.append(choice("contribution", "Owner property contribution"))
-            options.append(choice("owner_paid", "Owner-paid purchase"))
+
+            if has_asset_account or len(_categories(session, owner_paid=True)) > 1:
+                options.append(choice("owner_paid", "Owner-paid purchase"))
+            else:
+                notes.append(
+                    "Assign an Operating Expense or Tax Review role to a category to expense owner-paid purchases.")
+
         if not has_asset_account:
-            notes.append("Create a tangible asset account first if you want to record the asset on the books.")
+            notes.append("Create a tangible asset account first to capitalize a purchase.")
         return form("New Asset", "property.acquire",
             [_choice_field("method", "Acquisition method", options, options[0]["value"])],
             detail=" ".join(notes), button="Continue", context=_form_context(context))
@@ -516,10 +580,14 @@ def action_acquire(session, values, context):
                 if peer is not None:
                     default_account = peer["account_id"]
 
-        fields = [field("name", "Asset name", item.payee if item else "")]
+        categories = (_categories(session, owner_paid=method == "owner_paid")
+            if item is None and method in {"purchase", "owner_paid", "existing"} else [])
+        capitalize_only = method == "owner_paid" and len(categories) <= 1
+        fields = _asset_identity_fields(item.payee if item else "")
         if not splits:
-            fields.append(_asset_account(session, default_account, required=method in {"contribution", "financed"},
-                historical=method == "opening"))
+            fields.append(_asset_account(session, default_account,
+                required=method in {"contribution", "financed"} or capitalize_only, historical=method == "opening",
+                purchase=method in {"purchase", "owner_paid"}, linked_posting=item))
 
         if item is None:
             fields.append(field("date", "Acquisition date", str(date.today()), kind="date"))
@@ -532,8 +600,10 @@ def action_acquire(session, values, context):
             fields.extend(_funding_fields(session))
         elif method == "purchase" and item is None:
             fields.append(_choice_field("settlement", "Pay from", _accounts(session, ASSET_PURCHASE_ACCOUNT_TYPES)))
-        if item is None and method in {"purchase", "owner_paid", "existing"}:
-            fields.append(_choice_field("category", "Expense category (if expensed)", _categories(session)))
+        if categories and not capitalize_only:
+            fields.append(field("category", "Expense category", kind="choice", options=categories,
+                visible_when="asset_account", visible_value=""))
+
         if method in {"contribution", "owner_paid"}:
             fields.append(equity_field(service.business, context.get("equity")))
         if method == "opening":
@@ -543,6 +613,11 @@ def action_acquire(session, values, context):
         if method != "opening":
             fields.append(field("receipt", "Supporting document (optional)", kind="open"))
         detail = f"{item.date} · {item.payee}" if item else ""
+        if method == "owner_paid":
+            detail = "The owner is covering the purchase as a contribution. Choose the owner’s equity account."
+            if capitalize_only:
+                detail += " To expense it instead, assign an Operating Expense or Tax Review role to a category."
+
         if splits:
             detail += f" · {candidates[index]}"
             context = {**context, "split_index": index}
@@ -567,8 +642,8 @@ def action_acquire(session, values, context):
         asset_id = registry.acquire(values["name"], item.date if item else day(values["date"]),
             "purchase" if method == "financed" else method, _amount(values, "amount") or 0,
             account_id=asset_account, settlement_account_id=_int(values, "settlement"),
-            category=values.get("category", ""), transaction_id=item.id if item else None,
-            split_index=index,
+            category=values.get("category", "") if asset_account is None else "",
+            transaction_id=item.id if item else None, split_index=index,
             opening_depreciation=_amount(values, "opening_depreciation") or 0, funding=funding,
             opening_day=day(values["opening_day"].strip()) if values.get("opening_day", "").strip() else None,
             equity_id=_int(values, "equity"), receipt=Path(values["receipt"]) if values.get("receipt") else None,
@@ -586,7 +661,7 @@ def _edit(session, values, context, *, advanced):
     registry = session.service.property
     if not values:
         asset = registry.snapshot(asset_id).asset
-        fields = _book_fields(asset) if advanced else [field("name", "Asset name", asset.name),
+        fields = _book_fields(asset) if advanced else [*_asset_identity_fields(asset.name, asset.serial),
             *_metadata_fields(asset)]
         return form("Book and Tax Details" if advanced else "Edit Asset Details",
             "property.advanced" if advanced else "property.edit", fields,
@@ -901,16 +976,31 @@ def action_bulk(session, values, context):
 def action_unregister(session, values, context):
     registry = session.service.property
     identity = int(context["asset"])
+    event = int(context["event"])
     if not values:
-        name = registry.snapshot(identity).asset.name
-        return form("Remove Asset Registration", "property.unregister",
-            [field("confirm", "Remove the asset record and its details", False, kind="toggle")],
-            detail=f"{name} · All ledger entries and attachments will remain. Review the unassigned balance afterward.",
-            button="Remove Registration", context=_form_context(context))
-    if values.get("confirm") is not True:
-        raise ValueError("Confirm that you want to remove this registration.")
+        with session.database.connection.read_snapshot():
+            snapshot = registry.snapshot(identity)
+            registry.check_registration_removal(snapshot, event)
+            fields = []
+            detail = f"Remove {snapshot.asset.name} and its details. Any ledger entries and attachments will stay."
+            if registry.registration_postings(snapshot):
+                fields.append(field("delete_postings", "Also delete the linked ledger entries and attachments",
+                    False, kind="toggle"))
+                detail = (f"Remove {snapshot.asset.name} and its details. Ledger entries stay by default. "
+                    "If you delete them, both sides of any linked transfers will be removed.")
+
+            return {**form("Remove Asset", "property.unregister", fields, detail=detail,
+                button="Remove Asset", context=_form_context(context)), "destructive": True}
+
+    if values.get("_confirmed") is not True:
+        raise ValueError("Confirm that you want to remove this asset.")
+
     with session.edit(asset_revision=context.get("asset_revision")):
-        registry.unregister(identity, int(context["event"]))
+        registry.unregister(identity, event, delete_postings=values.get("delete_postings") is True)
+
+    if context.get("return_to_ledger"):
+        return {"kind": "refresh"}
+
     session.property_view.pop("expanded", None)
     return _register_view(session)
 

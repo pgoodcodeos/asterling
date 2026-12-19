@@ -2,12 +2,35 @@ import AppKit
 import SwiftUI
 
 struct NativeTable: NSViewRepresentable {
+    static let rowHeight: CGFloat = 26
+    static let assetSummaryRowHeight: CGFloat = 42
+
     let data: Object
+    var assetSummaries: [Int: String] {
+        guard let summaries = data["asset_summaries"] as? [String: String] else { return [:] }
+
+        var indexed: [Int: String] = [:]
+        for (key, summary) in summaries {
+            if let id = Int(key), id > 0, !summary.isEmpty { indexed[id] = summary }
+        }
+
+        return indexed
+    }
+
+    var assetRegisterHeight: CGFloat {
+        let rows = (data["rows"] as? [Any])?.count ?? 0
+        let summaries = (data["asset_summaries"] as? [String: String])?.count ?? 0
+        let extraHeight = Self.assetSummaryRowHeight - Self.rowHeight
+        let height = CGFloat(rows) * (Self.rowHeight + 1) + CGFloat(summaries) * extraHeight + 38
+        return min(350, max(100, height))
+    }
+
     var selected: Set<Int> = []
     var focus: Int?
     var savedTransactionID: Int?
     var ledgerStyle = false
     var singleEntrySelection = false
+    var expandedAsset: Int?
     var draftModel: DesktopModel?
     var navigateToDraft = false
     var select: (Set<Int>) -> Void = { _ in }
@@ -26,7 +49,7 @@ struct NativeTable: NSViewRepresentable {
         table.allowsColumnReordering = !ledgerStyle
         table.columnAutoresizingStyle =
             ledgerStyle ? .uniformColumnAutoresizingStyle : .lastColumnOnlyAutoresizingStyle
-        table.rowHeight = 26
+        table.rowHeight = Self.rowHeight
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         table.target = context.coordinator
@@ -68,6 +91,7 @@ struct NativeTable: NSViewRepresentable {
 
         let coordinator = context.coordinator
         let previousSavedID = coordinator.parent.savedTransactionID
+        let disclosureChanged = coordinator.parent.expandedAsset != expandedAsset
         coordinator.parent = self
         coordinator.updating = true
         defer { coordinator.updating = false }
@@ -75,6 +99,7 @@ struct NativeTable: NSViewRepresentable {
         let headers = data["headers"] as? [String] ?? []
         let rows = data["rows"] as? [[String]] ?? []
         let ids = (data["ids"] as? [Any] ?? []).map { $0 as? Int }
+        let summaries = assetSummaries
 
         let details = (data["details"] as? [Object] ?? []).map(LedgerDetails.init)
         let account = draftModel?.account
@@ -98,12 +123,14 @@ struct NativeTable: NSViewRepresentable {
         let rowsChanged = coordinator.rows != rows
         let reload =
             headersChanged || rowsChanged || coordinator.ids != ids || coordinator.draftAccount != draftAccount
-            || coordinator.details != details || editingChanged
+            || coordinator.details != details || coordinator.assetSummaries != summaries || editingChanged
+            || disclosureChanged
         if reload {
             let origin = scroll.contentView.bounds.origin
             coordinator.rows = rows
             coordinator.ids = ids
             coordinator.details = details
+            coordinator.assetSummaries = summaries
             coordinator.draftAccount = draftAccount
             coordinator.editing = editing
             table.reloadData()
@@ -164,6 +191,10 @@ struct NativeTable: NSViewRepresentable {
             case "Date", "Issued", "Due": column.width = 108
             case "Payee", "Category / Labels", "Customer / Vendor", "Description": column.width = 180
             case "Memo": column.width = 220
+            case "Asset / Event": column.width = 190
+            case "Status / Memo": column.width = 170
+            case "Date / Latest activity": column.width = 140
+            case "Book Value", "Cost / Amount": column.width = 100
             default: column.width = Self.moneyHeaders.contains(title) ? 108 : 132
             }
 
@@ -207,11 +238,15 @@ struct NativeTable: NSViewRepresentable {
     ]
 
     final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
+        private static let assetRowTopInset: CGFloat = 5
+        private static let assetRowTextInset: CGFloat = 3
+
         var parent: NativeTable
         var headers: [String] = []
         var rows: [[String]] = []
         var ids: [Int?] = []
         var details: [LedgerDetails] = []
+        var assetSummaries: [Int: String]
         var updating = false
         var focus: Int?
         var draftAccount: Int?
@@ -226,13 +261,22 @@ struct NativeTable: NSViewRepresentable {
 
         @MainActor init(_ parent: NativeTable) {
             self.parent = parent
+            assetSummaries = parent.assetSummaries
             draftFocusRequest = parent.draftModel?.draftFocusRequest ?? 0
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count + (draftAccount == nil ? 0 : 1) }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            draftAccount == nil ? tableView.rowHeight : QuickEntry.lineHeight * 2
+            if draftAccount != nil { return QuickEntry.lineHeight * 2 }
+
+            return assetSummary(at: row) == nil ? tableView.rowHeight : NativeTable.assetSummaryRowHeight
+        }
+
+        private func assetSummary(at row: Int) -> String? {
+            guard !assetSummaries.isEmpty, ids.indices.contains(row), let id = ids[row] else { return nil }
+
+            return assetSummaries[id]
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -310,9 +354,16 @@ struct NativeTable: NSViewRepresentable {
             else { return nil }
 
             let id = tableColumn.identifier
+            let text = rows[row][column]
+            let summary = assetSummary(at: row)
+            if column == 0, parent.data["action"] as? String == "property.toggle",
+                ids.indices.contains(row), let asset = ids[row], asset > 0
+            {
+                return assetCell(text, asset: asset, summary: summary)
+            }
+
             let label =
                 tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? NSTextField(labelWithString: "")
-            let text = rows[row][column]
             label.identifier = id
             label.stringValue = text
             label.toolTip = text
@@ -331,8 +382,76 @@ struct NativeTable: NSViewRepresentable {
                 label.textColor = .labelColor
             }
 
+            return summary == nil ? label : topAlignedCell(label)
+        }
+
+        private func assetCell(_ name: String, asset: Int, summary: String?) -> NSView {
+            let expanded = parent.expandedAsset == asset
+            let action = "\(expanded ? "Collapse" : "Expand") \(name) history"
+            let arrow = NSButton(title: "", target: self, action: #selector(toggleAsset(_:)))
+            arrow.image = NSImage(systemSymbolName: expanded ? "chevron.down" : "chevron.right",
+                accessibilityDescription: nil)
+            arrow.imagePosition = .imageOnly
+            arrow.isBordered = false
+            arrow.setAccessibilityLabel(action)
+            arrow.toolTip = action
+            arrow.tag = asset
+
+            let cell = NSView()
+            let title = assetLabel(name, size: 12, color: .labelColor)
+            arrow.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(arrow)
+            cell.addSubview(title)
+            NSLayoutConstraint.activate([
+                arrow.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+                arrow.widthAnchor.constraint(equalToConstant: 20),
+                arrow.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+                title.leadingAnchor.constraint(equalTo: arrow.trailingAnchor, constant: 4),
+                title.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -Self.assetRowTextInset),
+            ])
+
+            if let summary {
+                let subtitle = assetLabel(summary, size: 11, color: .secondaryLabelColor)
+                cell.addSubview(subtitle)
+                NSLayoutConstraint.activate([
+                    title.topAnchor.constraint(equalTo: cell.topAnchor, constant: Self.assetRowTopInset),
+                    subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
+                    subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                    subtitle.trailingAnchor.constraint(equalTo: title.trailingAnchor),
+                ])
+            } else {
+                title.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true
+            }
+
+            return cell
+        }
+
+        private func assetLabel(_ text: String, size: CGFloat, color: NSColor) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.font = .systemFont(ofSize: size)
+            label.textColor = color
+            label.lineBreakMode = .byTruncatingTail
+            label.maximumNumberOfLines = 1
+            label.toolTip = text
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.translatesAutoresizingMaskIntoConstraints = false
             return label
         }
+
+        private func topAlignedCell(_ content: NSView) -> NSView {
+            let cell = NSView()
+            content.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            content.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: Self.assetRowTextInset),
+                content.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -Self.assetRowTextInset),
+                content.topAnchor.constraint(equalTo: cell.topAnchor, constant: Self.assetRowTopInset),
+            ])
+            return cell
+        }
+
+        @objc private func toggleAsset(_ sender: NSButton) { parent.activate(sender.tag) }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updating, let table = notification.object as? NSTableView else { return }

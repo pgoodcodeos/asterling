@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Mapping
 
 from .assets import ASSET_PURCHASE_ACCOUNT_TYPES
+from .database import SQLITE_BATCH_SIZE, id_batches
 from .models import SYSTEM_CATEGORY_NAMES, TANGIBLE_ASSET, Transaction
 from .property_corrections import CorrectionMixin
 from .property_lifecycle import LifecycleMixin
@@ -442,34 +443,72 @@ class PropertyRegister(LifecycleMixin, CorrectionMixin):
                 raise ValueError("The asset has no registered activity on or before that date.")
             return AssetSnapshot.project(_asset(row), events)
 
-    def snapshots(self, as_of: date | None = None) -> tuple[AssetSnapshot, ...]:
+    def snapshots(
+        self, as_of: date | None = None, *, asset_ids: Iterable[int] | None = None,
+    ) -> tuple[AssetSnapshot, ...]:
         connection = self.finance.db.connection
+        batches = ((),) if asset_ids is None else id_batches(asset_ids)
+        cutoff = "day <= ?" if as_of is not None else "1"
+        parameters = (_encode(as_of),) if as_of is not None else ()
+        events = defaultdict(list)
         with connection.read_snapshot():
-            events = defaultdict(list)
-            for row in connection.execute(
-                "SELECT * FROM asset_events WHERE (? IS NULL OR day<=?) ORDER BY asset_id, day, id",
-                (_encode(as_of), _encode(as_of)),
-            ):
-                events[row["asset_id"]].append(_event(row))
-            return tuple(AssetSnapshot.project(_asset(row), tuple(events[row["id"]])) for row in connection.execute(
-                "SELECT * FROM tracked_assets ORDER BY name COLLATE NOCASE, id"
-            ) if row["id"] in events)
+            for batch in batches:
+                scope = f" AND asset_id IN ({', '.join('?' for _ in batch)})" if batch else ""
+                for row in connection.execute(
+                    f"SELECT * FROM asset_events WHERE {cutoff}{scope} ORDER BY asset_id, day, id",
+                    (*parameters, *batch),
+                ):
+                    events[row["asset_id"]].append(_event(row))
+
+            if not events:
+                return ()
+
+            matching = tuple(events) if len(events) <= SQLITE_BATCH_SIZE else ()
+            scope = f" WHERE id IN ({', '.join('?' for _ in matching)})" if matching else ""
+            sql = f"SELECT * FROM tracked_assets{scope} ORDER BY name COLLATE NOCASE, id"
+            assets = connection.execute(sql, matching)
+            return tuple(AssetSnapshot.project(_asset(row), tuple(events[row["id"]])) for row in assets
+                if row["id"] in events)
 
     def for_transaction(self, transaction_id: int) -> tuple[int, ...]:
-        rows = self.finance.db.connection.execute(
-            """WITH selected AS (SELECT id, transfer_group FROM transactions WHERE id=?),
-               linked AS (
-                   SELECT id FROM selected
-                   UNION ALL SELECT peer.id FROM selected JOIN transactions peer USING(transfer_group)
-                   UNION ALL SELECT link.counterpart_id FROM selected s
-                       JOIN split_transfer_links link ON link.transaction_id = s.id
-               )
-               SELECT e.asset_id FROM linked JOIN asset_events e ON e.transaction_id=linked.id
-               UNION
-               SELECT e.asset_id FROM selected s JOIN split_transfer_links link ON link.counterpart_id=s.id
-                   JOIN asset_events e ON e.transaction_id=link.transaction_id
-                       AND (e.split_index IS NULL OR e.split_index=link.position)
-               ORDER BY 1""",
-            (transaction_id,),
-        )
-        return tuple(row[0] for row in rows)
+        return self.for_transactions((transaction_id,))
+
+    def latest_event_day(self, asset_ids: Iterable[int]) -> date | None:
+        connection = self.finance.db.connection
+        latest = ""
+        with connection.read_snapshot():
+            for batch in id_batches(asset_ids):
+                placeholders = ", ".join("?" for _ in batch)
+                result = connection.execute(f"SELECT MAX(day) FROM asset_events WHERE asset_id IN ({placeholders})",
+                    batch).fetchone()[0]
+                latest = max(latest, result or "")
+
+        return date.fromisoformat(latest) if latest else None
+
+    def for_transactions(
+        self, transaction_ids: Iterable[int], *, include_split_family: bool = False,
+    ) -> tuple[int, ...]:
+        """Resolve linked assets, including sibling allocations when reviewing a deletion."""
+        connection = self.finance.db.connection
+        assets = set()
+        with connection.read_snapshot():
+            ids = self.finance._split_family_ids(transaction_ids) if include_split_family else transaction_ids
+            for batch in id_batches(ids):
+                placeholders = ", ".join("?" for _ in batch)
+                rows = connection.execute(
+                    f"""WITH selected AS (SELECT id, transfer_group FROM transactions WHERE id IN ({placeholders})),
+                        linked AS (
+                            SELECT id FROM selected
+                            UNION ALL SELECT peer.id FROM selected JOIN transactions peer USING(transfer_group)
+                            UNION ALL SELECT link.counterpart_id FROM selected s
+                                JOIN split_transfer_links link ON link.transaction_id = s.id
+                        )
+                        SELECT e.asset_id FROM linked JOIN asset_events e ON e.transaction_id=linked.id
+                        UNION
+                        SELECT e.asset_id FROM selected s JOIN split_transfer_links link ON link.counterpart_id=s.id
+                            JOIN asset_events e ON e.transaction_id=link.transaction_id
+                                AND (e.split_index IS NULL OR e.split_index=link.position)""", batch,
+                )
+                assets.update(row[0] for row in rows)
+
+        return tuple(sorted(assets))

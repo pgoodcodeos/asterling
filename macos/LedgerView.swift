@@ -64,8 +64,9 @@ struct LedgerView: View {
         return NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
                 List(selection: Binding(get: { model.sidebarAccount }, set: model.selectSidebarAccount)) {
-                    sidebarHeading("Accounts", expanded: $accountsExpanded, actionTitle: "New Account") {
-                        model.request("ledger.account")
+                    sidebarHeading("Accounts", expanded: $accountsExpanded) {
+                        Button("New Account", systemImage: "plus") { model.request("ledger.account") }
+                            .labelStyle(.titleAndIcon).buttonStyle(.bordered)
                     }
                     if accountsExpanded {
                         ForEach(accountGroups(accountsByType), id: \.type) { group in
@@ -76,45 +77,51 @@ struct LedgerView: View {
                         if !model.equityAccounts.isEmpty {
                             sidebarGroupLabel("Equity")
                             ForEach(model.equityAccounts, id: \.sidebarID) { account in
-                                sidebarAccountRow(account.name, balance: account.balance)
-                                    .help(account.name).tag(account.sidebarID)
+                                SidebarAccountRow(name: account.name, balance: account.balance,
+                                    selected: model.sidebarAccount == account.sidebarID).tag(account.sidebarID)
                             }
                         }
                     }
 
-                    sidebarHeading("Assets", expanded: $assetsExpanded, actionTitle: "New Asset…") {
-                        model.request("property.acquire")
+                    sidebarHeading("Assets", expanded: $assetsExpanded) {
+                        Menu {
+                            Button("New Asset…") { model.request("property.acquire") }
+                            Button("New Asset Account…") {
+                                model.request("ledger.account", context: ["asset_account_only": true])
+                            }
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }.menuStyle(.borderedButton).menuOrder(.fixed).accessibilityLabel("Add to Assets")
+                            .help("Add a tracked asset or an asset account")
                     }
                     if assetsExpanded {
-                        Button(action: openAssetRegister) {
-                            Label("Asset Register", systemImage: "archivebox")
-                        }.buttonStyle(.borderless).help("Browse individual assets across all accounts")
-
-                        sidebarGroupLabel("Asset Accounts")
                         ForEach(Self.assetAccountTypes, id: \.self) { type in
                             if let accounts = accountsByType[type] {
-                                sidebarGroupLabel(type).padding(.leading, 8)
-                                ForEach(accounts, id: \.sidebarID) { accountRow($0, indented: true) }
+                                sidebarGroupLabel(type)
+                                ForEach(accounts, id: \.sidebarID) { accountRow($0) }
                             }
                         }
-                        Button("New Asset Account…") {
-                            model.request("ledger.account", context: ["asset_account_only": true])
-                        }.buttonStyle(.borderless).help("Create a ledger account for tangible or intangible assets")
                     }
                 }.listStyle(.sidebar).disabled(actionsDisabled)
                     .onChange(of: model.sidebarAccount, initial: true) { revealSelectedAccount() }
                     .onChange(of: model.account?.isAssetAccount) { revealSelectedAccount() }
                 Divider()
-                VStack(alignment: .leading, spacing: 7) {
+                Button(action: openAssetRegister) {
+                    Label("Asset Register", systemImage: "archivebox").frame(maxWidth: .infinity, alignment: .leading)
+                }.font(.callout).buttonStyle(.bordered).disabled(actionsDisabled)
+                    .help("Browse tracked assets across all accounts")
+                    .padding(.horizontal, 14).padding(.vertical, 8)
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(model.totals, id: \.0) { title, value in
-                        HStack {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(title)
-                            Spacer()
+                            Spacer(minLength: 0)
                             Text(value).monospacedDigit().minimumScaleFactor(0.8)
-                        }.font(title == "Net worth" ? .system(size: 18, weight: .semibold) : .system(size: 16))
+                        }.fontWeight(title == "Net worth" ? .semibold : .regular)
                             .lineLimit(1)
                     }
-                }.padding(14)
+                }.font(.callout).padding(.horizontal, 14).padding(.vertical, 10)
             }.navigationSplitViewColumnWidth(min: 220, ideal: 254, max: 340)
         } detail: {
             detail
@@ -135,19 +142,27 @@ struct LedgerView: View {
         }
     }
 
-    private func sidebarHeading(_ title: String, expanded: Binding<Bool>, actionTitle: String,
-        action: @escaping () -> Void) -> some View {
-        HStack(spacing: 6) {
-            Button {
-                expanded.wrappedValue.toggle()
-            } label: {
-                Label(title, systemImage: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-            }.buttonStyle(.borderless).fixedSize().accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+    private func sidebarHeading<Action: View>(_ title: String, expanded: Binding<Bool>,
+        @ViewBuilder action: () -> Action) -> some View {
+        let disclosure = Button {
+            expanded.wrappedValue.toggle()
+        } label: {
+            Label(title, systemImage: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                .fontWeight(.semibold).imageScale(.small)
+        }.buttonStyle(.borderless).accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
+        let control = action()
 
-            Spacer(minLength: 0)
-            Button(actionTitle, action: action).buttonStyle(.bordered).controlSize(.small).fixedSize()
-        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                disclosure.fixedSize()
+                Spacer(minLength: 0)
+                control.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                disclosure
+                control
+            }
+        }.font(.callout).controlSize(.small)
     }
 
     private func revealSelectedAccount() {
@@ -159,13 +174,13 @@ struct LedgerView: View {
     }
 
     private func sidebarGroupLabel(_ title: String) -> some View {
-        Text(title).font(.caption).foregroundStyle(.secondary)
+        Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func accountRow(_ account: LedgerAccount, indented: Bool = false) -> some View {
-        sidebarAccountRow(account.archived ? "\(account.name) · Archived" : account.name, balance: account.balance)
-            .padding(.leading, indented ? 8 : 0)
+    private func accountRow(_ account: LedgerAccount) -> some View {
+        SidebarAccountRow(name: account.name, balance: account.balance,
+            selected: model.sidebarAccount == account.sidebarID, archived: account.archived)
             .tag(account.sidebarID).contextMenu {
                 if account.tracksProperty {
                     Button("View Assets…") {
@@ -182,15 +197,7 @@ struct LedgerView: View {
     }
 
     private func openAssetRegister() {
-        assetsExpanded = true
         model.request("property.register", context: ["global_register": true])
-    }
-
-    private func sidebarAccountRow(_ name: String, balance: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(name).font(.system(size: 14, weight: .medium)).lineLimit(1)
-            Text(balance).font(.system(size: 13)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
-        }.padding(.vertical, 4)
     }
 
     private var detail: some View {
@@ -405,6 +412,40 @@ private func ledgerHeader<Actions: View>(
             Text(balance).font(.title3.weight(.semibold)).monospacedDigit()
         }.fixedSize().help(balanceHelp)
         actions()
+    }
+}
+
+struct SidebarAccountRow: View {
+    let name: String
+    let balance: String
+    let selected: Bool
+    var archived = false
+
+    @ScaledMetric(relativeTo: .callout) private var minimumNameWidth = 65.0
+
+    var body: some View {
+        let displayName = archived ? "\(name) · Archived" : name
+        let nameLabel = HStack(spacing: 5) {
+            if archived {
+                Image(systemName: "archivebox").imageScale(.small).accessibilityHidden(true)
+            }
+
+            Text(name).fontWeight(.medium)
+        }.accessibilityLabel(displayName)
+        let balanceLabel = Text(balance).monospacedDigit().foregroundStyle(selected ? .primary : .secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                nameLabel.lineLimit(1)
+                    .frame(minWidth: minimumNameWidth, idealWidth: minimumNameWidth, maxWidth: .infinity,
+                        alignment: .leading)
+                balanceLabel.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                nameLabel.lineLimit(2)
+                balanceLabel.lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }.font(.callout).padding(.vertical, 2).contentShape(Rectangle())
+            .accessibilityElement(children: .combine).help("\(displayName) · \(balance)")
     }
 }
 

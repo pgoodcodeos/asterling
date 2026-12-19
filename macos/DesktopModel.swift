@@ -82,6 +82,8 @@ struct Workflow: Identifiable {
 
     var expandedAsset: Int? { object["expanded_asset"] as? Int }
 
+    var expandedAssetName: String? { object["expanded_asset_name"] as? String }
+
     init(object: Object) {
         let table = object["table"] as? Object
         let rowAction = table?["action"] as? String ?? ""

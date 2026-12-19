@@ -39,6 +39,21 @@ def test_opening_allocations_and_financing(finance):
     assert finance.get_account(loan).balance == -1100
 
 
+def test_scoped_snapshots_keep_the_cutoff_and_name_order_across_batches(finance, monkeypatch):
+    monkeypatch.setattr("asterling_finance.database.SQLITE_BATCH_SIZE", 2)
+    monkeypatch.setattr("asterling_finance.property_register.SQLITE_BATCH_SIZE", 2)
+    register = finance.property
+    last = register.acquire("Zulu", DAY, "opening", 100)
+    first = register.acquire("alpha", DAY, "opening", 100)
+    middle = register.acquire("Beta", DAY, "opening", 100)
+    future = register.acquire("Later", DAY + timedelta(days=1), "opening", 100)
+    register.acquire("Outside the selection", DAY, "opening", 100)
+
+    selected = register.snapshots(DAY, asset_ids=(last, first, middle, future, last))
+    assert [record.asset.id for record in selected] == [first, middle, last]
+    assert register.snapshots(asset_ids=()) == ()
+
+
 def test_split_bulk_is_atomic_and_preserves_the_same_bank_entry(finance):
     register = finance.property
     card = finance.add_account("Card", "Credit Card")
