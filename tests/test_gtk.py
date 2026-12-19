@@ -248,32 +248,83 @@ class GtkTests(unittest.TestCase):
 
     def test_property_register_activates_assets_and_linked_events(self):
         self.app.workflow.show_workflow({
-            "kind": "table", "title": "Asset Register",
-            "table": {"headers": ["Asset / Event"], "rows": [["Camera"], ["Details"], ["Purchase"]],
-                "ids": [5, None, -9], "action": "property.toggle"},
+            "kind": "table", "title": "Asset Register", "expanded_asset": 5,
+            "table": {"headers": ["Asset / Event"], "rows": [["Camera"], ["Acquisition"], ["Note"]],
+                "ids": [5, -9, None], "action": "property.toggle", "asset_summaries": {"5": "Fujifilm X-T5"}},
         })
+        self.settle()
         widgets = list(descendants(self.app.workflow))
         table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
         open_row = next(widget for widget in widgets
-            if isinstance(widget, Gtk.Button) and widget.get_label() == "Expand Asset")
-        self.assertFalse(open_row.get_sensitive())
+            if isinstance(widget, Gtk.Button) and widget.get_label() == "Show in Ledger")
+        self.assertFalse(open_row.get_visible())
+        arrow, = [widget for widget in descendants(table) if isinstance(widget, Gtk.Button)
+            and widget.get_icon_name() == "pan-down-symbolic" and widget.is_visible()]
+        self.assertEqual(arrow.get_icon_name(), "pan-down-symbolic")
 
         selection = table.get_model()
+        summary, = [widget for widget in descendants(table) if isinstance(widget, Gtk.Label)
+            and widget.get_label() == "Fujifilm X-T5" and widget.is_visible()]
+        self.assertIs(summary.get_parent(), next(widget for widget in descendants(table)
+            if isinstance(widget, Gtk.Label) and widget.get_label() == "Camera").get_parent())
+        self.assertEqual(selection.get_n_items(), 3)
         selection.select_item(0, False)
-        open_row.emit("clicked")
+        self.assertFalse(open_row.get_visible())
+        arrow.emit("clicked")
         self.app.request.assert_called_once_with("property.toggle", context={"transaction": 5})
 
         self.app.request.reset_mock()
-        selection.select_item(1, False)
-        self.assertFalse(open_row.get_sensitive())
-        table.emit("activate", 1)
+        selection.select_item(2, False)
+        self.assertFalse(open_row.get_visible())
+        table.emit("activate", 2)
         self.app.request.assert_not_called()
 
-        selection.select_item(2, False)
-        self.assertEqual(open_row.get_label(), "Show in Ledger")
-        self.assertTrue(open_row.get_sensitive())
-        table.emit("activate", 2)
+        selection.select_item(1, False)
+        self.assertTrue(open_row.get_visible())
+        table.emit("activate", 1)
         self.app.request.assert_called_once_with("property.toggle", context={"transaction": -9})
+
+    def test_asset_register_scrolls_to_the_selected_asset_after_expanding_it(self):
+        rows = [[f"Asset {index}"] for index in range(1, 81)]
+        self.app.workflow.show_workflow({
+            "kind": "table", "title": "Asset Register", "expanded_asset": 70, "selected_row": 70,
+            "table": {"headers": ["Asset / Event"], "rows": [*rows[:70], ["Acquisition"], *rows[70:]],
+                "ids": [*range(1, 71), -9, *range(71, 81)], "action": "property.toggle",
+                "asset_summaries": {"70": "Camera in the studio"}},
+        })
+        self.settle()
+        table = next(widget for widget in descendants(self.app.workflow) if isinstance(widget, Gtk.ColumnView))
+        self.assertEqual(table.get_model().get_selected_item().identity, 70)
+        self.assertGreater(table.get_vadjustment().get_value(), 0)
+
+    def test_asset_register_groups_actions_for_the_expanded_asset(self):
+        context = {"asset": 5, "from_register": True}
+        self.app.workflow.show_workflow({
+            "kind": "table", "title": "Asset Register", "expanded_asset": 5, "expanded_asset_name": "Camera",
+            "selected_row": 5,
+            "table": {"headers": ["Asset / Event"], "rows": [["Camera"], ["Purchase"], ["Desk"]],
+                "ids": [5, -9, 7], "action": "property.toggle"},
+            "buttons": [
+                {"title": "Edit Details…", "action": "property.edit", "context": context, "section": 0},
+                {"title": "Record Activity…", "action": "property.activity", "context": context, "section": 1},
+                {"title": "Dispose of Asset…", "action": "property.dispose", "context": context, "section": 2},
+            ],
+        })
+        widgets = list(descendants(self.app.workflow))
+        table = next(widget for widget in widgets if isinstance(widget, Gtk.ColumnView))
+        menu = next(widget for widget in widgets if isinstance(widget, Gtk.MenuButton))
+        model = menu.get_menu_model()
+        self.assertEqual(model.get_n_items(), 2)
+        self.assertTrue(menu.is_visible())
+        self.assertTrue(menu.activate_action("asset.command-0", None))
+        self.app.request.assert_called_once_with("property.edit", context=context)
+
+        table.get_model().select_item(2, False)
+        self.assertFalse(menu.is_visible())
+        table.get_model().select_item(1, False)
+        self.assertFalse(menu.is_visible())
+        table.get_model().select_item(0, False)
+        self.assertTrue(menu.is_visible())
 
     def test_asset_register_transactions_navigate_to_the_latest_ledger(self):
         window, session = self.app.window, self.app.session
@@ -311,24 +362,34 @@ class GtkTests(unittest.TestCase):
         self.assertTrue(window.accounts_toggle.get_active())
         self.assertFalse(window.assets_toggle.get_active())
         self.assertEqual(window.account_rows[self.app.account].sidebar_section, "accounts")
+        self.assertIs(window.sidebar_asset_register.get_parent(), window.sidebar)
+        self.assertTrue(window.sidebar_asset_register.get_next_sibling().has_css_class("sidebar-summary"))
 
-        window.sidebar_new_asset.emit("clicked")
-        self.app.request.assert_called_once_with("property.acquire", context={})
-        self.app.request.reset_mock()
-
-        window.assets_toggle.set_active(True)
-        window.new_asset_account.emit("clicked")
-        self.app.request.assert_called_once_with("ledger.account", context={"asset_account_only": True})
-        self.app.request.reset_mock()
-        window.assets_toggle.set_active(False)
+        create = dict(menu_leaves(window.sidebar_asset_add.get_menu_model()))
+        self.assertEqual(list(create), ["New Asset…", "New Asset Account…"])
+        for title, action, context in (("New Asset…", "property.acquire", {}),
+            ("New Asset Account…", "ledger.account", {"asset_account_only": True})):
+            self.assertTrue(window.sidebar_asset_add.activate_action(create[title], None))
+            self.app.request.assert_called_once_with(action, context=context)
+            self.assertFalse(window.assets_toggle.get_active())
+            self.app.request.reset_mock()
 
         self.open_workflow("ledger.account", asset_account_only=True)
-        equipment = self.submit_workflow(name="Equipment", type="Tangible Asset")["account"]
+        name = "Computer Equipment and Office Displays"
+        equipment = self.submit_workflow(name=name, type="Tangible Asset", balance="1234567.89")["account"]
         self.assertEqual(self.app.account, equipment)
         self.assertTrue(window.assets_toggle.get_active())
-        self.assertEqual(window.account_rows[equipment].sidebar_section, "assets")
-        self.assertIs(window.accounts.get_selected_row(), window.account_rows[equipment])
+        row = window.account_rows[equipment]
+        self.assertEqual(row.sidebar_section, "assets")
+        self.assertIs(window.accounts.get_selected_row(), row)
+        self.assertEqual(row.get_child().get_orientation(), Gtk.Orientation.HORIZONTAL)
+        self.assertEqual(row.name_label.get_tooltip_text(), name)
+        self.assertEqual(row.balance_label.get_text(), "$1,234,567.89")
         self.assertTrue(window.account_assets.get_visible())
+        window.assets_toggle.set_active(False)
+        self.assertFalse(window.account_rows[equipment].get_child_visible())
+        self.assertTrue(window.sidebar_asset_register.get_visible())
+        self.assertTrue(window.sidebar_asset_register.get_child_visible())
         for control, action, context in (
             (window.asset_register, "property.register", {"global_register": True}),
             (window.sidebar_asset_register, "property.register", {"global_register": True}),
@@ -339,10 +400,11 @@ class GtkTests(unittest.TestCase):
                 self.assertTrue(control.get_sensitive())
                 self.assertTrue(control.activate_action(control.get_action_name(), None))
                 self.app.request.assert_called_once_with(action, context=context)
+                self.assertFalse(window.assets_toggle.get_active())
                 self.app.request.reset_mock()
 
         window.set_busy(True)
-        for control in (window.asset_register, window.new_asset, window.account_assets):
+        for control in (window.asset_register, window.sidebar_asset_register, window.new_asset, window.account_assets):
             self.assertFalse(control.get_sensitive())
 
     def test_reconciliation_submit_requires_balanced_selection(self):
@@ -1123,6 +1185,9 @@ class GtkTests(unittest.TestCase):
         window.present()
         self.settle()
         self.assertTrue(window.archived_note.get_visible())
+        row = window.account_rows[account]
+        self.assertTrue(row.archive_icon.get_visible())
+        self.assertEqual(row.name_label.get_tooltip_text(), "Checking · Archived")
         self.assertFalse(window.transaction_form.get_enabled())
         self.assertIsNone(window.table.quick)
         self.assertTrue(window._popup_account_menu(window.account_rows[account], 20, 15))
@@ -1135,6 +1200,7 @@ class GtkTests(unittest.TestCase):
         self.open_workflow("ledger.archive", account=account, restore=True)
         self.submit_workflow()
         self.assertFalse(window.archived_note.get_visible())
+        self.assertFalse(window.account_rows[account].archive_icon.get_visible())
         self.assertTrue(window.transaction_form.get_enabled())
 
     def test_dashboard_refresh_reuses_status_choices_and_preserves_the_active_filter(self):

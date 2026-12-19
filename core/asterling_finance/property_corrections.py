@@ -2,23 +2,22 @@
 
 from __future__ import annotations
 
+from .models import Transaction
 from .property_models import DISPOSALS, AssetSnapshot, Event
 
 
 class CorrectionMixin:
-    def unregister(self, asset_id: int, event_id: int) -> None:
-        """Undo a mistaken acquisition allocation, leaving all ledger entries intact."""
+    def unregister(self, asset_id: int, event_id: int, *, delete_postings: bool = False) -> None:
+        """Remove a registration and, on request, its dedicated ledger postings."""
         connection = self.finance.db.connection
         with connection.atomic():
             snapshot = self.snapshot(asset_id)
             events = snapshot.events
-            if events[-1].id != event_id or not self._is_registration(events):
-                raise ValueError("Correct subsequent activity before removing an acquisition allocation.")
-            if self._is_locked(events[0]):
-                raise ValueError("Reopen the locked accounting period before removing this allocation.")
-            transactions = [e.transaction_id for e in events if e.transaction_id is not None]
-            if transactions and self.finance._contains_reconciled_transaction(transactions, include_transfers=True):
-                raise ValueError("Undo the account reconciliation before removing this allocation.")
+            transactions = self.check_registration_removal(snapshot, event_id)
+            postings = self.registration_postings(snapshot) if delete_postings else ()
+            if delete_postings and not postings:
+                raise ValueError("These ledger entries can’t be removed with the asset. Remove the registration first.")
+
             details = f"Removed registration for {snapshot.asset.name!r}. " + "; ".join(
                 f"{event.kind} #{event.id}: {event.amount} cents, account {event.account_id}, "
                 f"transaction {event.transaction_id}, split {event.split_index}"
@@ -26,11 +25,89 @@ class CorrectionMixin:
             )
             connection.execute("DELETE FROM asset_events WHERE asset_id = ?", (asset_id,))
             connection.execute("DELETE FROM tracked_assets WHERE id = ?", (asset_id,))
+            if postings:
+                self.finance.delete_transactions(postings)
+
+            ledger_details = f"deleted: {list(postings)}" if postings else f"retained: {transactions}"
             connection.execute(
                 """INSERT INTO accounting_change_history (action, entity, entity_id, accounting_date, details)
                    VALUES ('CORRECT', 'tracked_asset', ?, ?, ?)""",
-                (str(asset_id), events[0].day.isoformat(), f"{details}. Ledger entries retained: {transactions}"),
+                (str(asset_id), events[0].day.isoformat(), f"{details}. Ledger entries {ledger_details}"),
             )
+
+    def check_registration_removal(self, snapshot: AssetSnapshot, event_id: int) -> list[int]:
+        """Check whether the registration can be removed and return its posting references."""
+        events = snapshot.events
+        if events[-1].id != event_id or not self._is_registration(events):
+            raise ValueError("Correct subsequent activity before removing an acquisition allocation.")
+        if self._is_locked(events[0]):
+            raise ValueError("Reopen the locked accounting period before removing this allocation.")
+
+        transactions = [event.transaction_id for event in events if event.transaction_id is not None]
+        if transactions and self.finance._contains_reconciled_transaction(transactions, include_transfers=True):
+            raise ValueError("Undo the account reconciliation before removing this allocation.")
+
+        return transactions
+
+    def registration_postings(self, snapshot: AssetSnapshot) -> tuple[int, ...]:
+        """Return acquisition postings that can be removed together without deleting another allocation."""
+        if not self._is_registration(snapshot.events) or snapshot.asset.method in {"opening", "existing"}:
+            return ()
+
+        transactions = set()
+        for event in snapshot.events:
+            identity = event.transaction_id
+            if identity is None:
+                continue
+
+            posting = self.finance.get_transaction(identity)
+            if event.split_index is None:
+                if abs(posting.amount) != event.amount or posting.split_categories:
+                    return ()
+            elif not self._is_owner_paid_expense(snapshot, event, posting):
+                return ()
+
+            if self._has_other_allocations(identity, event.id):
+                return ()
+
+            transactions.add(identity)
+            if posting.transfer_group is not None:
+                peers = self.finance.db.connection.execute(
+                    """SELECT id, account_id, amount, transaction_state, EXISTS (
+                           SELECT 1 FROM accounting_periods p
+                           WHERE p.status = 'locked' AND transaction_date <= p.end_date
+                       ) AS locked FROM transactions WHERE transfer_group = ? AND id != ? LIMIT 2""",
+                    (posting.transfer_group, identity),
+                ).fetchall()
+                if len(peers) != 1:
+                    return ()
+
+                peer, = peers
+                if (peer["account_id"] == posting.account_id or peer["amount"] != -posting.amount
+                    or peer["transaction_state"] != "posted" or peer["locked"]):
+                    return ()
+
+                transactions.add(peer["id"])
+
+        if self.finance.has_split_counterparts(transactions) or self.finance.protected_posting_kinds(transactions):
+            return ()
+
+        return tuple(sorted(transactions))
+
+    def _is_owner_paid_expense(self, snapshot: AssetSnapshot, event: Event, posting: Transaction) -> bool:
+        if (snapshot.asset.method != "owner_paid" or snapshot.asset.treatment != "expensed"
+            or event.split_index != 0 or posting.amount != 0
+            or self.finance.get_account(posting.account_id).business_role != "owner_reimbursements"):
+            return False
+
+        splits = self.finance.transaction_splits(posting.id)
+        if len(splits) != 2 or any(split.account_id is not None for split in splits):
+            return False
+
+        expense, funding = splits
+        return (expense.amount == -event.amount and funding.amount == event.amount
+            and any(name == funding.category and role == "owner_equity"
+                for _, name, role in self.finance.business.category_roles()))
 
     def correct_last_event(self, asset_id: int, event_id: int, *, delete_transaction: bool = False) -> int | None:
         """Remove the selected latest event and return its former transaction ID, if any."""

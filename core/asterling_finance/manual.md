@@ -138,28 +138,35 @@ Posted documents and payments are protected from ordinary edits and deletion. Us
 
 ## Track noncash assets
 
-Expand **Assets** in the sidebar and choose **New Asset Account** under **Asset Accounts**. You can also use **Accounts → Assets → New Asset Account**. Choose **Tangible Asset** for equipment, vehicles, or real estate, and **Intangible Asset** for assets such as domain names.
+Open **Add** next to **Assets** in the sidebar and choose **New Asset Account**. You can also use **Accounts → Assets → New Asset Account**. Choose **Tangible Asset** for equipment, vehicles, or real estate, and **Intangible Asset** for assets such as domain names.
 
 An account can hold several items. For example, use one **Computers** account and give each computer its own record in the Asset Register. Start with a zero opening balance when you plan to record the purchases or contributions yourself.
 
 ## Track individual property
 
-Choose **New Asset** next to **Assets** in the sidebar or in the toolbar. Select a tangible asset account to capitalize a purchase. To expense it, leave **Asset account** blank and choose an expense category. Expensed items stay in the register with zero book value. Use **Classification** to group items across accounts. You can also save serial numbers, locations, warranty dates, and supporting documents.
+Choose **Add → New Asset** next to **Assets** in the sidebar, or choose **New Asset** in the toolbar. For a purchase, **How to record the cost** offers two choices.
+
+- **Capitalize in Computers**, for example, adds the cost to the Computers asset account. The item has a book value you can depreciate.
+- **Expense purchase · no asset account** records the cost in an expense category. The item stays in the Asset Register at zero book value.
+
+Enter **Serial number** below **Asset name** when you have one. Use **Classification** to group items across accounts. You can also save locations, warranty dates, and supporting documents.
 
 - **Purchase** uses **Acquisition date** for the ledger entry. For a down payment and loan, choose **Purchase with multiple funding sources**. Enter up to three amounts that add up to the price. Record later loan payments separately.
-- In business books, use **Owner property contribution** for an item the owner contributes, or **Owner-paid purchase** when the owner paid a business cost without expecting reimbursement. Choose the matching equity account.
+- If the owner buys a computer for the business with personal funds and covers the cost, choose **Owner-paid purchase** and select the owner’s equity account. Capitalize or expense it according to the business’s accounting policy. Use **Owner property contribution** for a computer the owner already owned and is transferring to the business. For an expense the business will reimburse, use **Transactions → Record Owner-Paid Expense** and select **Owner will be reimbursed**.
 - For **Previously owned property**, include the item’s net book value in the account opening balance. Enter its original acquisition date, then its gross book cost and accumulated depreciation as of opening. ASterling allocates part of the opening balance without posting a payment. Leave unknown historical cost and tax details blank.
 - For a purchase already posted, choose **Transactions → Assets → Record as Asset**. The asset uses the ledger entry’s date. If the receipt covers multiple items, split the payment first and send capitalized lines to the appropriate asset accounts. Choose a line before entering the asset details, or use **Link Multiple Assets** to name several lines at once. Leave unrelated lines blank. A partially linked line stays in business review until it is fully allocated or the category has a reporting role.
 
-Open **Asset Register** from the toolbar, the sidebar, or **Accounts → Assets → Asset Register**. To see one account’s items, select a tangible asset account and choose **View Tracked Assets**. Use **Account Transactions** to return to its ledger or **All Assets** to see the full register.
+Open **Asset Register** above the totals in the sidebar, from the toolbar, or from **Accounts → Assets → Asset Register**. To see one account’s items, select a tangible asset account and choose **View Tracked Assets**. Use **Account Transactions** to return to its ledger or **All Assets** to see the full register.
 
-Double-click an item to expand or collapse its history, or select it and choose **Expand Asset** or **Collapse Asset**. Use **Show in Ledger** on a linked event to open its transaction. From a transaction, use **Transactions → Assets → View Related Assets** to see its items. Choose **All Assets** to leave that view.
+Details such as the model and location appear below the asset’s name. Click the arrow or double-click the row to see its dated history. With the expanded item selected, use **Asset Actions** to edit details, preview depreciation, or correct and dispose of the item. Use **Show in Ledger** on a linked event to open its transaction. From a transaction, use **Transactions → Assets → View Related Assets** to see its items. Choose **All Assets** to leave that view.
 
 Use **Filter and Sort** to search, choose an **As of** date, or narrow by treatment, classification, or status. The register shows the account an item belonged to on that date. Fully depreciated and disposed items remain available. **Reset Filters** clears the filters and keeps the account or related assets you opened.
 
 Expand an asset and choose **Record Activity** to see its available actions. Repairs leave book value unchanged. Use **Transactions → Assets → Link Activity to Existing Asset** for a posted payment or refund, and choose the matching line if the form offers allocations. You can add a repair or note dated before disposal when the asset has earlier history.
 
-Use **Remove Registration** to undo a mistaken registration before adding other activity. It keeps the ledger entries and attachments. **Correct Latest Event** can keep the ledger entry for a repair or improvement. Linked depreciation, impairment, transfers, capitalized refunds, and disposals require removing the posting too. Check its attachments before confirming. Reconciled entries, locked periods, and linked trade-ins can limit corrections.
+If deleting a transaction opens **Linked Asset Activity**, choose **View Linked Assets** to find the records to correct. For a mistaken acquisition with no later activity, choose **Remove Asset** from the dialog or from **Asset Actions**. Ledger entries and attachments stay by default. If the entries belong solely to the acquisition, you can choose to delete them too, including both sides of a transfer. Shared entries and their attachments stay.
+
+For later activity, use **Correct Latest Event**. You can keep the ledger entry for a repair or improvement. Linked depreciation, impairment, transfers, capitalized refunds, and disposals require removing the posting too. Reconciled entries, locked periods, and linked trade-ins can limit corrections.
 
 ## Depreciate or dispose of tracked property
 
@@ -186,7 +193,7 @@ In personal books, use **Add Existing Asset** or **Remove Asset** under Record A
 
 Choose **Transactions → Assets → Record Asset Activity** to buy, sell, write off, depreciate, amortize, contribute, or withdraw an asset. A purchase links the asset to the payment account. For a sale, enter the proceeds and the book value sold. Leave the book value blank to remove the entire posted balance. Any difference between the proceeds and the book value appears as a non-operating gain or loss in business Profit & Loss. A write-off or noncash draw can also remove a specified portion of the balance. Enter depreciation and amortization as manual reductions. These count as operating expenses in business Profit & Loss.
 
-In business books, choose Transactions → Record Owner Contribution. Choose Capitalize as an asset when the business is recognizing property, such as a computer or the rights to a transferred domain name. The value entered increases the asset and appears under Non-Cash Contributions in Owner Equity. Choose Record as an expense for a contribution the business is expensing immediately. It appears under Owner-Funded Expenses. For a cost the owner paid personally, such as a routine registrar fee recorded as an expense, use Record Owner-Paid Expense and leave reimbursement off if the owner is funding it. A noncash draw reduces the asset and appears under Non-Cash Owner Draws.
+In business books, choose **Transactions → Record Owner Contribution**. **Capitalize as an asset** adds the value to the chosen account and shows it under **Non-Cash Contributions** in Owner Equity. **Contribute individually tracked property** also creates an Asset Register record for a tangible item. **Record as an expense** posts the value to an expense category and shows it under **Owner-Funded Expenses**. A noncash draw reduces the asset and appears under **Non-Cash Owner Draws**.
 
 Keep the contribution value or purchase price distinct from any optional original acquisition cost, fair market value, or tax basis. Attach documentation to the asset entry. Select either side of a recorded purchase or sale, or select another asset entry, and choose **Transactions → Assets → Asset Transaction Details** to see the book value and edit the supplementary amounts. To correct the amount on a recorded asset transaction, delete it and record it again.
 

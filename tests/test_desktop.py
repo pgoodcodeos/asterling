@@ -1085,20 +1085,32 @@ def test_tracked_asset_register_groups_events_and_reveals_ledger(desktop):
     acquired = date.today()
     purchase = desktop.service.add_transaction(bank, acquired, "Laptop", -2_500, "Equipment")
     link = open_form(desktop, "property.acquire", link=True, transaction=purchase, account=bank)
-    register = submit(desktop, link, asset_account=str(equipment), classification="Computers")
+    register = submit(desktop, link, name="Laptop\nLoaner", asset_account=str(equipment), classification="Computers",
+        description="Portable\ncomputer", manufacturer="Dell", model="Latitude", notes="Internal equipment notes")
     asset = next(identity for identity in register["table"]["ids"] if identity and identity > 0)
     assert register["title"] == "Computers · Assets"
     assert register["table"]["headers"][:3] == ["Asset / Event", "Book Value", "Account"]
     assert register["table"]["rows"][0][1:3] == ["$25.00", "Computers"]
-    assert any(row[0].strip() == "Acquisition" for row in register["table"]["rows"])
+    assert [row[0].strip() for row in register["table"]["rows"]] == ["Laptop Loaner", "Acquisition"]
+    assert register["table"]["asset_summaries"] == {str(asset): "Portable computer · Dell Latitude"}
     assert desktop.service.get_account(bank).balance == 7_500
 
     collapsed = dispatch(desktop, "property.toggle", transaction=asset)
     assert collapsed["table"]["ids"] == [asset]
+    assert collapsed["table"]["asset_summaries"] == register["table"]["asset_summaries"]
     assert collapsed["selected_row"] == asset
     assert collapsed["expanded_asset"] is None
+    assert collapsed["expanded_asset_name"] is None
     expanded = dispatch(desktop, "property.toggle", transaction=asset)
     assert expanded["selected_row"] == expanded["expanded_asset"] == asset
+    assert expanded["expanded_asset_name"] == "Laptop Loaner"
+    sections = {item["action"]: item["section"] for item in expanded["buttons"] if "section" in item}
+    assert sections == {"property.edit": 0, "property.advanced": 0, "property.activity": 1, "property.dispose": 2,
+        "property.unregister": 2}
+    edit = open_form(desktop, "property.edit", asset=asset)
+    fields = {item["key"]: item["value"] for item in edit["fields"]}
+    assert fields["name"] == "Laptop\nLoaner"
+    assert fields["notes"] == "Internal equipment notes"
     transaction_row = next(identity for identity in expanded["table"]["ids"] if identity and identity < 0)
     ledger = dispatch(desktop, "property.toggle", transaction=transaction_row)
     event = desktop.service.property.snapshot(asset).events[0]
@@ -1122,6 +1134,112 @@ def test_tracked_asset_register_groups_events_and_reveals_ledger(desktop):
     assert restored["detail"] == related["detail"]
 
 
+def test_delete_asset_transfer_offers_link_and_can_remove_the_purchase(desktop, tmp_path):
+    bank = add_account(desktop, "Checking", "100")
+    equipment = add_account(desktop, "Computers", kind="Tangible Asset")
+    service = desktop.service
+    asset = service.property.acquire("Laptop", date.today(), "purchase", 2_500,
+        account_id=equipment, settlement_account_id=bank)
+    payment, = service.transactions(bank)
+    receipt = tmp_path / "receipt.txt"
+    receipt.write_text("Laptop receipt")
+    service.add_attachment(payment.id, receipt)
+
+    warning = dispatch(desktop, "ledger.delete_transactions", selected=[payment.id], account=bank)
+    assert warning["kind"] == "notice"
+    assert warning["title"] == "Linked Asset Activity"
+    review, remove = warning["buttons"]
+    assert review["title"] == "View Linked Assets"
+    related = dispatch(desktop, review["action"], **review["context"])
+    assert related["expanded_asset"] == asset
+    assert related["expanded_asset_name"] == "Laptop"
+
+    form = open_form(desktop, remove["action"], **remove["context"])
+    assert form["title"] == "Remove Asset"
+    assert form["destructive"] is True
+    assert {item["key"]: item["value"] for item in form["fields"]} == {"delete_postings": False}
+    assert submit(desktop, form, delete_postings=True)["kind"] == "refresh"
+    assert not service.property.snapshots()
+    assert not service.transactions(bank) and not service.transactions(equipment)
+    assert not service.list_attachments(payment.id)
+    assert service.get_account(bank).balance == 10_000
+    assert service.get_account(equipment).balance == 0
+
+    dispatch(desktop, "files.undo")
+    assert desktop.service.property.snapshot(asset).asset.name == "Laptop"
+    assert desktop.service.get_account(bank).balance == 7_500
+    assert desktop.service.get_account(equipment).balance == 2_500
+    assert desktop.service.list_attachments(payment.id)[0].file_name == "receipt.txt"
+
+
+def test_delete_split_counterpart_links_to_assets_on_the_shared_receipt(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    equipment = add_account(desktop, "Computers", kind="Tangible Asset")
+    service = desktop.service
+    purchase = service.add_transaction(bank, date.today(), "Supplies store", -3_000, "Office Supplies")
+    service.set_transaction_splits(purchase, (
+        TransactionSplit("Office Supplies", -1_000), TransactionSplit("Transfer", -2_000, equipment)))
+    _, unrelated = service.transaction_splits(purchase)
+    asset = service.property.acquire("Lamp", date.today(), "purchase", 1_000,
+        transaction_id=purchase, split_index=0)
+
+    assert service.property.for_transaction(unrelated.counterpart_id) == ()
+    warning = dispatch(desktop, "ledger.delete_transactions", selected=[unrelated.counterpart_id])
+    review, remove = warning["buttons"]
+    assert dispatch(desktop, review["action"], **review["context"])["expanded_asset"] == asset
+    form = open_form(desktop, remove["action"], **remove["context"])
+    assert not form["fields"]
+    with raises(ValueError, match="can’t be removed with the asset"):
+        submit(desktop, form, delete_postings=True)
+
+    assert service.property.snapshot(asset).asset.name == "Lamp"
+    submit(desktop, form)
+    assert not service.property.snapshots()
+    assert service.transaction_splits(purchase)[1] == unrelated
+    assert service.get_account(bank).balance == 7_000
+    assert service.get_account(equipment).balance == 2_000
+
+
+def test_delete_confirmation_cannot_delete_a_reused_transaction_id(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    service = desktop.service
+    when = date.today()
+    original = service.add_transaction(bank, when, "Original", -1_000, "Supplies")
+    confirmation = open_form(desktop, "ledger.delete_transactions", selected=[original])
+    with desktop.edit():
+        service.delete_transaction(original)
+        replacement = service.add_transaction(bank, when, "Replacement", -2_000, "Supplies")
+
+    assert replacement == original
+    with raises(ValueError, match="book changed while this form was open"):
+        submit(desktop, confirmation)
+
+    assert service.get_transaction(replacement).payee == "Replacement"
+    submit(desktop, open_form(desktop, "ledger.delete_transactions", selected=[replacement]))
+    assert not service.transactions(bank)
+
+
+def test_bulk_delete_review_shows_linked_assets_and_their_later_activity(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    service = desktop.service
+    registry = service.property
+    today = date.today()
+    first, second, unrelated = [registry.acquire(name, today, "purchase", 2_500, settlement_account_id=bank,
+        category="Supplies") for name in ("Camera", "Tripod", "Microphone")]
+    selected = [registry.snapshot(asset).events[0].transaction_id for asset in (first, second)]
+    tomorrow = today + timedelta(days=1)
+    registry.activity(second, tomorrow, "note", memo="Later note")
+
+    warning = dispatch(desktop, "ledger.delete_transactions", selected=selected)
+    review, = warning["buttons"]
+    related = dispatch(desktop, review["action"], **review["context"])
+    assert set(related["table"]["ids"]) == {first, second}
+    assert unrelated not in related["table"]["ids"]
+    expanded = dispatch(desktop, "property.toggle", transaction=second)
+    assert any(row[3] == "Later note" and row[4] == str(tomorrow) for row in expanded["table"]["rows"])
+    assert len(service.transactions(bank)) == 3
+
+
 def test_new_asset_in_empty_book_offers_only_available_methods(desktop):
     empty = dispatch(desktop, "property.register", global_register=True)
     assert "No tracked assets" in empty["detail"]
@@ -1129,6 +1247,89 @@ def test_new_asset_in_empty_book_offers_only_available_methods(desktop):
     setup = open_form(desktop, new_asset["action"], **new_asset["context"])
     assert "first create a payment account" in setup["detail"]
     assert setup["fields"][0]["options"] == [{"value": "opening", "label": "Previously owned property"}]
+
+
+def test_owner_paid_purchase_distinguishes_capitalization_from_expensing(desktop):
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    bank = add_account(desktop, "Checking", "300")
+    computers = add_account(desktop, "Computers", kind="Tangible Asset")
+    service = desktop.service
+    equity = service.business.save_equity_account("Partner Capital")
+    service.add_category("Equipment Expense")
+    category = next(key for key, name, _ in service.business.category_roles() if name == "Equipment Expense")
+    service.business.set_category_roles({category: "expense"})
+
+    setup = open_form(desktop, "property.acquire", equity=equity)
+    owner_paid = submit(desktop, setup, method="owner_paid")
+    fields = {spec["key"]: spec for spec in owner_paid["fields"]}
+    assert list(fields)[:2] == ["name", "serial"]
+    assert "visible_when" not in fields["serial"]
+    treatment = fields["asset_account"]
+    assert treatment["options"] == [{"value": "", "label": "Expense purchase · no asset account"},
+        {"value": str(computers), "label": "Capitalize in Computers"}]
+    assert "zero book value" in treatment["hint"]["messages"][""]
+    assert "book value in Computers" in treatment["hint"]["messages"][str(computers)]
+    expense = fields["category"]
+    assert (expense["visible_when"], expense["visible_value"]) == ("asset_account", "")
+    assert any(option["value"] == "Equipment Expense" for option in expense["options"])
+    assert "settlement" not in fields
+
+    when = date.today()
+    capitalized = submit(desktop, owner_paid, name="Desktop computer", date=str(when), amount="900",
+        asset_account=str(computers), category="Equipment Expense", serial="CAP-1234")
+    asset = service.property.snapshot(capitalized["expanded_asset"])
+    assert (asset.asset.treatment, asset.account_id, asset.book_value) == ("capitalized", computers, 90_000)
+    assert asset.asset.serial == "CAP-1234"
+    assert service.business.profit_and_loss(when, when).summary.net == 0
+
+    owner_paid = submit(desktop, open_form(desktop, "property.acquire", equity=equity), method="owner_paid")
+    expensed = submit(desktop, owner_paid, name="Used laptop", date=str(when), amount="120",
+        category="Equipment Expense", serial="EXP-1234")
+    asset = service.property.snapshot(expensed["expanded_asset"])
+    assert (asset.asset.treatment, asset.account_id, asset.book_value) == ("expensed", None, 0)
+    assert asset.asset.serial == "EXP-1234"
+    assert service.get_account(computers).balance == 90_000
+    assert service.get_account(bank).balance == 30_000
+    balances = {account: balance for account, _, balance in service.business.equity_account_balances()}
+    assert balances[equity] == 102_000
+    assert service.business.profit_and_loss(when, when).summary.net == -12_000
+
+
+def test_owner_paid_purchase_offers_only_supported_treatments(desktop):
+    desktop.service.business.configure("Studio", seed_categories=False)
+    setup = open_form(desktop, "property.acquire")
+    assert "owner_paid" not in {option["value"] for option in setup["fields"][0]["options"]}
+
+    equipment = add_account(desktop, "Equipment", kind="Tangible Asset")
+    owner_paid = submit(desktop, open_form(desktop, "property.acquire"), method="owner_paid")
+    fields = {item["key"]: item for item in owner_paid["fields"]}
+    assert "category" not in fields
+    assert fields["asset_account"]["options"] == [
+        {"value": "", "label": "Choose account"}, {"value": str(equipment), "label": "Capitalize in Equipment"}]
+    response = submit(desktop, owner_paid, asset_account=str(equipment), name="Notebook", amount="100")
+    assert response["expanded_asset_name"] == "Notebook"
+
+
+def test_record_as_asset_describes_the_treatment_of_a_preposted_transfer(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    equipment = add_account(desktop, "Equipment", kind="Tangible Asset")
+    savings = add_account(desktop, "Savings", kind="Savings")
+    service = desktop.service
+    group = service.create_transfer(bank, equipment, date.today(), 2_500)
+    payment = service.transfer_entry_id(group, bank)
+    form = open_form(desktop, "property.acquire", link=True, transaction=payment)
+    treatment = next(item for item in form["fields"] if item["key"] == "asset_account")
+    assert treatment["options"] == [{"value": str(equipment), "label": "Already capitalized in Equipment"}]
+    assert "existing ledger entry" in treatment["hint"]
+    acquired = submit(desktop, form, name="Camera")
+    assert acquired["expanded_asset_name"] == "Camera"
+    assert service.get_account(equipment).balance == 2_500
+    assert service.get_account(bank).balance == 7_500
+
+    cash_transfer = service.create_transfer(bank, savings, date.today(), 1_000)
+    payment = service.transfer_entry_id(cash_transfer, bank)
+    with raises(ValueError, match="Choose a posted addition"):
+        dispatch(desktop, "property.acquire", link=True, transaction=payment)
 
 
 def test_split_asset_workflows_use_the_chosen_allocation(desktop):

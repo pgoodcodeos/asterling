@@ -7,6 +7,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Iterable
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
@@ -41,6 +42,13 @@ PROPERTY_GUARDS = PROPERTY_GUARDS_V3 | {
     "property_split_link_delete", "property_event_locked_insert", "property_event_locked_update",
     "property_event_locked_delete",
 }
+
+
+def id_batches(ids: Iterable[int]) -> Iterable[list[int]]:
+    """Yield sorted, unique IDs in batches for SQLite queries."""
+    ordered = sorted(set(ids))
+    for start in range(0, len(ordered), SQLITE_BATCH_SIZE):
+        yield ordered[start:start + SQLITE_BATCH_SIZE]
 
 
 class DatabaseVersionError(sqlite3.DatabaseError):

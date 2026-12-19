@@ -97,7 +97,13 @@ struct WorkflowView: View {
         workflow.fields.indices.filter { isVisible(workflow.fields[$0]) }
     }
 
-    private var emptyAssetRegister: Bool { workflow.rowAction == "property.toggle" && workflow.actionableRows.isEmpty }
+    private var assetRegister: Bool { workflow.rowAction == "property.toggle" }
+
+    private var emptyAssetRegister: Bool { assetRegister && workflow.actionableRows.isEmpty }
+
+    private var selectedResult: Int? {
+        draft.selected.first.flatMap { workflow.actionableRows.contains($0) ? $0 : nil }
+    }
 
     private var reconciliationDifference: Decimal? {
         guard let field = workflow.fields.first(where: { $0["amounts"] != nil }), let key = field["key"] as? String,
@@ -136,24 +142,11 @@ struct WorkflowView: View {
             }
 
             if !navigationCommands.isEmpty {
-                HStack {
-                    ForEach(navigationCommands) { command in
-                        if command.action == "property.acquire" {
-                            workflowButton(command).buttonStyle(.borderedProminent)
-                                .keyboardShortcut(emptyAssetRegister && command.enabled ? .defaultAction : nil)
-                        } else {
-                            workflowButton(command)
-                        }
-                    }
-                }.disabled(model.busy)
+                assetNavigation.disabled(model.busy)
             }
 
             if let table = workflow.table, !emptyAssetRegister {
-                NativeTable(
-                    data: table, selected: draft.selected, focus: workflow.selectedRow,
-                    singleEntrySelection: workflow.rowAction != nil,
-                    select: { draft.selected = $0 }, activate: openRow
-                ).frame(height: workflow.fields.isEmpty ? 350 : 165)
+                resultTable(table)
             }
 
             if accountForm {
@@ -188,27 +181,105 @@ struct WorkflowView: View {
 
             if let error = model.error { workflowMessage(error, color: .red, maxHeight: 70) }
 
-            VStack(alignment: .leading, spacing: 12) {
-                if workflowCommands.count > 2 {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3)) {
-                        workflowButtons
-                    }
-                }
-
-                HStack {
-                    if workflowCommands.count <= 2 { workflowButtons }
-
-                    Spacer()
-                    if let difference {
-                        Text("Difference " + (difference / 100).formatted(.currency(code: "USD"))).monospacedDigit()
-                            .foregroundStyle(difference == 0 ? Color.secondary : Color.red)
+            if assetRegister {
+                Divider()
+                assetFooter.disabled(model.busy)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    if workflowCommands.count > 2 {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .leading), count: 3)) {
+                            workflowButtons
+                        }
                     }
 
-                    footer(difference: difference)
-                }
-            }.disabled(model.busy)
+                    HStack {
+                        if workflowCommands.count <= 2 { workflowButtons }
+
+                        Spacer()
+                        if let difference {
+                            Text("Difference " + (difference / 100).formatted(.currency(code: "USD"))).monospacedDigit()
+                                .foregroundStyle(difference == 0 ? Color.secondary : Color.red)
+                        }
+
+                        footer(difference: difference)
+                    }
+                }.disabled(model.busy)
+            }
         }.padding(22).frame(width: width).interactiveDismissDisabled(model.busy)
             .onExitCommand(perform: cancel)
+    }
+
+    private var assetNavigation: some View {
+        let scopeActions: Set<String> = ["property.register", "property.transactions"]
+        let registerCommands = navigationCommands.filter { !scopeActions.contains($0.action) }
+        let scopeCommands = navigationCommands.filter { scopeActions.contains($0.action) }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                assetNavigationButtons(registerCommands).fixedSize()
+                Spacer(minLength: 16)
+                assetNavigationButtons(scopeCommands).fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                assetNavigationButtons(registerCommands)
+                assetNavigationButtons(scopeCommands)
+            }
+        }
+    }
+
+    private func assetNavigationButtons(_ commands: [DesktopCommand]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(commands) { command in
+                if command.action == "property.acquire" {
+                    let addAsset = Button(command.title, systemImage: "plus") { invoke(command) }
+                        .labelStyle(.titleAndIcon).disabled(!command.enabled)
+                    if emptyAssetRegister {
+                        addAsset.buttonStyle(.borderedProminent)
+                            .keyboardShortcut(command.enabled ? .defaultAction : nil)
+                    } else {
+                        addAsset.buttonStyle(.bordered)
+                    }
+                } else {
+                    workflowButton(command)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func resultTable(_ data: Object) -> some View {
+        let table = NativeTable(data: data, selected: draft.selected, focus: workflow.selectedRow,
+            singleEntrySelection: workflow.rowAction != nil, expandedAsset: workflow.expandedAsset,
+            select: { draft.selected = $0 }, activate: openRow)
+        if assetRegister {
+            let border = RoundedRectangle(cornerRadius: 8)
+            table.frame(height: table.assetRegisterHeight)
+                .clipShape(border).overlay { border.strokeBorder(.quaternary).allowsHitTesting(false) }
+        } else {
+            table.frame(height: workflow.fields.isEmpty ? 350 : 165)
+        }
+    }
+
+    private var assetFooter: some View {
+        HStack(spacing: 8) {
+            if let id = workflow.expandedAsset, selectedResult == id, let name = workflow.expandedAssetName {
+                let activity = workflowCommands.first { $0.action == "property.activity" }
+                let menuCommands = workflowCommands.filter { $0.action != "property.activity" }
+                let groups = Dictionary(grouping: menuCommands, by: \.section).sorted { $0.key < $1.key }
+                    .map { DesktopMenuSection(id: $0.key, commands: $0.value) }
+                Text(name).font(.callout.weight(.semibold)).lineLimit(1).help(name)
+                if let activity { workflowButton(activity).fixedSize() }
+                if !groups.isEmpty {
+                    Menu("Asset Actions") {
+                        MenuSections(groups: groups, item: workflowButton)
+                    }.menuOrder(.fixed).fixedSize().accessibilityLabel("Asset Actions for \(name)")
+                }
+            }
+
+            Spacer(minLength: 16)
+            Button("Done") { model.dismiss() }.keyboardShortcut(.cancelAction)
+            if let id = selectedResult, id < 0 {
+                Button("Show in Ledger") { openRow(id) }.keyboardShortcut(.defaultAction)
+            }
+        }
     }
 
     private var accountFields: some View {
@@ -267,18 +338,11 @@ struct WorkflowView: View {
     }
 
     private func workflowButton(_ command: DesktopCommand) -> some View {
-        Button(command.title) {
-            if model.workflow?.id == workflow.id { model.invoke(command) }
-        }.disabled(!command.enabled)
+        Button(command.title) { invoke(command) }.disabled(!command.enabled)
     }
 
-    private func assetRowTitle(_ selected: Int?) -> String {
-        if let selected {
-            if selected < 0 { return "Show in Ledger" }
-            if selected == workflow.expandedAsset { return "Collapse Asset" }
-        }
-
-        return "Expand Asset"
+    private func invoke(_ command: DesktopCommand) {
+        if model.workflow?.id == workflow.id { model.invoke(command) }
     }
 
     private func openRow(_ id: Int) {
@@ -315,14 +379,17 @@ struct WorkflowView: View {
     @ViewBuilder private func footer(difference: Decimal?) -> some View {
         if workflow.kind == "form" {
             Button("Cancel", action: cancel).keyboardShortcut(.cancelAction)
-            Button(workflow.object["button"] as? String ?? "Save") {
-                model.request(workflow.action, values: draft.submission, context: workflow.context, submitted: true)
-            }.keyboardShortcut(.defaultAction).disabled(difference.map { $0 != 0 } ?? false)
+            let title = workflow.object["button"] as? String ?? "Save"
+            if workflow.object["destructive"] as? Bool == true {
+                Button(title, role: .destructive, action: submit)
+            } else {
+                Button(title, action: submit).keyboardShortcut(.defaultAction)
+                    .disabled(difference.map { $0 != 0 } ?? false)
+            }
         } else if let action = workflow.rowAction, !workflow.actionableRows.isEmpty {
-            let result = draft.selected.first.flatMap { workflow.actionableRows.contains($0) ? $0 : nil }
+            let result = selectedResult
             let title = switch action {
             case "ledger.reveal": "Show in Ledger"
-            case "property.toggle": assetRowTitle(result)
             case "settlements.reverse": "Reverse Payment…"
             case "billing.tax": "Edit Tax Table…"
             default: "Open Entry"
@@ -332,11 +399,12 @@ struct WorkflowView: View {
                 if let result { openRow(result) }
             }.keyboardShortcut(.defaultAction).disabled(result == nil)
         } else {
-            let canAddAsset = emptyAssetRegister && navigationCommands.contains {
-                $0.action == "property.acquire" && $0.enabled
-            }
-            Button("Done") { model.dismiss() }.keyboardShortcut(canAddAsset ? .cancelAction : .defaultAction)
+            Button("Done") { model.dismiss() }.keyboardShortcut(.defaultAction)
         }
+    }
+
+    private func submit() {
+        model.request(workflow.action, values: draft.submission, context: workflow.context, submitted: true)
     }
 
     @ViewBuilder private func editor(_ field: Object) -> some View {

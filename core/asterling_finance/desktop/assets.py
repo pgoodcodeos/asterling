@@ -54,8 +54,14 @@ def action_owner_contribution(session, values, context):
         if not options:
             raise ValueError("Add a cash, bank, or noncash asset account, or assign the Operating Expense category role.")
 
+        hint = {"field": "treatment", "messages": {
+            "cash": "Adds the contribution to the cash or bank account you choose.",
+            "asset": "Adds the contribution to the book value in the asset account you choose.",
+            "tracked": "Adds book value to a tangible asset account and creates a record in the Asset Register.",
+            "expense": "Records the cost in an expense category and credits the owner’s equity account.",
+        }}
         return form("Record Owner Contribution", "assets.owner_contribution",
-            [field("treatment", "How to record it", options[0]["value"], kind="choice", options=options)],
+            [field("treatment", "How to record it", options[0]["value"], kind="choice", options=options, hint=hint)],
             context=context, button="Continue")
 
     treatment = values["treatment"]

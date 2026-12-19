@@ -187,6 +187,83 @@ import Testing
     #expect(opened == target)
 }
 
+@MainActor @Test func sidebarAccountRowsFitLongNamesAndMakeRoomForLargeBalances() {
+    _ = NSApplication.shared
+
+    func height(_ name: String, _ balance: String, width: CGFloat, archived: Bool = false) -> CGFloat {
+        let row = SidebarAccountRow(name: name, balance: balance, selected: false, archived: archived)
+        return NSHostingView(rootView: row.frame(width: width)).fittingSize.height
+    }
+
+    let ordinary = height("Checking", "$130.00", width: 200)
+    let longName = "Computer Equipment and Office Displays"
+    #expect(height(longName, "$1,234,567.89", width: 200) == ordinary)
+    #expect(height(longName, "$1,234,567.89", width: 200, archived: true) == ordinary)
+    #expect(height(longName, "-$92,233,720,368,547,758.08", width: 160) > ordinary)
+}
+
+@MainActor @Test(arguments: [false, true], [false, true]) func assetTableDisclosureActivatesItsRow(
+    expanded: Bool, hasSummary: Bool
+) throws {
+    _ = NSApplication.shared
+    var opened: Int?
+    let details = "Fujifilm X-T5 · Checked out to the photography department for several months"
+    let summaries = hasSummary ? ["5": details] : [:]
+    let data: Object = ["action": "property.toggle", "asset_summaries": summaries]
+    let coordinator = NativeTable(data: data, expandedAsset: expanded ? 5 : nil,
+        activate: { opened = $0 }).makeCoordinator()
+    coordinator.headers = ["Asset / Event", "Account"]
+    let asset = ["Camera", "A long account name for equipment in the photography department"]
+    coordinator.rows = expanded ? [asset, ["    Acquisition", ""]] : [asset]
+    coordinator.ids = expanded ? [5, -9] : [5]
+    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("0"))
+    let table = NSTableView()
+    table.addTableColumn(column)
+    let accountColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("1"))
+    table.addTableColumn(accountColumn)
+
+    let height = coordinator.tableView(table, heightOfRow: 0)
+    #expect(height == (hasSummary ? NativeTable.assetSummaryRowHeight : table.rowHeight))
+    let view = try #require(coordinator.tableView(table, viewFor: column, row: 0))
+    func layout(_ cell: NSView, width: CGFloat) {
+        cell.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        cell.widthAnchor.constraint(equalToConstant: width).isActive = true
+        cell.heightAnchor.constraint(equalToConstant: height).isActive = true
+        cell.layoutSubtreeIfNeeded()
+    }
+
+    layout(view, width: 190)
+    let labels = view.subviews.compactMap { $0 as? NSTextField }
+    #expect(labels.count == (hasSummary ? 2 : 1))
+    for label in labels {
+        let frame = label.convert(label.bounds, to: view)
+        #expect(frame.width > 0)
+        #expect(frame.maxX <= view.bounds.maxX + 1)
+        #expect(frame.minY >= view.bounds.minY - 1)
+        #expect(frame.maxY <= view.bounds.maxY + 1)
+    }
+
+    if hasSummary {
+        let subtitle = try #require(labels.last)
+        #expect(subtitle.stringValue == details)
+        let accountCell = try #require(coordinator.tableView(table, viewFor: accountColumn, row: 0))
+        layout(accountCell, width: 120)
+        let account = try #require(accountCell.subviews.first as? NSTextField)
+        #expect(account.frame.minX >= accountCell.bounds.minX)
+        #expect(account.frame.maxX <= accountCell.bounds.maxX)
+    }
+
+    let arrow = try #require(view.subviews.compactMap { $0 as? NSButton }.first)
+    #expect(arrow.toolTip == (expanded ? "Collapse Camera history" : "Expand Camera history"))
+    if expanded {
+        #expect(coordinator.tableView(table, viewFor: column, row: 1) is NSTextField)
+        #expect(coordinator.tableView(table, heightOfRow: 1) == table.rowHeight)
+    }
+
+    arrow.performClick(nil)
+    #expect(opened == 5)
+}
+
 @MainActor @Test func mortgageSplitCanBeSavedAndReopenedFromItsDestinations() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

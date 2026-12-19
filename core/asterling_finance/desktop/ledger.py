@@ -497,17 +497,41 @@ def action_payee_match(session, values, context):
 
 def action_delete_transactions(session, values, context):
     ids = transaction_ids(context)
-    if not values:
-        version = session.version()
-        session.service.check_split_counterpart_edit(ids)
-        if session.service.protected_posting_kinds(ids):
-            raise ValueError("Correct posted documents and journal adjustments through their bookkeeping workflows.")
+    with session.database.connection.read_snapshot():
+        revision = session.asset_revision()
+        if values:
+            if values.get("_confirmed") is not True:
+                raise ValueError("Confirm that you want to delete the selected transactions.")
 
-        return form("Delete Transactions", "ledger.delete_transactions", button="Delete",
-            detail=f"Delete {len(ids)} selected transaction(s)? Linked transfers affect both accounts.",
-            context={"selected": ids, "expected_version": version})
+            session._check_asset_revision(context.get("asset_revision"), revision)
 
-    with session.edit(expected_version=context.get("expected_version")):
+        registry = session.service.property
+        assets = registry.for_transactions(ids, include_split_family=True)
+        if assets:
+            buttons = [{"title": "View Linked Assets", "action": "property.related",
+                "context": {"transactions": ids}}]
+            if len(ids) == len(assets) == 1:
+                snapshot = registry.snapshot(assets[0])
+                if registry.correction_action(snapshot) == "unregister":
+                    buttons.append({"title": "Remove Asset…", "action": "property.unregister",
+                        "context": {"asset": assets[0], "event": snapshot.events[-1].id,
+                            "asset_revision": revision, "return_to_ledger": True}})
+
+            return notice("Linked Asset Activity",
+                "Open the linked assets to review their history and correct the entry from Asset Actions.",
+                buttons=buttons)
+
+        if not values:
+            session.service.check_split_counterpart_edit(ids)
+            if session.service.protected_posting_kinds(ids):
+                raise ValueError(
+                    "Correct posted documents and journal adjustments through their bookkeeping workflows.")
+
+            return form("Delete Transactions", "ledger.delete_transactions", button="Delete",
+                detail=f"Delete {len(ids)} selected transaction(s)? Linked transfers affect both accounts.",
+                context={"selected": ids, "asset_revision": revision})
+
+    with session.edit(asset_revision=revision):
         session.service.delete_transactions(ids)
 
 
