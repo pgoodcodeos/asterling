@@ -82,7 +82,7 @@ codesign --verify --deep --strict "/Volumes/ASterling Finance/ASterling Finance.
 To prepare the local Apple silicon DMG for upload, generate and check its checksum from the output directory. For Intel, use `x86_64` in both filenames.
 
 ```sh
-shasum -a 256 ASterling-Finance-0.3.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
+shasum -a 256 ASterling-Finance-0.4.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
 shasum -a 256 --check SHA256SUMS-macos-arm64.txt
 ```
 
