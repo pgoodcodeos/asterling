@@ -38,6 +38,7 @@ LEDGER_CSS = """
     .book-sidebar { background-color: alpha(currentColor, 0.035); }
     .book-sidebar .navigation-sidebar { background-color: transparent; }
     .book-sidebar .sidebar-account { border-radius: 7px; }
+    .book-sidebar .sidebar-account flowboxchild { padding: 0; }
     .book-sidebar .sidebar-account .account-name { font-weight: 500; }
     .book-sidebar .sidebar-account:selected .sidebar-balance { opacity: 1; }
     .book-sidebar .sidebar-group { font-size: 0.9em; font-weight: 500; }
@@ -88,8 +89,9 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.app = app
         self.account_rows = {}
         icons = Gtk.IconTheme.get_for_display(self.get_display())
-        self.archive_icon_name = ("document-archive-symbolic" if icons.has_icon("document-archive-symbolic")
-            else "folder-documents-symbolic")
+        self.archive_icon_name = "document-archive-symbolic"
+        if not icons.has_icon(self.archive_icon_name):
+            self.archive_icon_name = "folder-documents-symbolic"
         self.account_headings = []
         self.equity_rows = {}
         self.equity_heading = None
@@ -1034,23 +1036,28 @@ class LedgerWindow(Gtk.ApplicationWindow):
             row.account_id = item["id"]
             row.equity = equity
             row.sidebar_section = section
-            content = Gtk.Box(spacing=8, margin_start=8, margin_end=8, margin_top=4, margin_bottom=4)
-            row.archive_icon = Gtk.Image(icon_name=self.archive_icon_name, tooltip_text="Archived account")
+            # Keep pointer events on the sidebar row while its contents wrap.
+            content = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, focusable=False, can_target=False,
+                min_children_per_line=1, max_children_per_line=2, column_spacing=8, row_spacing=2,
+                margin_start=8, margin_end=8, margin_top=4, margin_bottom=4)
+            name = Gtk.Box(spacing=5)
+            row.archive_icon = Gtk.Image(icon_name=self.archive_icon_name)
             row.archive_icon.set_visible(False)
-            content.append(row.archive_icon)
+            name.append(row.archive_icon)
             row.name_label = label("")
             row.name_label.add_css_class("account-name")
             row.name_label.set_ellipsize(Pango.EllipsizeMode.END)
-            row.name_label.set_max_width_chars(24)
+            # Reserve space for the name before the balance wraps onto its own line.
+            row.name_label.set_max_width_chars(9)
             row.name_label.set_single_line_mode(True)
-            row.name_label.set_hexpand(True)
-            content.append(row.name_label)
+            name.append(row.name_label)
             row.balance_label = label("", secondary=True)
             row.balance_label.set_xalign(1)
             row.balance_label.set_single_line_mode(True)
             row.balance_label.add_css_class("money")
             row.balance_label.add_css_class("sidebar-balance")
-            content.append(row.balance_label)
+            for child in (name, row.balance_label):
+                content.append(Gtk.FlowBoxChild(child=child, focusable=False))
             row.set_child(content)
             if not equity:
                 click = Gtk.GestureClick(button=3)
@@ -1070,18 +1077,21 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
     @staticmethod
     def _update_account_row(row, item):
-        if row.info.get("name") != item["name"] or row.info.get("type") != item.get("type"):
-            name = item["name"]
-            archived = item.get("type", "").endswith(ARCHIVED_SUFFIX)
-            caption = name + ARCHIVED_SUFFIX if archived else name
-            row.archive_icon.set_visible(archived)
-            row.name_label.set_text(name)
-            row.name_label.set_tooltip_text(caption)
-            row.name_label.update_property([Gtk.AccessibleProperty.LABEL], [caption])
+        name, balance = item["name"], item["balance"]
+        account_type = item.get("type", "")
+        name_changed = row.info.get("name") != name or row.info.get("type", "") != account_type
+        balance_changed = row.info.get("balance") != balance
+        if balance_changed:
+            row.balance_label.set_text(balance)
 
-        if row.info.get("balance") != item["balance"]:
-            row.balance_label.set_text(item["balance"])
-            row.balance_label.set_tooltip_text(item["balance"])
+        if name_changed or balance_changed:
+            archived = account_type.endswith(ARCHIVED_SUFFIX)
+            caption = name + ARCHIVED_SUFFIX if archived else name
+            row.set_tooltip_text(f"{caption} · {balance}")
+            if name_changed:
+                row.archive_icon.set_visible(archived)
+                row.name_label.set_text(name)
+                row.name_label.update_property([Gtk.AccessibleProperty.LABEL], [caption])
 
         row.info = item
 

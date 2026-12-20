@@ -189,7 +189,9 @@ def _register_view(session, *, scope_state=None):
         expanded_record = next((item for item in snapshots if item.asset.id == expanded_id), None)
         full_record = expanded_record
         if expanded_record is not None and through != date.max:
-            full_record = registry.snapshot(expanded_record.asset.id)
+            latest = registry.latest_event_day((expanded_id,))
+            if latest is not None and latest > through:
+                full_record = registry.snapshot(expanded_id)
 
         account_ids = {item.account_id for item in snapshots if item.account_id is not None}
         if expanded_record is not None:

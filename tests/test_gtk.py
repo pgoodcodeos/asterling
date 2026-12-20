@@ -258,6 +258,7 @@ class GtkTests(unittest.TestCase):
         open_row = next(widget for widget in widgets
             if isinstance(widget, Gtk.Button) and widget.get_label() == "Show in Ledger")
         self.assertFalse(open_row.get_visible())
+        self.assertIsNone(self.app.workflow.get_default_widget())
         arrow, = [widget for widget in descendants(table) if isinstance(widget, Gtk.Button)
             and widget.get_icon_name() == "pan-down-symbolic" and widget.is_visible()]
         self.assertEqual(arrow.get_icon_name(), "pan-down-symbolic")
@@ -281,8 +282,11 @@ class GtkTests(unittest.TestCase):
 
         selection.select_item(1, False)
         self.assertTrue(open_row.get_visible())
-        table.emit("activate", 1)
+        self.assertIs(self.app.workflow.get_default_widget(), open_row)
+        open_row.emit("clicked")
         self.app.request.assert_called_once_with("property.toggle", context={"transaction": -9})
+        selection.select_item(0, False)
+        self.assertIsNone(self.app.workflow.get_default_widget())
 
     def test_asset_register_scrolls_to_the_selected_asset_after_expanding_it(self):
         rows = [[f"Asset {index}"] for index in range(1, 81)]
@@ -382,8 +386,7 @@ class GtkTests(unittest.TestCase):
         row = window.account_rows[equipment]
         self.assertEqual(row.sidebar_section, "assets")
         self.assertIs(window.accounts.get_selected_row(), row)
-        self.assertEqual(row.get_child().get_orientation(), Gtk.Orientation.HORIZONTAL)
-        self.assertEqual(row.name_label.get_tooltip_text(), name)
+        self.assertEqual(row.get_tooltip_text(), f"{name} · $1,234,567.89")
         self.assertEqual(row.balance_label.get_text(), "$1,234,567.89")
         self.assertTrue(window.account_assets.get_visible())
         window.assets_toggle.set_active(False)
@@ -406,6 +409,81 @@ class GtkTests(unittest.TestCase):
         window.set_busy(True)
         for control in (window.asset_register, window.sidebar_asset_register, window.new_asset, window.account_assets):
             self.assertFalse(control.get_sensitive())
+
+    def test_sidebar_wraps_a_large_balance_below_the_account_name(self):
+        self.open_workflow("ledger.account", asset_account_only=True)
+        equipment = self.submit_workflow(name="Computer Equipment and Office Displays", type="Tangible Asset",
+            balance="1234567890123456.78")["account"]
+        row = self.app.window.account_rows[equipment]
+        content = row.get_child()
+        self.app.window.present()
+        self.settle()
+
+        horizontal, vertical = Gtk.Orientation.HORIZONTAL, Gtk.Orientation.VERTICAL
+        minimum, _, _, _ = content.measure(horizontal, -1)
+        balance_width, _, _, _ = row.balance_label.measure(horizontal, -1)
+        self.assertGreaterEqual(minimum, balance_width)
+        compact, _, _, _ = content.measure(vertical, minimum)
+        wide, _, _, _ = content.measure(vertical, minimum + 160)
+        self.assertGreater(compact, wide)
+        self.assertEqual(row.balance_label.get_text(), "$1,234,567,890,123,456.78")
+        visible, bounds = row.name_label.compute_bounds(row)
+        self.assertTrue(visible)
+        x = bounds.get_x() + bounds.get_width() / 2
+        y = bounds.get_y() + bounds.get_height() / 2
+        self.assertIs(row.pick(x, y, Gtk.PickFlags.DEFAULT), row)
+
+    def test_linked_asset_removal_from_gtk_preserves_or_deletes_postings(self):
+        bank = self.app.account
+        self.open_workflow("ledger.account", asset_account_only=True)
+        equipment = self.submit_workflow(name="Equipment", type="Tangible Asset")["account"]
+        session, window, workflow = self.app.session, self.app.window, self.app.workflow
+        service = session.service
+        asset = service.property.acquire("Camera", date.today(), "purchase", 2_500,
+            account_id=equipment, settlement_account_id=bank)
+        payment, = service.transactions(bank)
+        receipt = Path(self.temporary.name) / "receipt.txt"
+        receipt.write_text("Camera receipt")
+        service.add_attachment(payment.id, receipt)
+        window.update(session.dashboard({"account": bank}), {})
+        window.table.selection.select_item(0, False)
+        self.assertEqual(self.app.selected, [payment.id])
+
+        for delete_postings in (False, True):
+            with self.subTest(delete_postings=delete_postings):
+                self.app.request.reset_mock()
+                self.assertTrue(window.delete.activate_action(window.delete.get_action_name(), None))
+                self.app.request.assert_called_once_with("ledger.delete_transactions", context={})
+                warning = self.open_workflow("ledger.delete_transactions", selected=self.app.selected)
+                self.assertEqual(warning["title"], "Linked Asset Activity")
+                remove = next(widget for widget in descendants(workflow)
+                    if isinstance(widget, Gtk.Button) and widget.get_label() == "Remove Asset…")
+                self.app.request.reset_mock()
+                remove.emit("clicked")
+                self.app.request.assert_called_once()
+                call = self.app.request.call_args
+                self.open_workflow(*call.args, **call.kwargs["context"])
+
+                self.assertTrue(workflow.submit_button.has_css_class("destructive-action"))
+                self.assertEqual(workflow.get_default_widget().get_label(), "Cancel")
+                toggle, = [widget for widget in descendants(workflow) if isinstance(widget, Gtk.CheckButton)]
+                self.assertFalse(toggle.get_active())
+                if delete_postings:
+                    toggle.set_active(True)
+
+                self.submit_workflow()
+                self.assertFalse(workflow.get_visible())
+                self.assertFalse(service.property.snapshots())
+                self.assertEqual(bool(service.transactions(bank)), not delete_postings)
+                self.assertEqual(bool(service.transactions(equipment)), not delete_postings)
+                self.assertEqual(bool(service.list_attachments(payment.id)), not delete_postings)
+                self.assertEqual(payment.id in window.details, not delete_postings)
+
+                self.assertEqual(session.dispatch({"action": "files.undo"})["kind"], "refresh")
+                window.update(session.dashboard({"account": bank}), {})
+                self.assertEqual(service.property.snapshot(asset).asset.name, "Camera")
+                self.assertEqual(service.list_attachments(payment.id)[0].file_name, "receipt.txt")
+                window.table.selection.select_item(0, False)
 
     def test_reconciliation_submit_requires_balanced_selection(self):
         self.app.workflow.show_workflow(
@@ -1187,7 +1265,7 @@ class GtkTests(unittest.TestCase):
         self.assertTrue(window.archived_note.get_visible())
         row = window.account_rows[account]
         self.assertTrue(row.archive_icon.get_visible())
-        self.assertEqual(row.name_label.get_tooltip_text(), "Checking · Archived")
+        self.assertEqual(row.get_tooltip_text(), "Checking · Archived · -$5.00")
         self.assertFalse(window.transaction_form.get_enabled())
         self.assertIsNone(window.table.quick)
         self.assertTrue(window._popup_account_menu(window.account_rows[account], 20, 15))

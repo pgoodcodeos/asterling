@@ -499,7 +499,9 @@ class PropertyRegister(LifecycleMixin, CorrectionMixin):
                     f"""WITH selected AS (SELECT id, transfer_group FROM transactions WHERE id IN ({placeholders})),
                         linked AS (
                             SELECT id FROM selected
-                            UNION ALL SELECT peer.id FROM selected JOIN transactions peer USING(transfer_group)
+                            UNION ALL SELECT peer.id FROM transactions peer
+                                WHERE peer.transfer_group IN (SELECT transfer_group FROM selected)
+                                AND peer.id NOT IN (SELECT id FROM selected)
                             UNION ALL SELECT link.counterpart_id FROM selected s
                                 JOIN split_transfer_links link ON link.transaction_id = s.id
                         )

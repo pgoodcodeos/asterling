@@ -1,3 +1,5 @@
+from collections import defaultdict
+
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango
 
 from asterling_finance.models import cents_to_dollars
@@ -88,7 +90,7 @@ class WorkflowWindow(Gtk.Window):
             scroll = scroller(results, minimum=minimum)
             if asset_register:
                 scroll.set_has_frame(True)
-                self._reveal_register_selection(response, results, scroll)
+                self._reveal_register_selection(results, scroll)
 
             view.append(scroll)
 
@@ -143,15 +145,16 @@ class WorkflowWindow(Gtk.Window):
         if initial_focus is not None:
             initial_focus.grab_focus()
 
-    def _reveal_register_selection(self, response, results, scroll):
-        if results.selection.get_selected_item() is None:
+    @staticmethod
+    def _reveal_register_selection(results, scroll):
+        position = results.selection.get_selected()
+        if position == Gtk.INVALID_LIST_POSITION:
             return
 
-        position = results.selection.get_selected()
         adjustment = scroll.get_vadjustment()
 
         def reveal():
-            if self.response is response and results.get_mapped() and results.selection.get_selected() == position:
+            if results.get_mapped() and results.selection.get_selected() == position:
                 results.reveal_row(position)
 
             return GLib.SOURCE_REMOVE
@@ -217,7 +220,9 @@ class WorkflowWindow(Gtk.Window):
         title.set_tooltip_text(name)
         context.append(title)
 
-        menu, actions, sections = Gio.Menu(), Gio.SimpleActionGroup(), {}
+        menu = Gio.Menu()
+        actions = Gio.SimpleActionGroup()
+        sections = defaultdict(Gio.Menu)
         for index, item in enumerate(commands):
             if item["action"] == "property.activity":
                 context.append(self._command_button(response, item))
@@ -228,7 +233,7 @@ class WorkflowWindow(Gtk.Window):
             action.set_enabled(item.get("enabled", True))
             action.connect("activate", lambda _, __, command=item: self._invoke(response, command))
             actions.add_action(action)
-            section = sections.setdefault(item.get("section", 0), Gio.Menu())
+            section = sections[item.get("section", 0)]
             section.append(item["title"], f"asset.{key}")
 
         for section in sorted(sections):
@@ -274,6 +279,7 @@ class WorkflowWindow(Gtk.Window):
             action_scroll.set_max_content_height(160)
             view.append(action_scroll)
 
+        view.append(footer)
         if response["kind"] == "form":
             cancel = button("Cancel", self._cancel)
             footer.append(cancel)
@@ -287,14 +293,19 @@ class WorkflowWindow(Gtk.Window):
         elif show_result:
             footer.append(button("Done", self.app.dismiss))
             footer.append(show_result)
-            if not asset_register:
+            if asset_register:
+                def update_default(control, *_):
+                    if control.get_root() is self:
+                        self.set_default_widget(control if control.get_visible() else None)
+
+                show_result.connect("notify::visible", update_default)
+                update_default(show_result)
+            else:
                 self.set_default_widget(show_result)
         else:
             done = button("Done", self.app.dismiss, classes=() if default_navigation else ("suggested-action",))
             footer.append(done)
             self.set_default_widget(default_navigation or done)
-
-        view.append(footer)
 
     def show_error(self, detail):
         self.error.set_text(detail)
