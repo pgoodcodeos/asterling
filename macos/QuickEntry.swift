@@ -118,6 +118,8 @@ final class QuickEntryLayout: ObservableObject {
     @Published private(set) var columns: [String: CGRect] = [:]
     private weak var table: NSTableView?
     private var ledgerWidths: [String: CGFloat] = [:]
+    private static let amountFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+    private static let amountAttributes: [NSAttributedString.Key: Any] = [.font: amountFont]
 
     func update(from table: NSTableView) {
         self.table = table
@@ -150,23 +152,25 @@ final class QuickEntryLayout: ObservableObject {
     }
 
     private static func amountWidth(_ text: String) -> CGFloat {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        return ceil((text as NSString).size(withAttributes: [.font: font]).width) + 22
+        ceil((text as NSString).size(withAttributes: amountAttributes).width) + 22
     }
 
-    func span(_ first: String, _ second: String) -> CGRect {
-        let start = columns[first] ?? .zero
-        guard let end = columns[second], abs(start.maxX - end.minX) <= 4 else { return start }
+    func cell<Content: View>(_ column: String, spanning spanEnd: String? = nil, alignment: Alignment = .leading,
+        @ViewBuilder content: () -> Content) -> some View {
+        let start = columns[column]
+        var rect = start ?? .zero
+        if let spanEnd, let start, let end = columns[spanEnd], abs(start.maxX - end.minX) <= 4 {
+            rect = start.union(end)
+        }
 
-        return start.union(end)
+        return content().padding(.horizontal, 10).frame(
+            width: rect.width, height: QuickEntry.lineHeight, alignment: alignment
+        ).clipped().contentShape(Rectangle()).offset(x: rect.minX)
     }
 
-    func cell<Content: View>(_ rect: CGRect?, alignment: Alignment = .leading, @ViewBuilder content: () -> Content)
-        -> some View
-    {
-        content().padding(.horizontal, 10).frame(
-            width: rect?.width ?? 0, height: QuickEntry.lineHeight, alignment: alignment
-        ).clipped().contentShape(Rectangle()).offset(x: rect?.minX ?? 0)
+    func row<Content: View>(_ color: Color, @ViewBuilder content: () -> Content) -> some View {
+        ZStack(alignment: .topLeading, content: content).frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: QuickEntry.lineHeight).background(color)
     }
 }
 
@@ -219,32 +223,28 @@ struct QuickEntry: View {
 
     private var alignedFields: some View {
         VStack(spacing: 0) {
-            Color.accentColor.opacity(0.08).overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    layout.cell(layout.columns["Date"]) { dateEditor }
+            layout.row(Color.accentColor.opacity(0.08)) {
+                layout.cell("Date") { dateEditor }
 
-                    layout.cell(layout.span("Payee", "Category / Labels")) { editor("Payee", "payee") }
+                layout.cell("Payee", spanning: "Category / Labels") { editor("Payee", "payee") }
 
-                    layout.cell(layout.columns["Debit"]) { debitEditor }
+                layout.cell("Debit") { debitEditor }
 
-                    layout.cell(layout.columns["Credit"]) { creditEditor }
-                }
+                layout.cell("Credit") { creditEditor }
             }
 
-            Color.accentColor.opacity(0.13).overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    layout.cell(layout.columns["Payee"]) { categoryEditor }
+            layout.row(Color.accentColor.opacity(0.13)) {
+                layout.cell("Payee") { categoryEditor }
 
-                    layout.cell(layout.columns["Category / Labels"]) { labelsEditor }
+                layout.cell("Category / Labels") { labelsEditor }
 
-                    layout.cell(layout.span("Debit", "Credit")) { editor("Memo", "memo") }
+                layout.cell("Debit", spanning: "Credit") { editor("Memo", "memo") }
 
-                    layout.cell(layout.columns["Balance"], alignment: .trailing) {
-                        Text(balance ?? model.account?.balance ?? "").monospacedDigit().lineLimit(1)
-                    }
-
-                    layout.cell(layout.columns["Date"]) { submitButtons }
+                layout.cell("Balance", alignment: .trailing) {
+                    Text(balance ?? model.account?.balance ?? "").monospacedDigit().lineLimit(1)
                 }
+
+                layout.cell("Date") { submitButtons }
             }
         }
     }
@@ -298,16 +298,16 @@ struct QuickEntry: View {
 
     private var categoryEditor: some View {
         let query = draft.fields["category", default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-        let options = (model.ledger["categories"] as? [String] ?? []).filter {
-            query.count < 3 || $0.localizedCaseInsensitiveContains(query)
-        }
+        let categories = model.ledger["categories"] as? [String] ?? []
+        let options = query.count < 3 ? categories : categories.filter { $0.localizedCaseInsensitiveContains(query) }
 
         return HStack(spacing: 3) {
             editor("Category", "category")
             Menu {
                 if options.isEmpty { Text("No matching categories") }
 
-                ForEach(options, id: \.self) { category in Button(category) { draft.setField("category", to: category) }
+                ForEach(options, id: \.self) { category in
+                    Button(category) { draft.setField("category", to: category) }
                 }
             } label: {
                 Image(systemName: "chevron.down").font(.system(size: 8))
@@ -316,20 +316,20 @@ struct QuickEntry: View {
     }
 
     private var dateEditor: some View {
-        Button {
+        let date = TransactionDraft.dateFormatter.string(from: draft.date)
+        return Button {
             draft.showCalendar.toggle()
         } label: {
             HStack(spacing: 4) {
-                Text(TransactionDraft.dateFormatter.string(from: draft.date)).monospacedDigit()
+                Text(date).monospacedDigit()
                 Image(systemName: "chevron.down").font(.system(size: 8))
             }
-        }.buttonStyle(.borderless).accessibilityLabel("Transaction date").accessibilityValue(
-            TransactionDraft.dateFormatter.string(from: draft.date)
-        ).popover(isPresented: $draft.showCalendar) {
-            DatePicker("Transaction date", selection: $draft.date, displayedComponents: .date).datePickerStyle(
-                .graphical
-            ).labelsHidden().padding(8).onChange(of: draft.date) { draft.showCalendar = false }
-        }
+        }.buttonStyle(.borderless).accessibilityLabel("Transaction date").accessibilityValue(date)
+            .popover(isPresented: $draft.showCalendar) {
+                DatePicker("Transaction date", selection: $draft.date, displayedComponents: .date).datePickerStyle(
+                    .graphical
+                ).labelsHidden().padding(8).onChange(of: draft.date) { draft.showCalendar = false }
+            }
     }
 
     private func editor(_ prompt: String, _ key: String, money: Bool = false) -> some View {

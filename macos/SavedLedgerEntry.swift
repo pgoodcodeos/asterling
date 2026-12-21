@@ -97,60 +97,56 @@ struct SavedLedgerEntry: View {
         let status = details.statusSummary
         let memo = values[7]
         VStack(spacing: 0) {
-            Color.clear.overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    layout.cell(layout.columns["Date"]) { line(values[0]) }
+            layout.row(.clear) {
+                layout.cell("Date") { line(values[0]) }
 
-                    layout.cell(layout.span("Payee", "Category / Labels")) { line(values[1]) }
+                layout.cell("Payee", spanning: "Category / Labels") { line(values[1]) }
 
-                    layout.cell(layout.columns["Debit"], alignment: .trailing) {
-                        money(values[3].isEmpty ? "" : "-" + values[3])
-                    }
+                layout.cell("Debit", alignment: .trailing) {
+                    money(values[3].isEmpty ? "" : "-" + values[3])
+                }
 
-                    layout.cell(layout.columns["Credit"], alignment: .trailing) { money(values[4]) }
+                layout.cell("Credit", alignment: .trailing) { money(values[4]) }
 
-                    if showsSaveConfirmation {
-                        layout.cell(layout.columns["Balance"], alignment: .trailing) {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        }
+                if showsSaveConfirmation {
+                    layout.cell("Balance", alignment: .trailing) {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }
                 }
             }
 
-            Color.primary.opacity(0.035).overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if details.attachments > 0 {
-                        layout.cell(layout.columns["Date"]) {
-                            Label("\(details.attachments)", systemImage: "paperclip").font(.system(size: 11))
-                                .foregroundStyle(.secondary).help(details.attachmentSummary)
+            layout.row(Color.primary.opacity(0.035)) {
+                if details.attachments > 0 {
+                    layout.cell("Date") {
+                        Label("\(details.attachments)", systemImage: "paperclip").font(.system(size: 11))
+                            .foregroundStyle(.secondary).help(details.attachmentSummary)
+                    }
+                }
+
+                layout.cell("Payee") {
+                    line(
+                        details.category, secondary: true,
+                        help: details.splitAllocation
+                            ? "Open the original split to change this account allocation." : details.splitCategories
+                    )
+                }
+
+                layout.cell("Category / Labels") { line(details.labels, secondary: true) }
+
+                layout.cell("Debit", spanning: "Credit") {
+                    HStack(spacing: 5) {
+                        if !status.isEmpty { line(status, secondary: true).layoutPriority(1) }
+
+                        if !memo.isEmpty {
+                            if !status.isEmpty { line("·", secondary: true) }
+
+                            line(memo, secondary: true)
                         }
                     }
+                }
 
-                    layout.cell(layout.columns["Payee"]) {
-                        line(
-                            details.category, secondary: true,
-                            help: details.splitAllocation
-                                ? "Open the original split to change this account allocation." : details.splitCategories
-                        )
-                    }
-
-                    layout.cell(layout.columns["Category / Labels"]) { line(details.labels, secondary: true) }
-
-                    layout.cell(layout.span("Debit", "Credit")) {
-                        HStack(spacing: 5) {
-                            if !status.isEmpty { line(status, secondary: true).layoutPriority(1) }
-
-                            if !memo.isEmpty {
-                                if !status.isEmpty { line("·", secondary: true) }
-
-                                line(memo, secondary: true)
-                            }
-                        }
-                    }
-
-                    layout.cell(layout.columns["Balance"], alignment: .trailing) {
-                        money(values[5], runningBalance: true)
-                    }
+                layout.cell("Balance", alignment: .trailing) {
+                    money(values[5], runningBalance: true)
                 }
             }
         }.overlay(alignment: .bottom) { Divider() }.frame(height: QuickEntry.lineHeight * 2).accessibilityElement(

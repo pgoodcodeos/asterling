@@ -87,12 +87,6 @@ struct WorkflowView: View {
     @StateObject private var draft: WorkflowDraft
     @FocusState private var accountFocus: String?
 
-    private var values: Object {
-        get { draft.values }
-
-        nonmutating set { draft.values = newValue }
-    }
-
     private var visibleFieldIndices: [Int] {
         workflow.fields.indices.filter { isVisible(workflow.fields[$0]) }
     }
@@ -111,7 +105,7 @@ struct WorkflowView: View {
             let target = Decimal(string: targetText)
         else { return nil }
 
-        return (values[key] as? [String] ?? []).reduce(-target) { $0 + Decimal(amounts[$1] ?? 0) }
+        return (draft.values[key] as? [String] ?? []).reduce(-target) { $0 + Decimal(amounts[$1] ?? 0) }
     }
 
     init(model: DesktopModel, workflow: Workflow) {
@@ -314,7 +308,7 @@ struct WorkflowView: View {
 
     @ViewBuilder private func accountInput(_ field: Object, key: String, label: String) -> some View {
         if field["kind"] as? String == "choice" {
-            choicePicker(key, label: label, options: field["options"] as? [Object] ?? [])
+            choicePicker(binding(key, ""), label: label, options: field["options"] as? [Object] ?? [])
                 .labelsHidden().accessibilityLabel(label).frame(maxWidth: .infinity, alignment: .leading)
         } else {
             TextField(label, text: binding(key, ""), prompt: Text(field["placeholder"] as? String ?? ""))
@@ -361,19 +355,19 @@ struct WorkflowView: View {
 
     private func isVisible(_ field: Object) -> Bool {
         guard let key = field["visible_when"] as? String else { return true }
-        if let allowed = field["visible_values"] as? [String], let value = values[key] as? String {
+        if let allowed = field["visible_values"] as? [String], let value = draft.values[key] as? String {
             return allowed.contains(value)
         }
 
         if let expected = field["visible_value"] as? Bool {
-            return values[key] as? Bool == expected
+            return draft.values[key] as? Bool == expected
         }
 
         if let expected = field["visible_value"] as? String {
-            return values[key] as? String == expected
+            return draft.values[key] as? String == expected
         }
 
-        return values[key] as? Bool == true
+        return draft.values[key] as? Bool == true
     }
 
     @ViewBuilder private func footer(difference: Decimal?) -> some View {
@@ -414,17 +408,17 @@ struct WorkflowView: View {
         let options = field["options"] as? [Object] ?? []
         switch kind {
         case "toggle": Toggle(label, isOn: binding(key, false))
-        case "choice": choicePicker(key, label: label, options: options)
+        case "choice": choicePicker(choiceBinding(key, options: options), label: label, options: options)
         case "checks":
-            let checked = Set(values[key] as? [String] ?? [])
+            let checked = Set(draft.values[key] as? [String] ?? [])
             LazyVStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Text(label).font(.headline)
                     if field["amounts"] != nil, !options.isEmpty {
                         Spacer()
-                        Button("Select All") { values[key] = options.compactMap { $0["value"] as? String } }.disabled(
-                            checked.count == options.count)
-                        Button("Clear Selection") { values[key] = [String]() }.disabled(checked.isEmpty)
+                        Button("Select All") { draft.values[key] = options.compactMap { $0["value"] as? String } }
+                            .disabled(checked.count == options.count)
+                        Button("Clear Selection") { draft.values[key] = [String]() }.disabled(checked.isEmpty)
                     }
                 }
 
@@ -436,14 +430,14 @@ struct WorkflowView: View {
                         isOn: Binding(
                             get: { checked.contains(value) },
                             set: { enabled in
-                                var selected = values[key] as? [String] ?? []
+                                var selected = draft.values[key] as? [String] ?? []
                                 if enabled {
                                     if !selected.contains(value) { selected.append(value) }
                                 } else {
                                     selected.removeAll { $0 == value }
                                 }
 
-                                values[key] = selected
+                                draft.values[key] = selected
                             }))
                 }
             }
@@ -472,8 +466,8 @@ struct WorkflowView: View {
         }
     }
 
-    private func choicePicker(_ key: String, label: String, options: [Object]) -> some View {
-        Picker(label, selection: choiceBinding(key, options: options)) {
+    private func choicePicker(_ selection: Binding<String>, label: String, options: [Object]) -> some View {
+        Picker(label, selection: selection) {
             ForEach(options.indices, id: \.self) { index in
                 Text(options[index]["label"] as? String ?? "").tag(options[index]["value"] as? String ?? "")
             }
@@ -487,12 +481,8 @@ struct WorkflowView: View {
                 @Bindable var row = row
                 HStack {
                     if !accounts.isEmpty {
-                        Picker("Destination", selection: $row.account) {
-                            ForEach(accounts.indices, id: \.self) { index in
-                                let account = accounts[index]
-                                Text(account["label"] as? String ?? "").tag(account["value"] as? String ?? "")
-                            }
-                        }.labelsHidden().accessibilityLabel("Allocation destination").frame(width: 205)
+                        choicePicker($row.account, label: "Destination", options: accounts)
+                            .labelsHidden().accessibilityLabel("Allocation destination").frame(width: 205)
                     }
 
                     if row.account.isEmpty {
@@ -516,7 +506,7 @@ struct WorkflowView: View {
     }
 
     private func importAllocations(key: String, label: String, options: [Object]) -> some View {
-        let rows = values[key] as? [[String: String]] ?? []
+        let rows = draft.values[key] as? [[String: String]] ?? []
         return LazyVStack(alignment: .leading, spacing: 8) {
             Text(label).font(.headline)
             ForEach(rows.indices, id: \.self) { index in
@@ -535,13 +525,13 @@ struct WorkflowView: View {
         HStack(spacing: 5) {
             TextField(label, text: text).labelsHidden().accessibilityLabel(label)
             let needle = text.wrappedValue
-            let filtered = options.filter {
+            let filtered = options.lazy.filter {
                 needle.isEmpty || ($0["label"] as? String ?? "").localizedCaseInsensitiveContains(needle)
-            }
+            }.prefix(60)
 
             if !filtered.isEmpty {
                 Menu {
-                    ForEach(Array(filtered.prefix(60).enumerated()), id: \.offset) { _, option in
+                    ForEach(Array(filtered.enumerated()), id: \.offset) { _, option in
                         Button(option["label"] as? String ?? "") {
                             text.wrappedValue = option["value"] as? String ?? ""
                         }
@@ -554,15 +544,15 @@ struct WorkflowView: View {
     }
 
     private func binding<T>(_ key: String, _ fallback: T) -> Binding<T> {
-        Binding(get: { values[key] as? T ?? fallback }, set: { values[key] = $0 })
+        Binding(get: { draft.values[key] as? T ?? fallback }, set: { draft.values[key] = $0 })
     }
 
     private func rowBinding(_ key: String, _ index: Int, _ column: String) -> Binding<String> {
         Binding {
-            let rows = values[key] as? [[String: String]] ?? []
+            let rows = draft.values[key] as? [[String: String]] ?? []
             return rows.indices.contains(index) ? rows[index][column] ?? "" : ""
         } set: { value in
-            var rows = values[key] as? [[String: String]] ?? []
+            var rows = draft.values[key] as? [[String: String]] ?? []
             guard rows.indices.contains(index) else { return }
 
             rows[index][column] = value
@@ -575,7 +565,7 @@ struct WorkflowView: View {
                 { rows[candidate]["category"] = value }
             }
 
-            values[key] = rows
+            draft.values[key] = rows
         }
     }
 
@@ -584,23 +574,20 @@ struct WorkflowView: View {
     }
 
     private func dateBinding(_ key: String) -> Binding<Date> {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
+        let formatter = TransactionDraft.dateFormatter
         return Binding(
-            get: { formatter.date(from: values[key] as? String ?? "") ?? .now },
-            set: { values[key] = formatter.string(from: $0) })
+            get: { formatter.date(from: draft.values[key] as? String ?? "") ?? .now },
+            set: { draft.values[key] = formatter.string(from: $0) })
     }
 
     private func chooseFile(_ key: String, save: Bool) {
         let panel = save ? NSSavePanel() : NSOpenPanel()
-        let current = values[key] as? String ?? ""
+        let current = draft.values[key] as? String ?? ""
         if save && !current.isEmpty { panel.nameFieldStringValue = URL(fileURLWithPath: current).lastPathComponent }
 
         if current.hasPrefix("/") { panel.directoryURL = URL(fileURLWithPath: current).deletingLastPathComponent() }
 
-        if panel.runModal() == .OK, let url = panel.url { values[key] = url.path }
+        if panel.runModal() == .OK, let url = panel.url { draft.values[key] = url.path }
     }
 
     private func choiceBinding(_ key: String, options: [Object]) -> Binding<String> {
@@ -612,16 +599,16 @@ struct WorkflowView: View {
         }
 
         return Binding(
-            get: { values[key] as? String ?? "" },
+            get: { draft.values[key] as? String ?? "" },
             set: { selection in
-                var updated = values
+                var updated = draft.values
                 let path = updated["path"] as? String ?? ""
                 if path.isEmpty || path == filename(for: updated[key] as? String) {
                     updated["path"] = filename(for: selection) ?? ""
                 }
 
                 updated[key] = selection
-                values = updated
+                draft.values = updated
             })
     }
 }

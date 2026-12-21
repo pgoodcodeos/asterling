@@ -125,7 +125,11 @@ struct Workflow: Identifiable {
     @Published var selectedAccount: Int?
     @Published var selectedTransactions: Set<Int> = []
     @Published var revealed: Int?
-    @Published var ledger: Object = [:]
+    @Published var ledger: Object = [:] {
+        didSet { ledgerDetails = (ledger["details"] as? [Object] ?? []).map(LedgerDetails.init) }
+    }
+
+    private(set) var ledgerDetails: [LedgerDetails] = []
     @Published var olderLedgerCursor: [Any]?
     @Published var historicalLedger = false
     @Published var query = ""
@@ -398,9 +402,8 @@ struct Workflow: Identifiable {
         guard !selectedTransactions.isEmpty else { return [] }
 
         let ids = ledger["ids"] as? [Int] ?? []
-        let details = ledger["details"] as? [Object] ?? []
-        return zip(ids, details).compactMap { id, detail in
-            selectedTransactions.contains(id) ? LedgerDetails(detail) : nil
+        return zip(ids, ledgerDetails).compactMap { id, detail in
+            selectedTransactions.contains(id) ? detail : nil
         }
     }
 
