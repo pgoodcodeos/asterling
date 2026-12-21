@@ -185,6 +185,16 @@ import Testing
         keyCode: 36))
     table.keyDown(with: enter)
     #expect(opened == target)
+
+    host.rootView.singleEntrySelection = false
+    host.rootView.selected = [1, 2]
+    host.layoutSubtreeIfNeeded()
+    #expect(table.allowsMultipleSelection)
+    #expect(table.selectedRowIndexes == IndexSet(integersIn: 1...2))
+    host.rootView.singleEntrySelection = true
+    host.layoutSubtreeIfNeeded()
+    #expect(!table.allowsMultipleSelection)
+    #expect(table.selectedRowIndexes == IndexSet(integer: 1))
 }
 
 @MainActor @Test func sidebarAccountRowsFitLongNamesAndMakeRoomForLargeBalances() {

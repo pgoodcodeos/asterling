@@ -209,14 +209,7 @@ struct LedgerView: View {
             if let register = model.equityRegister, let id = register.equityRegisterID {
                 EquityLedgerView(model: model, register: register).id(id)
             } else if let account = model.account {
-                if model.ledger.isEmpty {
-                    VStack(alignment: .leading, spacing: 12) {
-                        accountHeader(account) {}
-                        unavailableLedger
-                    }
-                } else {
-                    accountLedger(account)
-                }
+                accountLedger(account)
             } else {
                 ContentUnavailableView {
                     Label("No Accounts", systemImage: "wallet.bifold")
@@ -230,9 +223,7 @@ struct LedgerView: View {
         }.padding(16)
     }
 
-    private func accountHeader<Actions: View>(
-        _ account: LedgerAccount, @ViewBuilder actions: () -> Actions
-    ) -> some View {
+    private func accountHeader(_ account: LedgerAccount) -> some View {
         ledgerHeader(
             name: account.name, balanceCaption: account.balanceCaption, balance: account.displayBalance,
             balanceHelp: "Pending entries count toward the balance. Voided entries have no effect on it."
@@ -243,7 +234,11 @@ struct LedgerView: View {
                 }.fixedSize().disabled(actionsDisabled)
                     .help("Browse assets tracked in this account")
             }
-            actions()
+
+            if !model.ledger.isEmpty {
+                Button("Reconcile…") { model.request("ledger.reconcile") }
+                    .fixedSize().disabled(actionsDisabled || account.archived)
+            }
         }
     }
 
@@ -264,35 +259,36 @@ struct LedgerView: View {
     private func accountLedger(_ account: LedgerAccount) -> some View {
         let rows = model.ledger["rows"] as? [Any] ?? []
         return VStack(alignment: .leading, spacing: 12) {
-            accountHeader(account) {
-                Button("Reconcile…") { model.request("ledger.reconcile") }
-                    .fixedSize().disabled(actionsDisabled || account.archived)
-            }
+            accountHeader(account)
 
-            filters
-
-            if rows.isEmpty {
-                emptyLedger(for: account)
+            if model.ledger.isEmpty {
+                unavailableLedger
             } else {
-                NativeTable(
-                    data: model.ledger, selected: model.selectedTransactions, focus: model.revealed,
-                    savedTransactionID: model.saveConfirmation?.transactionID, ledgerStyle: true,
-                    draftModel: model, navigateToDraft: !model.historicalLedger && !model.isFiltering,
-                    select: { model.selectedTransactions = $0 }, activate: model.edit)
-            }
+                filters
 
-            ledgerFooter {
-                if !rows.isEmpty { transactionActions }
+                if rows.isEmpty {
+                    emptyLedger(for: account)
+                } else {
+                    NativeTable(
+                        data: model.ledger, selected: model.selectedTransactions, focus: model.revealed,
+                        savedTransactionID: model.saveConfirmation?.transactionID, ledgerStyle: true,
+                        draftModel: model, navigateToDraft: !model.historicalLedger && !model.isFiltering,
+                        select: { model.selectedTransactions = $0 }, activate: model.edit)
+                }
+
+                ledgerFooter(showTransactionActions: !rows.isEmpty)
             }
         }.toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }
-                    .disabled(actionsDisabled || !model.canTransfer).help("Transfer money between accounts")
+            if !model.ledger.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Transfer", systemImage: "arrow.left.arrow.right") { model.request("ledger.transfer") }
+                        .disabled(actionsDisabled || !model.canTransfer).help("Transfer money between accounts")
+                }
             }
         }
     }
 
-    private func ledgerFooter<Actions: View>(@ViewBuilder actions: () -> Actions) -> some View {
+    private func ledgerFooter(showTransactionActions: Bool) -> some View {
         HStack {
             if model.historicalLedger {
                 Button("Newest Transactions") { model.request("ledger") }.disabled(actionsDisabled)
@@ -307,7 +303,7 @@ struct LedgerView: View {
 
             if model.busy { ProgressView().controlSize(.small) }
 
-            actions()
+            if showTransactionActions { transactionActions }
         }.frame(minHeight: 20)
     }
 
@@ -323,11 +319,6 @@ struct LedgerView: View {
             Button("Delete", role: .destructive) { model.request("ledger.delete_transactions") }
                 .disabled(selection.isEmpty || !selection.allSatisfy(\.canDelete))
         }.disabled(actionsDisabled)
-    }
-
-    private var newTransactionForm: some View {
-        Button("New Transaction…", action: model.openTransactionForm)
-            .disabled(!model.canStartTransaction)
     }
 
     private func emptyLedger(for account: LedgerAccount) -> some View {
@@ -351,7 +342,10 @@ struct LedgerView: View {
                             .buttonStyle(.borderedProminent).disabled(actionsDisabled)
                     }
 
-                    if !account.archived { newTransactionForm }
+                    if !account.archived {
+                        Button("New Transaction…", action: model.openTransactionForm)
+                            .disabled(!model.canStartTransaction)
+                    }
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }

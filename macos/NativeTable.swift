@@ -44,8 +44,6 @@ struct NativeTable: NSViewRepresentable {
         let table = MenuTable()
         table.style = ledgerStyle ? .plain : .inset
         table.usesAlternatingRowBackgroundColors = !ledgerStyle
-        table.allowsMultipleSelection = !singleEntrySelection
-        table.opensEntryOnReturn = singleEntrySelection
         table.allowsColumnReordering = !ledgerStyle
         table.columnAutoresizingStyle =
             ledgerStyle ? .uniformColumnAutoresizingStyle : .lastColumnOnlyAutoresizingStyle
@@ -54,25 +52,7 @@ struct NativeTable: NSViewRepresentable {
         table.delegate = context.coordinator
         table.target = context.coordinator
         table.doubleAction = #selector(Coordinator.doubleClick(_:))
-        if ledgerStyle || singleEntrySelection {
-            table.activateRow = { [weak coordinator = context.coordinator] row in coordinator?.activateRow(row) ?? false
-            }
-        }
-
         if draftModel != nil {
-            table.menuForEvent = { [weak coordinator = context.coordinator, weak table] event in
-                guard let table else { return nil }
-
-                return coordinator?.ledgerMenu(for: event, in: table)
-            }
-
-            table.cancelEdit = { [weak coordinator = context.coordinator] in
-                guard let model = coordinator?.parent.draftModel, model.inlineTransaction != nil else { return false }
-
-                model.cancelInlineEdit()
-                return true
-            }
-
             table.postsFrameChangedNotifications = true
             NotificationCenter.default.addObserver(
                 context.coordinator, selector: #selector(Coordinator.tableFrameChanged),
@@ -100,12 +80,16 @@ struct NativeTable: NSViewRepresentable {
         coordinator.updating = true
         defer { coordinator.updating = false }
 
+        if table.allowsMultipleSelection == singleEntrySelection {
+            table.allowsMultipleSelection = !singleEntrySelection
+        }
+
         let headers = data["headers"] as? [String] ?? []
         let rows = data["rows"] as? [[String]] ?? []
         let ids = (data["ids"] as? [Any] ?? []).map { $0 as? Int }
         let summaries = assetSummaries
 
-        let details = (data["details"] as? [Object] ?? []).map(LedgerDetails.init)
+        let details = draftModel?.ledgerDetails ?? (data["details"] as? [Object] ?? []).map(LedgerDetails.init)
         let account = draftModel?.account
         let draftAccount = headers.isEmpty ? nil : account?.id
         let editing = draftModel?.inlineTransaction
@@ -162,7 +146,14 @@ struct NativeTable: NSViewRepresentable {
             }
         }
 
-        let indexes = IndexSet(ids.indices.filter { index in ids[index].map(selected.contains) ?? false })
+        var indexes = IndexSet()
+        if !selected.isEmpty {
+            for (index, id) in ids.enumerated() where id.map(selected.contains) == true {
+                indexes.insert(index)
+                if !table.allowsMultipleSelection { break }
+            }
+        }
+
         if table.selectedRowIndexes != indexes { table.selectRowIndexes(indexes, byExtendingSelection: false) }
 
         let draftFocusRequest = draftModel?.draftFocusRequest ?? 0
@@ -296,9 +287,10 @@ struct NativeTable: NSViewRepresentable {
         }
 
         @MainActor func stopMonitoringLedgerClicks() {
-            if let ledgerClickMonitor { NSEvent.removeMonitor(ledgerClickMonitor) }
+            guard let ledgerClickMonitor else { return }
 
-            ledgerClickMonitor = nil
+            NSEvent.removeMonitor(ledgerClickMonitor)
+            self.ledgerClickMonitor = nil
             ledgerClickSequence += 1
         }
 
@@ -696,14 +688,20 @@ struct NativeTable: NSViewRepresentable {
     }
 
     fileprivate final class MenuTable: NSTableView {
-        var menuForEvent: (@MainActor (NSEvent) -> NSMenu?)?
-        var activateRow: ((Int) -> Bool)?
-        var cancelEdit: (() -> Bool)?
-        var opensEntryOnReturn = false
+        private var coordinator: Coordinator? { delegate as? Coordinator }
 
-        override func menu(for event: NSEvent) -> NSMenu? { menuForEvent?(event) ?? super.menu(for: event) }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            coordinator?.ledgerMenu(for: event, in: self) ?? super.menu(for: event)
+        }
 
-        override func cancelOperation(_ sender: Any?) { if cancelEdit?() != true { super.cancelOperation(sender) } }
+        override func cancelOperation(_ sender: Any?) {
+            guard let model = coordinator?.parent.draftModel, model.inlineTransaction != nil else {
+                super.cancelOperation(sender)
+                return
+            }
+
+            model.cancelInlineEdit()
+        }
 
         override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
             // Allow controls in nonselectable editor rows to become first responder.
@@ -752,15 +750,18 @@ struct NativeTable: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             let clicked = row(at: convert(event.locationInWindow, from: nil))
-            if event.clickCount == 2, activateRow?(clicked) == true { return }
+            if event.clickCount == 2, let coordinator,
+                (coordinator.parent.ledgerStyle || coordinator.parent.singleEntrySelection),
+                coordinator.activateRow(clicked) { return }
 
             super.mouseDown(with: event)
         }
 
         override func keyDown(with event: NSEvent) {
             let modified = event.modifierFlags.intersection([.command, .shift, .option, .control])
-            if opensEntryOnReturn, modified.isEmpty, selectedRowIndexes.count == 1,
-                ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers ?? ""), activateRow?(selectedRow) == true
+            if let coordinator, coordinator.parent.singleEntrySelection, modified.isEmpty,
+                selectedRowIndexes.count == 1,
+                ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers ?? ""), coordinator.activateRow(selectedRow)
             {
                 return
             }
