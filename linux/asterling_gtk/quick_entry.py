@@ -4,7 +4,9 @@ from gi.repository import Gdk, Gtk
 
 from .widgets import SuggestionPicker, amount_labels, button, date_entry, label
 
-CLASSIFICATION_FIELDS = ("payee", "debit", "credit")
+AMOUNT_FIELDS = ("debit", "credit")
+CLASSIFICATION_FIELDS = ("payee", *AMOUNT_FIELDS)
+SUGGESTED_FIELDS = ("category", "labels")
 
 
 def label_names(text):
@@ -17,7 +19,6 @@ class QuickEntry(Gtk.Box):
         self.app = app
         self.edit = edit
         self.fields = {}
-        self.original = {}
         self.automatic = {}
         self.manual = set()
         self.previewed = None
@@ -39,14 +40,13 @@ class QuickEntry(Gtk.Box):
         self.layout.cell(self.grid, self._entry("credit", credit), 4, 1)
         self.layout.cell(self.grid, label(""), 5, 1)
         actions = Gtk.Box(spacing=8)
-        self.submit_button = button("Save" if edit else "Add", self.submit, classes=("flat", "ledger-action"))
-        self.submit_button.set_tooltip_text("Save transaction (Return)" if edit else "Add transaction (Return)")
-        self.submit_button.set_sensitive(edit is not None)
+        action = "Save" if edit else "Add"
+        self.submit_button = button(action, self.submit, classes=("flat", "ledger-action"),
+            tooltip_text=f"{action} transaction (Return)", sensitive=edit is not None)
         actions.append(self.submit_button)
         if edit:
-            cancel = button("Cancel", app.cancel_edit, classes=("flat", "ledger-action"))
-            cancel.set_tooltip_text("Cancel edit (Escape)")
-            actions.append(cancel)
+            actions.append(button("Cancel", app.cancel_edit, classes=("flat", "ledger-action"),
+                tooltip_text="Cancel edit (Escape)"))
             keys = Gtk.EventControllerKey()
             keys.connect("key-pressed", self._key_pressed)
             self.add_controller(keys)
@@ -62,31 +62,27 @@ class QuickEntry(Gtk.Box):
         category.append(self.categories)
         self.layout.cell(self.grid, category, 1, 2)
         labels = Gtk.Box(spacing=3)
-        labels.append(self._entry("labels", "Labels (comma separated)"))
-        self.fields["labels"].set_placeholder_text("Labels")
-        self.suggested = Gtk.Button(icon_name="tag-symbolic", tooltip_text="Apply Suggested Labels")
+        labels.append(self._entry("labels", "Labels (comma separated)", placeholder="Labels"))
+        self.suggested = Gtk.Button(icon_name="tag-symbolic", tooltip_text="Apply Suggested Labels", visible=False)
         self.suggested.add_css_class("flat")
         self.suggested.add_css_class("ledger-action")
         self.suggested.connect("clicked", lambda *_: self._apply_labels())
-        self.suggested.set_visible(False)
         labels.append(self.suggested)
         self.layout.cell(self.grid, labels, 2, 2)
         self.layout.cell(self.grid, self._entry("memo", "Memo"), 3, 2, 2)
-        self.balance = label("")
-        self.balance.set_xalign(1)
+        self.balance = label("", xalign=1)
         self.balance.add_css_class("money")
         self.layout.cell(self.grid, self.balance, 5, 2)
         if edit:
             self._set_fields(edit["fields"])
             self.original = self.classification_input()
 
-    def _entry(self, key, title):
-        field = Gtk.Entry(placeholder_text=title, width_chars=1, max_width_chars=1, hexpand=True, enable_undo=True,
-            has_frame=False)
-        field.set_tooltip_text(title)
+    def _entry(self, key, title, *, placeholder=None):
+        amount = key in AMOUNT_FIELDS
+        field = Gtk.Entry(placeholder_text="0.00" if amount else (placeholder or title), tooltip_text=title,
+            width_chars=1, max_width_chars=1, hexpand=True, enable_undo=True, has_frame=False)
         field.update_property([Gtk.AccessibleProperty.LABEL], [title])
-        if key in {"debit", "credit"}:
-            field.set_placeholder_text("0.00")
+        if amount:
             field.set_alignment(1)
             field.add_css_class("money")
 
@@ -120,7 +116,7 @@ class QuickEntry(Gtk.Box):
             return
 
         self.liability = liability
-        for key, caption in zip(("debit", "credit"), amount_labels(liability)):
+        for key, caption in zip(AMOUNT_FIELDS, amount_labels(liability)):
             field = self.fields[key]
             field.set_tooltip_text(caption)
             field.update_property([Gtk.AccessibleProperty.LABEL], [caption])
@@ -146,7 +142,7 @@ class QuickEntry(Gtk.Box):
             self._update_label_button()
             return
 
-        self.automatic = {key: response[key] for key in ("category", "labels") if key not in self.manual}
+        self.automatic = {key: response[key] for key in SUGGESTED_FIELDS if key not in self.manual}
         self._set_fields(self.automatic)
         self.previewed = values
         self._update_submit()
@@ -163,16 +159,17 @@ class QuickEntry(Gtk.Box):
         if self.updating:
             return
 
-        if key in {"category", "labels"}:
+        if key in SUGGESTED_FIELDS:
             self.manual.add(key)
             self.automatic.pop(key, None)
         elif key in CLASSIFICATION_FIELDS:
-            self._set_fields(dict.fromkeys(self.automatic, ""))
-            self.automatic.clear()
+            if self.automatic:
+                self._set_fields(dict.fromkeys(self.automatic, ""))
+                self.automatic.clear()
             self.previewed = None
             self.remembered = []
 
-        if key in {"debit", "credit"}:
+        if key in AMOUNT_FIELDS:
             self.layout.fit_amounts()
 
         self._update_label_button()
@@ -192,7 +189,7 @@ class QuickEntry(Gtk.Box):
     def _update_label_button(self):
         missing = self._additional_labels() if self.remembered else []
         self.suggested.set_visible(bool(missing))
-        self.suggested.set_tooltip_text(", ".join(missing) if missing else None)
+        self.suggested.set_tooltip_text(", ".join(missing) or None)
 
     def _apply_labels(self):
         current = label_names(self.fields["labels"].get_text())
@@ -205,7 +202,7 @@ class QuickEntry(Gtk.Box):
                 {"transaction": self.edit["id"], "inline": True, "edit_version": self.edit.get("edit_version")})
         elif self._has_draft_input():
             values["classification_previewed"] = (
-                self.previewed == self.classification_input() or "labels" in self.manual
+                "labels" in self.manual or self.previewed == self.classification_input()
             )
             self.app.request("ledger.new_transaction", values, {"quick": True})
 

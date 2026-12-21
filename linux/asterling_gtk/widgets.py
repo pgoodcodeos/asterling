@@ -12,16 +12,16 @@ def amount_labels(liability):
     return ("Increase owed", "Payment") if liability else ("Money out", "Money in")
 
 
-def label(title, *, secondary=False):
-    widget = Gtk.Label(label=title, xalign=0)
+def label(title, *, secondary=False, xalign=0, **properties):
+    widget = Gtk.Label(label=title, xalign=xalign, **properties)
     if secondary:
         widget.add_css_class("dim-label")
 
     return widget
 
 
-def button(title, callback, *, classes=()):
-    widget = Gtk.Button(label=title)
+def button(title, callback, *, classes=(), **properties):
+    widget = Gtk.Button(label=title, **properties)
     for name in classes:
         widget.add_css_class(name)
 
@@ -36,12 +36,9 @@ def icon_button(icon_name, title):
     return widget
 
 
-def scroller(child, *, minimum=0):
-    widget = Gtk.ScrolledWindow(child=child, hexpand=True, vexpand=True)
-    if minimum:
-        widget.set_min_content_height(minimum)
-
-    return widget
+def scroller(child, *, minimum=0, hexpand=True, vexpand=True, **properties):
+    return Gtk.ScrolledWindow(child=child, hexpand=hexpand, vexpand=vexpand,
+        min_content_height=minimum or -1, **properties)
 
 
 def inset(widget, size=12):
@@ -128,18 +125,15 @@ class SuggestionPicker(Gtk.MenuButton):
         choices = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.option_buttons.clear()
         for title, value in options:
-            control = button(title, lambda value=value: self._choose(value), classes=("flat",))
+            control = button(title, lambda value=value: self._choose(value), classes=("flat",), tooltip_text=title)
             caption = control.get_child()
             caption.set_xalign(0)
             caption.set_ellipsize(Pango.EllipsizeMode.END)
-            control.set_tooltip_text(title)
             choices.append(control)
             self.option_buttons.setdefault(value.casefold(), control)
 
         if not options:
-            message = label(self.empty or "No matches", secondary=True)
-            message.set_wrap(True)
-            message.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            message = label(self.empty or "No matches", secondary=True, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
             choices.append(inset(message, 6))
 
         return choices
@@ -206,12 +200,9 @@ class NativeTable(Gtk.ColumnView):
                 factory = Gtk.SignalListItemFactory()
                 factory.connect("setup", self._setup, index, title)
                 factory.connect("bind", self._bind, index, title)
-                column = Gtk.ColumnViewColumn.new(title, factory)
-                column.set_resizable(True)
                 width = 105 if title in {"Date", "Issued", "Due"} or title in MONETARY else 175
-                column.set_fixed_width(width)
-                column.set_expand(title == "Memo" or index == len(headers) - 1)
-                self.append_column(column)
+                self.append_column(Gtk.ColumnViewColumn(title=title, factory=factory, resizable=True,
+                    fixed_width=width, expand=title == "Memo" or index == len(headers) - 1))
 
             self.headers = headers
 
@@ -261,13 +252,10 @@ class NativeTable(Gtk.ColumnView):
             column.set_fixed_width(max(105, width + 32))
 
     def _setup(self, _, item, index, title):
-        widget = label("")
-        widget.set_ellipsize(Pango.EllipsizeMode.END)
-        if self.ledger_style:
-            widget.set_single_line_mode(True)
-
-        if title in MONETARY:
-            widget.set_xalign(1.0)
+        monetary = title in MONETARY
+        widget = label("", xalign=1 if monetary else 0, ellipsize=Pango.EllipsizeMode.END,
+            single_line_mode=self.ledger_style)
+        if monetary:
             widget.add_css_class("money")
 
         padded = widget
@@ -277,10 +265,8 @@ class NativeTable(Gtk.ColumnView):
             arrow.set_valign(Gtk.Align.START)
             arrow.connect("clicked", lambda *_: self.emit("activate", item.get_position()))
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
-            summary = label("", secondary=True)
-            summary.set_ellipsize(Pango.EllipsizeMode.END)
-            summary.set_single_line_mode(True)
-            summary.set_attributes(self.summary_attributes)
+            summary = label("", secondary=True, ellipsize=Pango.EllipsizeMode.END,
+                single_line_mode=True, attributes=self.summary_attributes)
             text.append(widget)
             text.append(summary)
             cell.append(arrow)

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from importlib.resources import files
 
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
@@ -98,6 +99,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.equity_rows = {}
         self.equity_heading = None
         self.active_path = None
+        self.sidebar_choice = None
+        self.layout_source = 0
         self.business = ""
         self.displayed_account = None
         self.displayed_filter = ("", "All")
@@ -128,70 +131,39 @@ class LedgerWindow(Gtk.ApplicationWindow):
         else:
             css.load_from_data(LEDGER_CSS.encode("utf-8"))
 
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-        header = Gtk.HeaderBar()
-        header.add_css_class("book-toolbar")
-        self.set_titlebar(header)
-        self.sidebar_choice = None
-        self.layout_source = 0
-        self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
-            tooltip_text="Show or hide the sidebar")
-        self.sidebar_toggle.add_css_class("flat")
-        self.sidebar_toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Sidebar"])
-        header.pack_start(self.sidebar_toggle)
-        self.title = label("ASterling Finance")
-        self.title.add_css_class("title")
-        header.set_title_widget(self.title)
-        self.import_button = button("Import…", lambda: app.request("imports.file"))
-        self.import_button.set_tooltip_text("Import transactions from a statement file")
-        self.transfer = Gtk.Button(label="Transfer…", tooltip_text="Transfer money between accounts")
-        header.pack_start(self.import_button)
-        header.pack_start(self.transfer)
-        self.asset_register = icon_button("view-list-symbolic", "Asset Register")
-        self.new_asset = icon_button("list-add-symbolic", "New Asset…")
-        header.pack_end(self.new_asset)
-        header.pack_end(self.asset_register)
-        self.contribution = button("Record Contribution…", lambda: self.equity_register.record_contribution())
-        self.contribution.set_tooltip_text("Record a cash, asset, or expensed contribution")
-        header.pack_end(self.contribution)
-
-        self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.menu = Gtk.PopoverMenuBar.new_from_model(Gio.Menu())
-        self.menu.add_css_class("book-menu")
-        self.root.append(self.menu)
-        self.set_child(self.root)
-        panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=DEFAULT_SIDEBAR_WIDTH, vexpand=True)
+        self.set_titlebar(self._header())
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.menu = Gtk.PopoverMenuBar(menu_model=Gio.Menu(), css_classes=["book-menu"])
         self.book_stack = Gtk.Stack(hhomogeneous=False, vexpand=True)
         self.welcome = self._welcome()
-        self.book_stack.add_child(self.welcome)
-        self.book_stack.add_child(panes)
-        self.root.append(self.book_stack)
-        self.book_panes = panes
-        # Hiding the pane keeps the sidebar itself measurable.
+        # Hiding the outer box keeps the sidebar itself measurable.
         self.sidebar = self._sidebar()
-        self.sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.sidebar_pane.add_css_class("book-sidebar")
+        self.sidebar_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["book-sidebar"])
         self.sidebar_pane.append(self.sidebar)
         self.sidebar_toggle_handler = self.sidebar_toggle.connect("toggled", self._toggle_sidebar)
         self.ledger_stack = Gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         self.no_accounts = self._no_accounts()
         self.account_ledger = self._ledger()
         self.equity_register = EquityRegister(app)
-        self.ledger_stack.add_child(self.no_accounts)
-        self.ledger_stack.add_child(self.account_ledger)
-        self.ledger_stack.add_child(self.equity_register)
-        panes.set_start_child(self.sidebar_pane)
-        panes.set_end_child(self.ledger_stack)
-        panes.set_resize_start_child(False)
-        panes.set_shrink_start_child(False)
-        self.table.scroll.get_hadjustment().connect("changed", self._adapt_layout)
+        for page in (self.no_accounts, self.account_ledger, self.equity_register):
+            self.ledger_stack.add_child(page)
+
+        self.book_panes = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, position=DEFAULT_SIDEBAR_WIDTH,
+            vexpand=True, start_child=self.sidebar_pane, end_child=self.ledger_stack,
+            resize_start_child=False, shrink_start_child=False)
+        self.book_stack.add_child(self.welcome)
+        self.book_stack.add_child(self.book_panes)
+        root.append(self.menu)
+        root.append(self.book_stack)
+        self.set_child(root)
+        for scroll in (self.table.scroll, self.equity_register.scroll):
+            scroll.get_hadjustment().connect("changed", self._adapt_layout)
         self.table.layout.on_resize = self._adapt_layout
-        self.equity_register.scroll.get_hadjustment().connect("changed", self._adapt_layout)
         self.connect_after("realize", self._watch_surface_layout)
         self.transaction_form = Gio.SimpleAction.new("new-transaction-form", None)
-        self.transaction_form.connect("activate", lambda *_: self.app.request("ledger.new_transaction"))
+        self.transaction_form.connect("activate", lambda *_: app.request("ledger.new_transaction"))
         self.add_action(self.transaction_form)
         self._update_account_view(update_table=False)
         self._update_ledger_visibility()
@@ -203,6 +175,26 @@ class LedgerWindow(Gtk.ApplicationWindow):
             propagation_limit=Gtk.PropagationLimit.SAME_NATIVE)
         clicks.connect("pressed", self._inline_click)
         self.add_controller(clicks)
+
+    def _header(self):
+        self.title = Gtk.Label(label="ASterling Finance", xalign=0, css_classes=["title"])
+        header = Gtk.HeaderBar(title_widget=self.title, css_classes=["book-toolbar"])
+        self.sidebar_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True,
+            tooltip_text="Show or hide the sidebar")
+        self.sidebar_toggle.add_css_class("flat")
+        self.sidebar_toggle.update_property([Gtk.AccessibleProperty.LABEL], ["Sidebar"])
+        self.import_button = button("Import…", lambda: self.app.request("imports.file"))
+        self.import_button.set_tooltip_text("Import transactions from a statement file")
+        self.transfer = Gtk.Button(label="Transfer…", tooltip_text="Transfer money between accounts")
+        self.asset_register = icon_button("view-list-symbolic", "Asset Register")
+        self.new_asset = icon_button("list-add-symbolic", "New Asset…")
+        self.contribution = button("Record Contribution…", lambda: self.equity_register.record_contribution())
+        self.contribution.set_tooltip_text("Record a cash, asset, or expensed contribution")
+        for control in (self.sidebar_toggle, self.import_button, self.transfer):
+            header.pack_start(control)
+        for control in (self.new_asset, self.asset_register, self.contribution):
+            header.pack_end(control)
+        return header
 
     def _key_pressed(self, _controller, key, *_):
         if key == Gdk.KEY_Escape and self.inline and not self.app.busy and not self.app.workflow.get_visible():
@@ -254,11 +246,12 @@ class LedgerWindow(Gtk.ApplicationWindow):
         def respond(window, response):
             self.inline_confirmation = None
             window.destroy()
-            if editor is self.inline and not self.app.busy:
-                if response == Gtk.ResponseType.ACCEPT:
-                    editor.submit()
-                elif response == Gtk.ResponseType.REJECT:
-                    self.app.cancel_edit()
+            if editor is not self.inline or self.app.busy:
+                return
+            if response == Gtk.ResponseType.ACCEPT:
+                editor.submit()
+            elif response == Gtk.ResponseType.REJECT:
+                self.app.cancel_edit()
 
         dialog.connect("response", respond)
         dialog.present()
@@ -331,10 +324,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         sidebar.append(Gtk.Separator())
         register_label = Gtk.Box(spacing=7)
         register_label.append(Gtk.Image(icon_name="view-list-symbolic"))
-        title = label("Asset Register")
-        title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_hexpand(True)
-        register_label.append(title)
+        register_label.append(label("Asset Register", ellipsize=Pango.EllipsizeMode.END, hexpand=True))
         self.sidebar_asset_register = Gtk.Button(child=register_label,
             tooltip_text="Browse tracked assets across all accounts")
         self.sidebar_asset_register.update_property([Gtk.AccessibleProperty.LABEL], ["Asset Register"])
@@ -349,14 +339,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 summary.append(Gtk.Separator())
 
             line = Gtk.Box(spacing=5)
-            name = label(caption, secondary=key != "net")
-            name.set_hexpand(True)
-            line.append(name)
-            balance = label("")
-            balance.add_css_class("money")
-            if key == "net":
-                balance.add_css_class("heading")
-
+            line.append(label(caption, secondary=key != "net", hexpand=True))
+            balance = label("", css_classes=["money", "heading"] if key == "net" else ["money"])
             line.append(balance)
             summary.append(line)
             self.totals[key] = balance
@@ -386,12 +370,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         def update(*_):
             indicator.set_from_icon_name("pan-down-symbolic" if toggle.get_active() else "pan-end-symbolic")
-            was_updating = self.updating
-            self.updating = True
-            try:
+            with self._suspend_updates():
                 self.accounts.invalidate_filter()
-            finally:
-                self.updating = was_updating
             self.sync_sidebar_selection()
 
         toggle.connect("toggled", update)
@@ -407,10 +387,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
     def _welcome(self):
         panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER), 16)
-        title = label("Welcome to ASterling Finance")
-        title.add_css_class("title-2")
-        title.set_halign(Gtk.Align.CENTER)
-        panel.append(title)
+        panel.append(label("Welcome to ASterling Finance", halign=Gtk.Align.CENTER, css_classes=["title-2"]))
         actions = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         actions.append(button("New Database…", lambda: self.app.request("files.new"), classes=("suggested-action",)))
         actions.append(button("Open Existing Database…", lambda: self.app.request("files.open")))
@@ -420,17 +397,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
     def _no_accounts(self):
         panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER), 16)
-        icon = Gtk.Image(icon_name="folder-documents-symbolic", pixel_size=32)
-        icon.add_css_class("empty-book-icon")
-        panel.append(icon)
-        title = label("No Accounts")
-        title.add_css_class("title-2")
-        title.set_xalign(0.5)
-        panel.append(title)
+        panel.append(Gtk.Image(icon_name="folder-documents-symbolic", pixel_size=32, css_classes=["empty-book-icon"]))
+        panel.append(label("No Accounts", xalign=0.5, css_classes=["title-2"]))
         panel.append(label("Create an account or import a statement.", secondary=True))
         self.empty_new_account = button("New Account", lambda: self.app.request("ledger.account"),
-            classes=("suggested-action",))
-        self.empty_new_account.set_halign(Gtk.Align.CENTER)
+            classes=("suggested-action",), halign=Gtk.Align.CENTER)
         panel.append(self.empty_new_account)
         self.no_accounts_spinner = Gtk.Spinner(halign=Gtk.Align.CENTER)
         panel.append(self.no_accounts_spinner)
@@ -439,30 +410,23 @@ class LedgerWindow(Gtk.ApplicationWindow):
     def _ledger(self):
         panel = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 15)
         heading = Gtk.Box(spacing=8)
-        self.account_name = label("")
-        self.account_name.add_css_class("title-2")
-        self.account_name.set_ellipsize(3)
-        self.account_name.set_hexpand(True)
-        heading.append(self.account_name)
-        self.balance = label("")
-        self.balance.add_css_class("heading")
-        heading.append(self.balance)
+        self.account_name = label("", css_classes=["title-2"], ellipsize=Pango.EllipsizeMode.END, hexpand=True)
+        self.balance = label("", css_classes=["heading"])
         self.account_assets = Gtk.Button(label="View Tracked Assets", tooltip_text="Browse individual assets in this account")
-        heading.append(self.account_assets)
         self.reconcile = Gtk.Button(label="Reconcile…")
-        heading.append(self.reconcile)
+        for control in (self.account_name, self.balance, self.account_assets, self.reconcile):
+            heading.append(control)
         panel.append(heading)
         self.filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row = Gtk.Box(spacing=8)
         self.search = Gtk.SearchEntry(placeholder_text="Filter this account", hexpand=True)
-        self.search.connect("search-changed", lambda *_: self.app.filter() if not self.updating else None)
-        row.append(self.search)
         self.status = Gtk.DropDown.new_from_strings(["All statuses"])
-        self.status.connect("notify::selected", lambda *_: self.app.filter() if not self.updating else None)
+        self.search.connect("search-changed", self._filter_changed)
+        self.status.connect("notify::selected", self._filter_changed)
+        row.append(self.search)
         row.append(self.status)
         self.filters.append(row)
-        self.filter_hint = label("Enter at least 3 characters to filter this account.", secondary=True)
-        self.filter_hint.set_visible(False)
+        self.filter_hint = label("Enter at least 3 characters to filter this account.", secondary=True, visible=False)
         self.filters.append(self.filter_hint)
         panel.append(self.filters)
         self.table = LedgerTable(on_activate=self.edit_transaction, on_select=self._transactions_selected,
@@ -471,17 +435,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
             Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
                 vexpand=True, visible=False),
             16)
-        self.empty_text = label("", secondary=True)
-        self.empty_text.set_wrap(True)
-        self.empty_text.set_justify(Gtk.Justification.CENTER)
-        self.empty.append(self.empty_text)
+        self.empty_text = label("", secondary=True, wrap=True, justify=Gtk.Justification.CENTER)
         self.clear_button = button("Clear Filters", self.clear_filters)
-        self.empty.append(self.clear_button)
         self.empty_transaction_form = Gtk.Button(label="New Transaction…", action_name="win.new-transaction-form")
-        self.empty.append(self.empty_transaction_form)
+        for control in (self.empty_text, self.clear_button, self.empty_transaction_form):
+            self.empty.append(control)
         panel.append(self.table)
-        self.archived_note = label("Restore this account to add transactions.", secondary=True)
-        self.archived_note.set_wrap(True)
+        self.archived_note = label("Restore this account to add transactions.", secondary=True, wrap=True)
         panel.append(self.archived_note)
         panel.append(self.empty)
         actions = Gtk.Box(spacing=8)
@@ -490,36 +450,40 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.older_button = button("Older Transactions", self.show_older)
         self.pagination.append(self.newest)
         self.pagination.append(self.older_button)
-        actions.append(self.pagination)
-        actions.append(Gtk.Box(hexpand=True))
         self.save_status = Gtk.Box(accessible_role=Gtk.AccessibleRole.STATUS, visible=False)
-        self.save_message = label("")
-        self.save_message.add_css_class("dim-label")
+        self.save_message = label("", secondary=True)
         self.save_status.append(self.save_message)
-        actions.append(self.save_status)
         self.spinner = Gtk.Spinner()
-        actions.append(self.spinner)
         self.row_actions = Gtk.Box(spacing=8, visible=False)
         self.edit = Gtk.Button(label="Edit")
-        self.row_actions.append(self.edit)
         self.more_menu = Gio.Menu()
         self.more = Gtk.MenuButton(label="More Actions", menu_model=self.more_menu)
-        self.row_actions.append(self.more)
         self.delete = Gtk.Button(label="Delete…")
-        self.row_actions.append(self.delete)
-        actions.append(self.row_actions)
+        for control in (self.edit, self.more, self.delete):
+            self.row_actions.append(control)
+        for control in (self.pagination, Gtk.Box(hexpand=True), self.save_status, self.spinner, self.row_actions):
+            actions.append(control)
         panel.append(actions)
         return panel
 
-    def clear_filters(self, *, request=True):
-        self.app.cancel_filter()
+    def _filter_changed(self, *_):
+        if not self.updating:
+            self.app.filter()
+
+    @contextmanager
+    def _suspend_updates(self):
         was_updating = self.updating
         self.updating = True
         try:
-            self.search.set_text("")
-            self.status.set_selected(0)
+            yield
         finally:
             self.updating = was_updating
+
+    def clear_filters(self, *, request=True):
+        self.app.cancel_filter()
+        with self._suspend_updates():
+            self.search.set_text("")
+            self.status.set_selected(0)
 
         self.filter_hint.set_visible(False)
         self.app.query = ""
@@ -542,15 +506,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         was_equity = self.equity_id is not None
         self.clear_equity_register()
-        if self.app.account == row.account_id:
-            if not was_equity:
-                return
-
-            if self.displayed_filter == (self.app.query, self.app.status):
-                self._update_account_view(update_table=False)
-                self._update_ledger_visibility()
-                self.set_busy(False)
-                return
+        same_account = self.app.account == row.account_id
+        if same_account and not was_equity:
+            return
+        if same_account and self.displayed_filter == (self.app.query, self.app.status):
+            self._update_account_view(update_table=False)
+            self._update_ledger_visibility()
+            self.set_busy(False)
+            return
 
         self.clear_save_confirmation()
         self.app.account = row.account_id
@@ -674,13 +637,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
             self.table.focus_editor(self.quick)
 
     def drop_draft(self, account):
-        if draft := self.entry_drafts.pop(account, None):
-            if self.quick is draft:
-                self.quick = None
+        draft = self.entry_drafts.pop(account, None)
+        if self.quick is draft:
+            self.quick = None
 
     def clear_drafts(self):
-        for account in list(self.entry_drafts):
-            self.drop_draft(account)
+        if any(draft is self.quick for draft in self.entry_drafts.values()):
+            self.quick = None
+        self.entry_drafts.clear()
 
     def _transactions_selected(self, ids):
         if not self.updating:
@@ -763,14 +727,14 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.no_accounts_spinner.set_spinning(busy)
         available = not busy and self.inline is None
         book_open = bool(self.active_path)
-        self.welcome.set_sensitive(available)
         for control in (self.sidebar_toggle, self.import_button, self.asset_register, self.new_asset):
             control.set_visible(book_open)
+        for control in (self.welcome, self.accounts, self.clear_button, self.new_account, self.empty_new_account,
+                self.import_button, self.contribution, self.equity_register, self.newest, self.older_button):
+            control.set_sensitive(available)
 
         self.transfer.set_visible(book_open and self.equity_id is None and self.app.account in self.account_rows)
         self.contribution.set_visible(self.equity_id is not None and self.equity_register.has_entries)
-        self.contribution.set_sensitive(available)
-        self.equity_register.set_sensitive(available)
         if not available:
             if self.account_menu.get_visible():
                 self.account_menu.popdown()
@@ -781,18 +745,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         account = self.has_account_ledger
         self.account_assets.set_visible(account and self._tracks_property(self.account_rows.get(self.app.account)))
-        details = [self.details[item] for item in self.app.selected if item in self.details]
+        details = [item for identity in self.app.selected if (item := self.details.get(identity)) is not None]
         single = len(details) == 1
         linked = single and details[0]["transfer"]
         split_allocation = single and details[0].get("split_allocation", False)
         posting = details[0].get("posting_kind") if single else None
-        self.accounts.set_sensitive(available)
         self.table.set_busy(busy)
         self.filters.set_sensitive(self.inline is None)
-        self.clear_button.set_sensitive(available)
-        self.new_account.set_sensitive(available)
-        self.empty_new_account.set_sensitive(available)
-        self.import_button.set_sensitive(available)
         self.transaction_form.set_enabled(available and account and not self.is_archived)
         self.edit.set_label("Edit Original Split…" if split_allocation else "Edit")
         if posting in POSTING_LABELS:
@@ -806,8 +765,6 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         self.edit.set_tooltip_text(edit_help)
         self.more.set_sensitive(available and bool(details))
-        self.newest.set_sensitive(available)
-        self.older_button.set_sensitive(available)
         for action, command in self.action_items:
             action.set_enabled(available and self.action_available(command, details))
 
@@ -861,14 +818,15 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.table.set_saved_transaction(None)
 
     def transaction_menu(self, identity):
-        if self.app.busy or self.inline or self.app.workflow.get_visible() or identity not in self.details:
+        transaction = self.details.get(identity)
+        if self.app.busy or self.inline or self.app.workflow.get_visible() or transaction is None:
             return None
 
         selected = [item for item in self.app.selected if item in self.details]
         details = [self.details[item] for item in selected]
         menu, actions = Gio.Menu(), Gio.SimpleActionGroup()
         groups = []
-        for group_index, commands in enumerate(transaction_context_groups(identity, self.details[identity], len(details))):
+        for group_index, commands in enumerate(transaction_context_groups(identity, transaction, len(details))):
             entries = []
             for index, command in enumerate(commands):
                 command = {**command, "context": {**command["context"], "selected": selected}}
@@ -903,15 +861,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
         mode = context.get("mode")
         if action == "property.account":
             return self._tracks_property(target)
-        if action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}:
-            return target is not None
         if action == "ledger.archive" and not context.get("restore"):
             return target is not None and not target.info["type"].endswith(ARCHIVED_SUFFIX)
-        if action == "ledger.account" and context.get("editing"):
-            return target is not None
         if action == "files.export" and mode in {"current", "qfx"}:
             return target is not None or (mode == "current" and self.equity_id is not None and account is None)
-        if action == "reports.run" and mode in {"balance", "breakdown"} and not context.get("all"):
+        if (action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}
+                or (action == "ledger.account" and context.get("editing"))
+                or (action == "reports.run" and mode in {"balance", "breakdown"} and not context.get("all"))):
             return target is not None
 
         if action == "equity.register":
@@ -958,8 +914,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         return True
 
     def update(self, response, requested, *, select_ledger=False, navigate=False):
-        self.updating = True
-        try:
+        with self._suspend_updates():
             previous_path = self.active_path
             previous_sidebar_row = self.account_rows.get(self.app.account)
             previous_section = previous_sidebar_row.sidebar_section if previous_sidebar_row is not None else None
@@ -1015,18 +970,19 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 self.inline = None
 
             self._update_account_view(update_table=False)
-            if response.get("transaction_saved") and requested.get("quick") and self.quick:
+            saved_quick = response.get("transaction_saved") and requested.get("quick") and self.quick
+            if saved_quick:
                 self.quick.clear()
 
-            existing = set(ledger["ids"])
-            selection = [revealed] if revealed is not None else [item for item in self.app.selected if item in existing]
+            selection = ([revealed] if revealed is not None
+                else [item for item in self.app.selected if item in self.details])
             self.table.load_ledger(ledger, selection, self.is_liability, quick=self.quick if row else None,
                 inline=self.inline)
-            if revealed in existing:
+            if revealed in self.details:
                 self.table.focus_row(ledger["ids"].index(revealed))
             elif finished_edit:
                 identity = response["transaction_edited"]
-                if identity in existing:
+                if identity in self.details:
                     self.table.focus_row(ledger["ids"].index(identity))
                 else:
                     self.table.view.grab_focus()
@@ -1036,23 +992,20 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 elif ledger["ids"]:
                     self.table.scroll_to(0)
 
-            if response.get("transaction_saved") and requested.get("quick") and self.quick:
+            if saved_quick:
                 self.table.focus_editor(self.quick)
 
             self.displayed_account = self.app.account
             self.displayed_filter = current_filter
             self.displayed_page = current_page
             self._update_ledger_visibility()
-        finally:
-            self.updating = False
 
         self._transactions_selected(selection)
 
     def show_equity_register(self, response):
         self.app.cancel_filter()
         self.clear_save_confirmation()
-        self.updating = True
-        try:
+        with self._suspend_updates():
             if "equity_accounts" in response:
                 self._update_equity_accounts(response["equity_accounts"])
 
@@ -1061,8 +1014,6 @@ class LedgerWindow(Gtk.ApplicationWindow):
             self.sync_sidebar_selection()
             self.table.selection.unselect_all()
             self._update_account_view(update_table=False)
-        finally:
-            self.updating = False
 
         self._transactions_selected([])
 
@@ -1072,12 +1023,8 @@ class LedgerWindow(Gtk.ApplicationWindow):
         else:
             row = self.equity_rows.get(self.equity_id)
 
-        was_updating = self.updating
-        self.updating = True
-        try:
+        with self._suspend_updates():
             self.accounts.select_row(row if row is not None and self._sidebar_row_visible(row) else None)
-        finally:
-            self.updating = was_updating
 
     def clear_equity_register(self):
         self.equity_register.identity = None
@@ -1086,13 +1033,11 @@ class LedgerWindow(Gtk.ApplicationWindow):
         is_asset = name in ASSET_ACCOUNT_TYPES
         section = "assets" if is_asset else "accounts"
         before = None if is_asset else (self.equity_heading or self.assets_heading)
-        group = Gtk.Label(label=name, xalign=0, wrap=True, accessible_role=Gtk.AccessibleRole.HEADING)
-        group.add_css_class("sidebar-group")
+        group = label(name, wrap=True, accessible_role=Gtk.AccessibleRole.HEADING, css_classes=["sidebar-group"])
         heading = self._sidebar_row(group, section=section, before=before)
         rows = self.equity_rows if equity else self.account_rows
         for item in accounts:
-            row = Gtk.ListBoxRow(activatable=not equity)
-            row.add_css_class("sidebar-account")
+            row = Gtk.ListBoxRow(activatable=not equity, css_classes=["sidebar-account"])
             row.account_id = item["id"]
             row.equity = equity
             row.sidebar_section = section
@@ -1100,23 +1045,16 @@ class LedgerWindow(Gtk.ApplicationWindow):
             content = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, focusable=False, can_target=False,
                 min_children_per_line=1, max_children_per_line=2, column_spacing=8, row_spacing=2,
                 margin_start=8, margin_end=8, margin_top=4, margin_bottom=4)
-            name = Gtk.Box(spacing=5)
-            row.archive_icon = Gtk.Image(icon_name=self.archive_icon_name)
-            row.archive_icon.set_visible(False)
-            name.append(row.archive_icon)
-            row.name_label = label("")
-            row.name_label.add_css_class("account-name")
-            row.name_label.set_ellipsize(Pango.EllipsizeMode.END)
+            caption = Gtk.Box(spacing=5)
+            row.archive_icon = Gtk.Image(icon_name=self.archive_icon_name, visible=False)
+            caption.append(row.archive_icon)
             # Reserve space for the name before the balance wraps onto its own line.
-            row.name_label.set_max_width_chars(9)
-            row.name_label.set_single_line_mode(True)
-            name.append(row.name_label)
-            row.balance_label = label("", secondary=True)
-            row.balance_label.set_xalign(1)
-            row.balance_label.set_single_line_mode(True)
-            row.balance_label.add_css_class("money")
-            row.balance_label.add_css_class("sidebar-balance")
-            for child in (name, row.balance_label):
+            row.name_label = label("", css_classes=["account-name"], ellipsize=Pango.EllipsizeMode.END,
+                max_width_chars=9, single_line_mode=True)
+            caption.append(row.name_label)
+            row.balance_label = label("", xalign=1, css_classes=["dim-label", "money", "sidebar-balance"],
+                single_line_mode=True)
+            for child in (caption, row.balance_label):
                 content.append(Gtk.FlowBoxChild(child=child, focusable=False))
             row.set_child(content)
             if not equity:
@@ -1179,7 +1117,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         for item in response["accounts"]:
             groups.setdefault(item["type"].removesuffix(ARCHIVED_SUFFIX), []).append(item)
 
-        order = (*ACCOUNT_TYPE_ORDER, *sorted(groups.keys() - set(ACCOUNT_TYPE_ORDER)))
+        order = (*ACCOUNT_TYPE_ORDER, *sorted(groups.keys() - ACCOUNT_TYPE_ORDER))
         current_rows = [(identity, row.info["type"].removesuffix(ARCHIVED_SUFFIX))
             for identity, row in self.account_rows.items()]
         next_rows = [(item["id"], kind) for kind in order for item in groups.get(kind, ())]

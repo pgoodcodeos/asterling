@@ -32,7 +32,8 @@ class WorkflowWindow(Gtk.Window):
         self.reconciliation_difference = None
         self.attachment_choices = None
         self.set_default_widget(None)
-        self.set_title(response["title"])
+        title = response["title"]
+        self.set_title(title)
         kind = response["kind"]
         account_form = response.get("action") == "ledger.account"
         fields = response.get("fields", [])
@@ -41,14 +42,9 @@ class WorkflowWindow(Gtk.Window):
         empty_asset_register = asset_register and not table["rows"]
         view = inset(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 22 if account_form else 18)
         self.set_child(view)
-        heading = label(response["title"])
+        heading = label(title, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2,
+            ellipsize=Pango.EllipsizeMode.END, max_width_chars=60, tooltip_text=title)
         heading.add_css_class("title-2")
-        heading.set_wrap(True)
-        heading.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        heading.set_lines(2)
-        heading.set_ellipsize(Pango.EllipsizeMode.END)
-        heading.set_max_width_chars(60)
-        heading.set_tooltip_text(response["title"])
         view.append(heading)
         if response.get("detail") and kind != "text":
             detail = label(response["detail"], secondary=True)
@@ -87,9 +83,8 @@ class WorkflowWindow(Gtk.Window):
                 summary_height = len(table.get("asset_summaries", {})) * 15
                 minimum = min(350, max(100, len(table["rows"]) * 28 + summary_height + 36))
 
-            scroll = scroller(results, minimum=minimum)
+            scroll = scroller(results, minimum=minimum, has_frame=asset_register)
             if asset_register:
-                scroll.set_has_frame(True)
                 self._reveal_register_selection(results, scroll)
 
             view.append(scroll)
@@ -206,18 +201,14 @@ class WorkflowWindow(Gtk.Window):
             self.app.invoke(item)
 
     def _command_button(self, response, item, *, classes=()):
-        control = button(item["title"], lambda: self._invoke(response, item), classes=classes)
-        control.set_sensitive(item.get("enabled", True))
-        return control
+        return button(item["title"], lambda: self._invoke(response, item), classes=classes,
+            sensitive=item.get("enabled", True))
 
     def _asset_actions(self, response, selection, commands):
         context = Gtk.Box(spacing=8)
         name = response["expanded_asset_name"]
-        title = label(name)
+        title = label(name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=25, tooltip_text=name)
         title.add_css_class("heading")
-        title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_max_width_chars(25)
-        title.set_tooltip_text(name)
         context.append(title)
 
         menu = Gio.Menu()
@@ -229,8 +220,7 @@ class WorkflowWindow(Gtk.Window):
                 continue
 
             key = f"command-{index}"
-            action = Gio.SimpleAction.new(key, None)
-            action.set_enabled(item.get("enabled", True))
+            action = Gio.SimpleAction(name=key, enabled=item.get("enabled", True))
             action.connect("activate", lambda _, __, command=item: self._invoke(response, command))
             actions.add_action(action)
             section = sections[item.get("section", 0)]
@@ -272,12 +262,8 @@ class WorkflowWindow(Gtk.Window):
             actions.append(self._command_button(response, item))
 
         if actions is not footer:
-            action_scroll = scroller(actions, minimum=80)
-            action_scroll.set_vexpand(False)
-            action_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            action_scroll.set_propagate_natural_height(True)
-            action_scroll.set_max_content_height(160)
-            view.append(action_scroll)
+            view.append(scroller(actions, minimum=80, vexpand=False, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                propagate_natural_height=True, max_content_height=160))
 
         view.append(footer)
         if response["kind"] == "form":
@@ -285,10 +271,10 @@ class WorkflowWindow(Gtk.Window):
             footer.append(cancel)
             destructive = response.get("destructive", False)
             style = "destructive-action" if destructive else "suggested-action"
-            submit = button(response["button"], self._submit, classes=(style,))
+            submit = button(response["button"], self._submit, classes=(style,),
+                sensitive=not self.reconciliation_difference)
             footer.append(submit)
             self.submit_button = submit
-            submit.set_sensitive(not self.reconciliation_difference)
             self.set_default_widget(cancel if destructive else submit)
         elif show_result:
             footer.append(button("Done", self.app.dismiss))
@@ -317,12 +303,8 @@ class WorkflowWindow(Gtk.Window):
         caption.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         caption.set_selectable(True)
         caption.set_valign(Gtk.Align.START)
-        scroll = scroller(caption)
-        scroll.set_vexpand(False)
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_propagate_natural_height(True)
-        scroll.set_max_content_height(maximum)
-        return scroll
+        return scroller(caption, vexpand=False, hscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True, max_content_height=maximum)
 
     def _account_fields(self, fields):
         grid = Gtk.Grid(row_spacing=12, column_spacing=16, valign=Gtk.Align.START)
@@ -332,11 +314,8 @@ class WorkflowWindow(Gtk.Window):
         name_entry = None
         for spec in fields:
             key = spec["key"]
-            caption = label(spec["label"])
+            caption = label(spec["label"], wrap=True, max_width_chars=19, valign=Gtk.Align.START)
             caption.add_css_class("account-field-label")
-            caption.set_wrap(True)
-            caption.set_max_width_chars(19)
-            caption.set_valign(Gtk.Align.START)
             controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, hexpand=True)
             self.inputs[key] = self._editor(spec, selectors, controls, caption)
             if key == "name":
@@ -354,7 +333,7 @@ class WorkflowWindow(Gtk.Window):
             self._bind_visibility(controls, spec, selectors)
             controls.bind_property("visible", caption, "visible", GObject.BindingFlags.SYNC_CREATE)
             if key in {"balance", "setup"}:
-                separator = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                separator = Gtk.Separator()
                 controls.bind_property("visible", separator, "visible", GObject.BindingFlags.SYNC_CREATE)
                 grid.attach(separator, 0, row, 2, 1)
                 row += 1
@@ -363,9 +342,8 @@ class WorkflowWindow(Gtk.Window):
             grid.attach(controls, 1, row, 1, 1)
             row += 1
 
-        scroll = scroller(grid, minimum=85)
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_propagate_natural_height(True)
+        scroll = scroller(grid, minimum=85, hscrollbar_policy=Gtk.PolicyType.NEVER,
+            propagate_natural_height=True)
         return scroll, name_entry
 
     def _form_fields(self, fields, *, table):
@@ -380,30 +358,27 @@ class WorkflowWindow(Gtk.Window):
 
             self.inputs[spec["key"]] = self._editor(spec, selectors, field, caption)
             if hint := spec.get("hint"):
-                message = self._field_hint(hint, selectors)
-                message.set_margin_top(6)
-                field.append(message)
+                field.append(self._field_hint(hint, selectors, margin_top=6))
 
             self._bind_visibility(field, spec, selectors)
             items.append(field)
 
         minimum = min(175 if table else 330, max(85, len(fields) * 53))
-        scroll = scroller(items, minimum=minimum)
-        scroll.set_propagate_natural_height(True)
-        scroll.set_max_content_height(255 if table else 420)
-        return scroll
+        return scroller(items, minimum=minimum, propagate_natural_height=True,
+            max_content_height=255 if table else 420)
 
     def _close(self, *_):
         self._cancel()
         return True
 
     def _cancel(self):
-        if not self.app.busy:
-            cancel = self.response.get("context", {}).get("cancel_action")
-            if cancel:
-                self.app.request(cancel)
-            else:
-                self.app.dismiss()
+        if self.app.busy:
+            return
+
+        if cancel := self.response.get("context", {}).get("cancel_action"):
+            self.app.request(cancel)
+        else:
+            self.app.dismiss()
 
     def _key_pressed(self, _controller, key, *_):
         if key == Gdk.KEY_Escape:
@@ -435,9 +410,8 @@ class WorkflowWindow(Gtk.Window):
         update_visibility()
         control.connect(signal, update_visibility)
 
-    def _field_hint(self, hint, selectors):
-        caption = label(hint if isinstance(hint, str) else "", secondary=True)
-        caption.set_wrap(True)
+    def _field_hint(self, hint, selectors, **properties):
+        caption = label(hint if isinstance(hint, str) else "", secondary=True, wrap=True, **properties)
         if isinstance(hint, str):
             return caption
 
@@ -596,35 +570,35 @@ class WorkflowWindow(Gtk.Window):
         update()
 
     def _suggestion_entry(self, entry, options):
+        if not options:
+            return entry
+
         row = Gtk.Box(spacing=5)
         row.append(entry)
-        if options:
-            row.append(SuggestionPicker(entry, options, limit=60))
-
+        row.append(SuggestionPicker(entry, options, limit=60))
         return row
 
     def _allocation_editor(self, container, values, options, importing, accounts=()):
         entries = []
+        category_groups = {}
         cascading = False
+        value_key = "labels" if importing else "amount"
+        account_options = () if importing else accounts or ()
+        account_ids = [option["value"] for option in account_options]
+        account_names = [option["label"] for option in account_options]
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
         container.append(rows)
 
-        def cascade(entry, record):
+        def cascade(entry, group, next_index):
             nonlocal cascading
             if cascading:
                 return
 
-            source = record[0]
-            payee = " ".join(source["payee"].casefold().split())
-            debit = source["amount"].startswith("-")
+            category = entry.get_text()
             cascading = True
             try:
-                for candidate, target, _ in entries[entries.index(record) + 1 :]:
-                    if (
-                        " ".join(candidate["payee"].casefold().split()) == payee
-                        and candidate["amount"].startswith("-") == debit
-                    ):
-                        target.set_text(entry.get_text())
+                for index in range(next_index, len(group)):
+                    group[index].set_text(category)
             finally:
                 cascading = False
 
@@ -632,23 +606,21 @@ class WorkflowWindow(Gtk.Window):
             item = dict(item)
             row = Gtk.Box(spacing=5)
             category = Gtk.Entry(text=item.get("category", ""), placeholder_text="Category", hexpand=True)
-            key = "labels" if importing else "amount"
-            amount = Gtk.Entry(text=item.get(key, ""), placeholder_text=key.title(), hexpand=True)
+            amount = Gtk.Entry(text=item.get(value_key, ""), placeholder_text=value_key.title(), hexpand=True)
             record = item, category, amount
             entries.append(record)
             if importing:
-                category.connect("changed", cascade, record)
-                description = label(f"{item['date']} · {item['payee']} · {item['amount']}")
-                description.set_tooltip_text(description.get_text())
-                description.set_width_chars(27)
-                description.set_max_width_chars(27)
-                description.set_ellipsize(3)
-                row.append(description)
+                payee = " ".join(item["payee"].casefold().split())
+                group = category_groups.setdefault((payee, item["amount"].startswith("-")), [])
+                group.append(category)
+                category.connect("changed", cascade, group, len(group))
+                description = f"{item['date']} · {item['payee']} · {item['amount']}"
+                row.append(label(description, tooltip_text=description, width_chars=27,
+                    max_width_chars=27, ellipsize=Pango.EllipsizeMode.END))
 
             category_widget = self._suggestion_entry(category, options)
-            if not importing and accounts:
-                account_ids = [option["value"] for option in accounts]
-                account = Gtk.DropDown.new_from_strings([option["label"] for option in accounts])
+            if account_ids:
+                account = Gtk.DropDown.new_from_strings(account_names)
                 selected = item.get("account", "")
                 account.set_selected(account_ids.index(selected) if selected in account_ids else 0)
 
@@ -681,8 +653,9 @@ class WorkflowWindow(Gtk.Window):
             container.append(button("Add Allocation", lambda: add({})))
 
         return lambda: [
-            {**item, "category": category.get_text(), "labels" if importing else "amount": amount.get_text()} for item,
-            category, amount in entries]
+            {**item, "category": category.get_text(), value_key: amount.get_text()}
+            for item, category, amount in entries
+        ]
 
     def _file_picker(self, entry, saving):
         operation = Gtk.FileChooserAction.SAVE if saving else Gtk.FileChooserAction.OPEN
