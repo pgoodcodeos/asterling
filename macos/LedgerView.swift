@@ -39,6 +39,10 @@ struct LedgerView: View {
             Button("OK", action: model.dismissError)
         } message: {
             Text(model.error ?? "")
+        }.alert("Save changes to this transaction?", isPresented: $model.showInlineEditConfirmation) {
+            Button("Save", action: model.saveInlineEdit)
+            Button("Discard Changes", role: .destructive, action: model.cancelInlineEdit)
+            Button("Keep Editing", role: .cancel) {}
         }.task { model.start() }.task(id: model.saveConfirmation?.id) { [confirmation = model.saveConfirmation] in
             guard let confirmation, !Task.isCancelled else { return }
 

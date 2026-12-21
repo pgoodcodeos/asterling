@@ -202,6 +202,189 @@ import Testing
     #expect(height(longName, "-$92,233,720,368,547,758.08", width: 160) > ordinary)
 }
 
+@MainActor @Test func ledgerMouseAndKeyboardActionsCreateEditAndReopenTransactions() async throws {
+    _ = NSApplication.shared
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: directory) }
+
+    let client = try CoreClient()
+    defer { client.close(wait: true) }
+
+    let model = DesktopModel(client: client)
+    func settled() async throws {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while model.busy && clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+
+        try #require(!model.busy)
+        try #require(model.error == nil)
+    }
+
+    model.request("open", values: ["path": directory.appendingPathComponent("book.db").path, "create": true])
+    try await settled()
+    model.request("ledger.account", values: ["name": "Savings", "type": "Savings", "balance": "0"])
+    try await settled()
+    let savings = try #require(model.account?.id)
+    model.request("ledger.account", values: ["name": "Checking", "type": "Checking", "balance": "100"])
+    try await settled()
+    let checking = try #require(model.account?.id)
+    model.request("ledger.new_transaction", values: ["date": "2026-01-05", "payee": "Shop", "debit": "10"],
+        context: ["quick": true])
+    try await settled()
+    let transaction = try #require((model.ledger["ids"] as? [Int])?.first)
+    model.selectedTransactions = [transaction]
+
+    let host = NSHostingView(rootView: LedgerView(model: model))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1230, height: 800), styleMask: .borderless,
+        backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+
+    let content = try #require(window.contentView)
+    host.frame = content.bounds
+    content.addSubview(host)
+    host.layoutSubtreeIfNeeded()
+    func nativeTable(_ view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView, table.delegate is NativeTable.Coordinator { return table }
+
+        return view.subviews.lazy.compactMap(nativeTable).first
+    }
+
+    let table = try #require(nativeTable(host))
+    let coordinator = try #require(table.delegate as? NativeTable.Coordinator)
+    let scroll = try #require(table.enclosingScrollView)
+
+    func click(_ point: NSPoint, count: Int = 1) throws {
+        let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+        NSApplication.shared.sendEvent(down)
+    }
+
+    func rowPoint(_ index: Int) throws -> NSPoint {
+        let row = table.rect(ofRow: index).intersection(table.visibleRect)
+        try #require(!row.isEmpty)
+        return table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+    }
+
+    func textFields(_ view: NSView) -> [NSTextField] {
+        (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(textFields)
+    }
+
+    func type(_ value: String, into placeholder: String, at index: Int) async throws -> NSTextView {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+        var candidate: NSTextField?
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if let row = table.rowView(atRow: index, makeIfNecessary: true) {
+                candidate = textFields(row).first { $0.placeholderString == placeholder && !$0.bounds.isEmpty }
+            }
+
+            if candidate == nil { try await Task.sleep(for: .milliseconds(10)) }
+        } while candidate == nil && clock.now < deadline
+
+        let field = try #require(candidate, "Could not find \(placeholder) in row \(index)")
+        let center = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: nil)
+        try click(center)
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        #expect(window.firstResponder === editor)
+        editor.selectAll(nil)
+        editor.insertText(value, replacementRange: editor.selectedRange())
+        return editor
+    }
+
+    let addIndex = table.numberOfRows - 1
+    let addRow = table.rect(ofRow: addIndex).intersection(table.visibleRect)
+    try #require(!addRow.isEmpty)
+    let balanceColumn = try #require(table.tableColumns.firstIndex { $0.identifier.rawValue == "Balance" })
+    let balance = table.rect(ofColumn: balanceColumn).intersection(table.visibleRect)
+    try #require(!balance.isEmpty)
+    let focusRequest = model.draftFocusRequest
+    try click(table.convert(NSPoint(x: balance.midX, y: addRow.midY), to: nil))
+    #expect(model.selectedTransactions.isEmpty)
+    #expect(model.draftFocusRequest == focusRequest + 1)
+    _ = try await type("New Shop", into: "Payee", at: addIndex)
+    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    #expect(model.selectedTransactions == [transaction])
+    let addEditor = try await type("3.50", into: model.account?.debitLabel ?? "Debit", at: addIndex)
+    #expect(model.selectedTransactions.isEmpty)
+    #expect(model.draft.fields["payee"] == "New Shop")
+    #expect(model.draft.fields["debit"] == "3.50")
+    addEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    try await settled()
+    #expect((model.ledger["rows"] as? [[String]])?.contains { $0[1] == "New Shop" && $0[3] == "$3.50" } == true)
+    host.layoutSubtreeIfNeeded()
+
+    try click(rowPoint(0), count: 2)
+    try await settled()
+    try #require(model.inlineTransaction == transaction)
+    host.layoutSubtreeIfNeeded()
+
+    scroll.scrollerStyle = .legacy
+    scroll.autohidesScrollers = false
+    scroll.tile()
+    let scroller = try #require(scroll.verticalScroller)
+    try #require(!scroller.bounds.isEmpty)
+    let thumb = table.convert(NSPoint(x: scroller.bounds.midX, y: scroller.bounds.midY), from: scroller)
+    #expect(!coordinator.handleInlineClick(at: thumb, in: table))
+
+    let row = table.rect(ofRow: 0).intersection(table.visibleRect)
+    try #require(!row.isEmpty)
+    let inside = NSPoint(x: row.midX, y: row.midY)
+    let outside = NSPoint(x: table.visibleRect.minX - 10, y: row.midY)
+
+    #expect(!coordinator.handleInlineClick(at: inside, in: table))
+    #expect(model.inlineTransaction == transaction)
+    model.inlineDraft.showCalendar = true
+    #expect(!coordinator.handleInlineClick(at: outside, in: table))
+    model.inlineDraft.showCalendar = false
+    try click(NSPoint(x: 30, y: 120))
+    #expect(model.inlineTransaction == nil)
+    #expect(!model.showInlineEditConfirmation)
+    #expect(model.canStartTransaction)
+
+    try click(rowPoint(0), count: 2)
+    try await settled()
+    try #require(model.inlineTransaction == transaction)
+    _ = try await type("Keep this draft", into: "Memo", at: 0)
+    #expect(model.inlineDraft.fields["memo"] == "Keep this draft")
+    #expect(coordinator.handleInlineClick(at: outside, in: table))
+    #expect(model.showInlineEditConfirmation)
+    #expect(model.inlineTransaction == transaction)
+    #expect(!coordinator.handleInlineClick(at: outside, in: table))
+    model.showInlineEditConfirmation = false
+    #expect(model.inlineDraft.fields["memo"] == "Keep this draft")
+    #expect(coordinator.handleInlineClick(at: outside, in: table))
+    model.saveInlineEdit()
+    try await settled()
+    #expect(model.inlineTransaction == nil)
+    #expect((model.ledger["rows"] as? [[String]])?.first?.last == "Keep this draft")
+
+    try click(rowPoint(0), count: 2)
+    try await settled()
+    #expect(model.inlineDraft.fields["memo"] == "Keep this draft")
+    _ = try await type("12.25", into: model.account?.debitLabel ?? "Debit", at: 0)
+    let editEditor = try await type("Saved with Return", into: "Memo", at: 0)
+    editEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+    try await settled()
+    #expect(model.inlineTransaction == nil)
+    let edited = try #require((model.ledger["rows"] as? [[String]])?.first)
+    #expect(edited[3] == "$12.25")
+    #expect(edited.last == "Saved with Return")
+
+    model.request("ledger.transfer", values: ["source": String(checking), "destination": String(savings),
+        "amount": "5.00", "date": "2026-01-08", "memo": "Move to savings"])
+    try await settled()
+    host.layoutSubtreeIfNeeded()
+    let rows = try #require(model.ledger["rows"] as? [[String]])
+    let transfer = try #require(rows.firstIndex { $0.last == "Move to savings" })
+    try click(rowPoint(transfer), count: 2)
+    try await settled()
+    #expect(model.inlineTransaction == nil)
+    #expect(model.workflow?.title == "Transfer")
+}
+
 @MainActor @Test(arguments: [false, true], [false, true]) func assetTableDisclosureActivatesItsRow(
     expanded: Bool, hasSummary: Bool
 ) throws {

@@ -10,7 +10,7 @@ final class TransactionDraft: ObservableObject {
     private var suggestedFields: Set<String> = []
     private var previewedInput: [String: String]?
     private var manuallyEntered: Set<String> = []
-    private var originalClassification: (payee: String, isDebit: Bool)?
+    private var originalEdit: (fields: [String: String], date: String)?
 
     var classificationInput: [String: String] { fields.filter { ["payee", "debit", "credit"].contains($0.key) } }
 
@@ -22,15 +22,22 @@ final class TransactionDraft: ObservableObject {
     }
 
     var changedPayeeOrDirection: Bool {
-        guard let originalClassification else { return false }
+        guard let original = originalEdit?.fields else { return false }
 
         let payee = fields["payee", default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
         let hasDebit = !fields["debit", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasCredit = !fields["credit", default: ""].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard !payee.isEmpty, hasDebit != hasCredit else { return false }
 
-        return hasDebit != originalClassification.isDebit
-            || payee.caseInsensitiveCompare(originalClassification.payee) != .orderedSame
+        let originalDebit = !original["debit", default: ""].isEmpty
+        return hasDebit != originalDebit
+            || payee.caseInsensitiveCompare(original["payee", default: ""]) != .orderedSame
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard let originalEdit else { return false }
+
+        return fields != originalEdit.fields || Self.dateFormatter.string(from: date) != originalEdit.date
     }
 
     var additionalLabels: [String] {
@@ -51,7 +58,7 @@ final class TransactionDraft: ObservableObject {
         suggestedFields = []
         previewedInput = nil
         manuallyEntered = []
-        originalClassification = nil
+        originalEdit = nil
         rememberedLabels = []
         focusPayee = focus
     }
@@ -59,8 +66,8 @@ final class TransactionDraft: ObservableObject {
     func load(fields: [String: String], date: String) {
         clear(focus: true)
         self.fields = fields
-        originalClassification = (fields["payee", default: ""], !fields["debit", default: ""].isEmpty)
         self.date = Self.dateFormatter.date(from: date) ?? .now
+        originalEdit = (fields, Self.dateFormatter.string(from: self.date))
     }
 
     func suggest(category: String, labels: String) {
@@ -195,7 +202,7 @@ struct QuickEntry: View {
 
             await Task.yield()
             let isCurrentDraft = editing ? model.inlineTransaction == transaction : model.draft === draft
-            guard !Task.isCancelled, isCurrentDraft else { return }
+            guard !Task.isCancelled, isCurrentDraft, draft.focusPayee else { return }
 
             focus = "payee"
             draft.focusPayee = false
