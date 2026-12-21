@@ -1,6 +1,7 @@
 from datetime import date
 from pathlib import Path
 
+from .. import prepaid_expenses
 from ..business import BUSINESS_CATEGORY_ROLES, OWNER_EXPENSE_ROLES
 from ..error_reporting import close_logging, configure_logging
 from ..local_data import (LogRetention, clear_generated_local_data, load_log_retention, local_data_summary,
@@ -365,8 +366,9 @@ def action_owner_expense(session, values, context):
             raise ValueError("Assign the operating expense role to a category first." if contribution
                 else "Assign an operating expense or tax review role to a category first.")
 
+        today = str(date.today())
         fields = [
-            field("date", "Date", str(date.today()), kind="date"),
+            field("date", "Date", today, kind="date"),
             field("payee", "Vendor or contributor" if contribution else "Vendor"),
             field("amount", "Contribution value expensed" if contribution else "Expense amount"),
             field("category", "Category", eligible[0]["value"], kind="choice", options=eligible),
@@ -374,6 +376,15 @@ def action_owner_expense(session, values, context):
         ]
         if not contribution:
             fields.append(field("reimburse", "Owner will be reimbursed", False, kind="toggle"))
+            accounts = [choice(key, name) for key, name in prepaid_expenses.eligible_accounts(business).items()
+                if name.casefold() != prepaid_expenses.PREPAID_ACCOUNT.casefold()]
+            fields.extend([
+                field("prepaid", "Spread over a prepaid term", False, kind="toggle"),
+                field("coverage_start", "Coverage begins", today, kind="date", visible_when="prepaid"),
+                field("coverage_months", "Term in months", "12", visible_when="prepaid"),
+                field("prepaid_account", "Prepaid asset account", kind="choice", visible_when="prepaid",
+                    options=[choice("", "Prepaid Expenses (create if needed)"), *accounts]),
+            ])
 
         equity = equity_field(business, context.get("equity"))
         if not contribution:
@@ -384,15 +395,65 @@ def action_owner_expense(session, values, context):
         return form("Record Expensed Owner Contribution" if contribution else "Record Owner-Paid Expense",
             "manage.owner_expense", fields, context={"contribution": True} if contribution else None)
 
+    category_id = int(values["category"])
+    paid_on = day(values["date"])
+    amount = dollars_to_cents(values["amount"])
+    reimburse = not contribution and values["reimburse"]
+    receipt = Path(values["receipt"]) if values["receipt"] else None
+    equity_id = int(values["equity"]) if values.get("equity") else None
+    if not contribution and values.get("prepaid"):
+        try:
+            months = int(values["coverage_months"])
+        except ValueError:
+            raise ValueError("Enter a positive whole number of months for the prepaid term.") from None
+
+        start = day(values["coverage_start"])
+        account_id = int(values["prepaid_account"]) if values.get("prepaid_account") else None
+        with session.edit():
+            prepaid_expenses.record_owner_paid(business, paid_on, values["payee"], amount, category_id, values["memo"],
+                start=start, months=months, reimburse=reimburse, receipt=receipt, equity_id=equity_id, account_id=account_id)
+
+        return notice("Prepaid Expense Recorded",
+            "Use Transactions → Post Prepaid Expenses to review and post allocations as they come due.", refresh=True)
+
     with session.edit():
-        category_id = int(values["category"])
         if contribution and not any(key == category_id and role in roles for key, _, role in business.category_roles()):
             raise ValueError("Choose an operating expense category for an expensed contribution.")
 
-        business.record_owner_paid_expense(day(values["date"]), values["payee"], dollars_to_cents(values["amount"]),
-            category_id, values["memo"], reimburse=not contribution and values["reimburse"],
-            receipt=Path(values["receipt"]) if values["receipt"] else None,
-            equity_id=int(values["equity"]) if values.get("equity") else None)
+        business.record_owner_paid_expense(paid_on, values["payee"], amount, category_id, values["memo"],
+            reimburse=reimburse, receipt=receipt, equity_id=equity_id)
+
+
+def action_post_prepaid_expenses(session, values, context):
+    business = session.service.business
+    business.require_configured()
+    title = "Post Prepaid Expenses"
+    if "through" in context:
+        with session.edit(asset_revision=context["revision"]):
+            count = prepaid_expenses.post_due(business, day(context["through"]))
+
+        detail = "Posted 1 allocation." if count == 1 else f"Posted {count} allocations."
+        return notice("Prepaid Expenses Posted", detail, refresh=True)
+
+    if not values:
+        return form(title, "manage.post_prepaid_expenses",
+            [field("through", "Through", str(date.today()), kind="date")], button="Review")
+
+    through = day(values["through"])
+    with business.connection.read_snapshot():
+        revision = session.asset_revision()
+        due = prepaid_expenses.due(business, through)
+
+    if not due:
+        return notice(title, f"No prepaid expense allocations are due through {through}.")
+
+    return form(title, "manage.post_prepaid_expenses",
+        detail=f"{cents_to_dollars(sum(row['amount'] for row in due))} due through {through}",
+        table=table(("Posting Date", "Vendor", "Category", "Amount", "Purchase"), (
+            (row["posting_date"], row["payee"], row["category"], cents_to_dollars(row["amount"]),
+                f"#{row['purchase_id']} · {row['memo']}")
+            for row in due
+        )), context={"through": str(through), "revision": revision}, button="Post")
 
 
 def action_local_data(session, values, context):

@@ -13,7 +13,7 @@ if find_spec("asterling_gtk") is not None:
 class GtkMenuTests(unittest.TestCase):
     def test_grouping_preserves_every_command_and_sorts_each_section(self):
         expected_sizes = {"File": [3, 1, 2, 3, 3, 1], "Accounts": [4, 4, 3],
-            "Transactions": [5, 6, 3, 7, 2, 8, 5, 2], "Reports": [6, 6, 4, 2, 5, 8, 1],
+            "Transactions": [5, 6, 3, 7, 2, 8, 6, 2], "Reports": [6, 6, 4, 2, 5, 8, 1],
             "Manage": [6, 3, 2, 1, 2, 2, 2, 2], "Help": [1, 1]}
         for name, commands in menus().items():
             with self.subTest(menu=name):
@@ -46,7 +46,8 @@ class GtkMenuTests(unittest.TestCase):
         self.assertFalse({"manage.roles", "manage.marketplace", "parties.list", "billing.taxes"} & manage)
         transactions = {item["action"] for item in visible["Transactions"]}
         self.assertIn("assets.record", transactions)
-        self.assertFalse({"assets.owner_contribution", "manage.owner_expense"} & transactions)
+        self.assertFalse({"assets.owner_contribution", "manage.owner_expense", "manage.post_prepaid_expenses"}
+            & transactions)
 
     def test_context_menu_offers_state_transitions_and_separates_destructive_actions(self):
         expected = {"posted": [("Mark Pending", "pending")], "pending": [("Mark Posted", "posted")],

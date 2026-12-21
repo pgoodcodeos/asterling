@@ -30,9 +30,30 @@ def _create_version_one(connection):
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
-        assert database.schema_version == CURRENT_SCHEMA_VERSION == 4
+        assert database.schema_version == CURRENT_SCHEMA_VERSION == 5
 
     assert not list(tmp_path.glob("*.before-upgrade-*.bak"))
+
+
+def test_upgrade_from_schema_four_preserves_asset_history(tmp_path):
+    path = tmp_path / "version-four.db"
+    with closing(Database(path)) as database:
+        finance = FinanceService(database)
+        equipment = finance.add_account("Equipment", "Tangible Asset")
+        asset = finance.property.acquire("Camera", date(2025, 3, 1), "contribution", 35000, account_id=equipment)
+        original = finance.property.snapshot(asset)
+        with database.connection.atomic():
+            database.connection.execute("DROP TABLE prepaid_expense_allocations")
+            database.connection.execute("PRAGMA user_version = 4")
+
+    with closing(Database(path, initialize=False)) as database:
+        assert database.schema_version == CURRENT_SCHEMA_VERSION
+        assert FinanceService(database).property.snapshot(asset) == original
+        assert database.connection.execute("SELECT COUNT(*) FROM prepaid_expense_allocations").fetchone()[0] == 0
+
+    backup, = tmp_path.glob("*.before-upgrade-*.bak*")
+    with closing(sqlite3.connect(backup)) as original_book:
+        assert original_book.execute("PRAGMA user_version").fetchone()[0] == 4
 
 
 @parametrize("version", [0, CURRENT_SCHEMA_VERSION + 1, CURRENT_SCHEMA_VERSION + 2])
@@ -144,6 +165,15 @@ def test_current_schema_rejects_an_incomplete_equity_schema(tmp_path):
         broken.connection.execute("ALTER TABLE equity_transfers DROP COLUMN memo")
 
     with raises(sqlite3.DatabaseError, match="missing its owner equity account details"):
+        Database.validate_existing(path)
+
+
+def test_current_schema_rejects_an_incomplete_prepaid_schedule(tmp_path):
+    path = tmp_path / "broken-prepaid.db"
+    with closing(Database(path)) as broken, broken.connection:
+        broken.connection.execute("ALTER TABLE prepaid_expense_allocations DROP COLUMN amount")
+
+    with raises(sqlite3.DatabaseError, match="missing prepaid expense records"):
         Database.validate_existing(path)
 
 

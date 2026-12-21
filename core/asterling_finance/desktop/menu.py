@@ -89,6 +89,7 @@ def menus():
                 command("Invoices and Receivables…", "documents.list", kind="invoice", requires_business=True),
                 command("Bills and Payables…", "documents.list", kind="bill", requires_business=True)),
             (None, command("Record Owner-Paid Expense…", "manage.owner_expense", requires_business=True),
+                command("Post Prepaid Expenses…", "manage.post_prepaid_expenses", requires_business=True),
                 command("Record Owner Contribution…", "assets.owner_contribution", requires_business=True),
                 command("Assign Equity Account…", "equity.assign", requires_business=True),
                 command("Journal Adjustment…", "adjustments.post", requires_business=True),

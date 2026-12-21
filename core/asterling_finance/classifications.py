@@ -210,6 +210,8 @@ class Classifications:
                     (target_id, source_id))
                 self.connection.execute("UPDATE transaction_splits SET category_id = ? WHERE category_id = ?",
                     (target_id, source_id))
+                self.connection.execute("UPDATE prepaid_expense_allocations SET category_id = ? WHERE category_id = ?",
+                    (target_id, source_id))
                 for column in ("default_debit_category_id", "default_credit_category_id"):
                     self.connection.execute(f"UPDATE payees SET {column} = ? WHERE {column} = ?", (target_id, source_id)
                     )
@@ -292,6 +294,11 @@ class Classifications:
                 raise ValueError("This category is used by transactions. Merge it into another category.")
 
         with self.connection.atomic():
+            if table == "categories" and self.connection.execute(
+                "SELECT 1 FROM prepaid_expense_allocations WHERE category_id = ? LIMIT 1", (record_id,)
+            ).fetchone():
+                raise ValueError("This category is used by a prepaid expense. Merge it into another category.")
+
             if table == "categories" and self.connection.execute("""
                 SELECT 1 FROM billing_draft_lines WHERE category_id=?
                 UNION ALL SELECT 1 FROM parties WHERE default_category=? COLLATE NOCASE LIMIT 1""",

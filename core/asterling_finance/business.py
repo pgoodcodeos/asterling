@@ -118,7 +118,7 @@ class OwnerEquityActivity(Enum):
 
     @classmethod
     def for_line(cls, line: Row) -> OwnerEquityActivity:
-        if line["asset_activity"] == "contribution":
+        if line["asset_activity"] == "contribution" or line["is_prepaid_contribution"]:
             return cls.NON_CASH_CONTRIBUTION
 
         if line["asset_activity"] == "owner_draw":
@@ -382,6 +382,12 @@ class BusinessLedger:
                     WHERE s.category_id=? LIMIT 1""", (category_id,)).fetchone():
                     raise ValueError(f"{name} is used by a posted journal adjustment and must keep its business role.")
 
+                if role not in OWNER_EXPENSE_ROLES and self.connection.execute("""SELECT 1
+                    FROM prepaid_expense_allocations allocation WHERE category_id = ? AND posting_id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM journal_adjustments WHERE reverses = allocation.purchase_id)
+                    LIMIT 1""", (category_id,)).fetchone():
+                    raise ValueError(f"{name} is used by a prepaid expense and must keep an expense or tax review role.")
+
                 if self.connection.execute("""SELECT 1 FROM documents d JOIN transactions t ON t.id=d.transaction_id
                     WHERE t.category_id=? AND (CASE d.kind WHEN 'invoice' THEN 'income' ELSE 'expense' END) IS NOT ?
                     LIMIT 1""", (category_id, role)).fetchone():
@@ -463,19 +469,7 @@ class BusinessLedger:
 
         with self.connection.atomic():
             self.require_configured()
-            self.connection.execute(
-                """INSERT OR IGNORE INTO accounts(name, account_type, business_role)
-                   VALUES ('Owner Reimbursements', 'Other', 'owner_reimbursements')"""
-            )
-            account = self.connection.execute(
-                "SELECT id, is_archived FROM accounts WHERE business_role = 'owner_reimbursements'"
-            ).fetchone()
-            if account is None:
-                raise ValueError("Rename the existing Owner Reimbursements account to free that name.")
-
-            if account["is_archived"]:
-                raise ValueError("Restore the Owner Reimbursements account before recording an expense.")
-
+            account = self.get_or_add_owner_reimbursement_account()
             category = self.connection.execute("SELECT business_role FROM categories WHERE id = ? AND is_system = 0 AND name != 'Loan Principal' COLLATE NOCASE",
                 (category_id,)).fetchone()
             if category is None or category["business_role"] not in OWNER_EXPENSE_ROLES:
@@ -486,7 +480,7 @@ class BusinessLedger:
                 """INSERT INTO transactions(account_id, transaction_date, payee_id, amount,
                                              category_id, memo)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (account["id"], paid_on.isoformat(), payee_id, -amount if reimburse else 0, category_id, memo.strip()),
+                (account, paid_on.isoformat(), payee_id, -amount if reimburse else 0, category_id, memo.strip()),
             )
             transaction_id = int(cursor.lastrowid)
             if not reimburse:
@@ -503,6 +497,28 @@ class BusinessLedger:
                 self.finance._insert_attachment(transaction_id, attachment)
 
         return transaction_id
+
+    def get_or_add_owner_reimbursement_account(self) -> int:
+        with self.connection.atomic():
+            self.require_configured()
+            account = self.connection.execute(
+                "SELECT id, is_archived FROM accounts WHERE business_role = 'owner_reimbursements'"
+            ).fetchone()
+            if account is None:
+                new_account = self.connection.execute(
+                    """INSERT INTO accounts(name, account_type, business_role)
+                       VALUES ('Owner Reimbursements', 'Other', 'owner_reimbursements')
+                       ON CONFLICT(name) DO NOTHING"""
+                )
+                if not new_account.rowcount:
+                    raise ValueError("Rename the existing Owner Reimbursements account to free that name.")
+
+                return int(new_account.lastrowid)
+
+            if account["is_archived"]:
+                raise ValueError("Restore the Owner Reimbursements account before recording an expense.")
+
+            return account["id"]
 
     def _owner_funding_category(self) -> int:
         return self._owner_category(("Owner Contributions", "Owner-Funded Expenses"))
@@ -592,6 +608,8 @@ class BusinessLedger:
                     OR a.business_role IN ('marketplace', 'owner_reimbursements')
                     OR asset.activity IN ('depreciation', 'amortization', 'sale', 'write_off')
                     OR property.kind = 'trade_allowance'
+                    OR EXISTS (SELECT 1 FROM prepaid_expense_allocations prepaid WHERE prepaid.posting_id =
+                        COALESCE((SELECT reverses FROM journal_adjustments WHERE transaction_id = t.id), t.id))
                     OR (
                         EXISTS (SELECT 1 FROM journal_adjustments adj WHERE adj.transaction_id = t.id)
                         AND EXISTS (SELECT 1 FROM split_transfer_links l WHERE l.transaction_id = t.id)
@@ -870,6 +888,9 @@ class BusinessLedger:
                 SELECT allocation.*, t.transaction_date, a.name AS account, a.business_role AS account_role,
                        t.amount AS entry_amount, p.name AS payee, t.memo,
                        COALESCE(equity.name, :default_equity) AS equity_account,
+                       EXISTS (SELECT 1 FROM prepaid_expense_allocations prepaid WHERE prepaid.purchase_id =
+                           COALESCE((SELECT reverses FROM journal_adjustments WHERE transaction_id = t.id), t.id))
+                           AS is_prepaid_contribution,
                        (SELECT COUNT(*) FROM attachments WHERE transaction_id = t.id) AS receipts
                 FROM owner_allocations allocation JOIN transactions t ON t.id = allocation.id
                 JOIN accounts a ON a.id = t.account_id JOIN payees p ON p.id = t.payee_id
@@ -910,6 +931,8 @@ class BusinessLedger:
             return self._month_end_review(start, end)
 
     def _month_end_review(self, start: date, end: date) -> ReportResult:
+        from .prepaid_expenses import unposted
+
         validate_date_range(start, end)
         activity = _amount_sum_sql("CASE WHEN t.transaction_state = 'posted' THEN t.amount ELSE 0 END", "activity")
         accounts = self.connection.execute(
@@ -943,6 +966,12 @@ class BusinessLedger:
             open_items[advance["ledger_account_id"]] -= sign * advance["balance"]
         payment_issues = list(documents.payment_review(start, end, open_docs, advances))
         rows.extend(payment_issues)
+        issue_ids = {int(row[-1]) for row in payment_issues if row[-1]}
+        for line in unposted(self, end):
+            issue_ids.add(line["purchase_id"])
+            rows.append(("Prepaid expense due", line["account"], line["posting_date"],
+                f"{line['payee']} · {line['category']}", cents_to_dollars(line["amount"]), str(line["purchase_id"])))
+
         for account in accounts:
             balance = account["opening"] + _amount_sum(account, "activity")
             if (account["is_archived"] and not balance and not open_items.get(account["id"])
@@ -1016,7 +1045,6 @@ class BusinessLedger:
                     "Reconciled entries differ from the statement", cents_to_dollars(difference), "")
             )
 
-        issue_ids = {int(row[-1]) for row in payment_issues if row[-1]}
         for line in self._period_lines(start, end, review_only=True):
             if reason := self._review_reason(line):
                 issue_ids.add(line["id"])

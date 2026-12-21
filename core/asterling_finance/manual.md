@@ -73,7 +73,7 @@ In personal or business books, choose Reports → General Journal to inspect the
 
 **Business Profit & Loss** uses the accrual basis. It recognizes posted invoices and bills on their issue dates and includes manual adjustments. Monthly Profit & Loss uses the same basis.
 
-**Cash-Basis Profit & Loss** recognizes invoice and bill payments when applied. It allocates partial payments across outstanding lines and sales tax in proportion to the remaining amounts. Unapplied advances enter profit when applied. Sales tax payable and capitalized purchases stay out of profit. The report includes card purchases, owner-paid expenses, marketplace activity, depreciation, amortization and asset disposals. It includes journal adjustments offset entirely by cash, bank or card entries. Review other manual accruals separately, especially if you settle them outside the invoice and bill workflows.
+**Cash-Basis Profit & Loss** recognizes invoice and bill payments when applied. It allocates partial payments across outstanding lines and sales tax in proportion to the remaining amounts. Unapplied advances enter profit when applied. Sales tax payable and capitalized purchases stay out of profit. The report includes prepaid expense allocations, card purchases, owner-paid expenses, marketplace activity, depreciation, amortization and asset disposals. It includes other journal adjustments offset entirely by cash, bank or card entries. Review other manual accruals separately, especially if you settle them outside the invoice and bill workflows.
 
 **Monthly Income and Spending (Register Activity)** can include pending entries and owner funding. Use the business reports for profit.
 
@@ -92,6 +92,8 @@ Registers open on their newest entries. Choose **Older Entries** to browse back.
 Transactions with an Owner Equity category go to Owner Capital by default. Select a posted transaction and choose Transactions → Assign Equity Account to change that default for the transaction. In Edit Transaction Split, choose an equity account as the destination on each applicable line. For a $1,000 deposit funded by two partners, enter $600 for one capital account and $400 for the other. A split line with a chosen equity account keeps its own destination. You can also choose an equity account when recording an asset contribution, a noncash draw, or an owner-funded expense. Financial Position lists each capital account alongside opening balance equity and accumulated profit or loss. Unclassified activity and unresolved transfers appear below equity under Items to Review.
 
 Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
+
+For a payment covering several months, turn on **Spread over a prepaid term** and enter the coverage start and term in months. ASterling records the payment in a prepaid asset account and calculates month-end allocations by covered days. Choose **Transactions → Post Prepaid Expenses** to review and post all allocations due through a date. The remaining cost stays in the prepaid asset account until its allocations are posted. **Month-End Review** and the accounting period lock dialog list allocations that are still due. To correct the original purchase after saving, **Reverse Journal Adjustment** also reverses any posted allocations and cancels the rest.
 
 Business databases also offer these reports:
 

@@ -147,26 +147,19 @@ class AssetLedger:
                 category = self._available_category(
                     "Gain or Loss on Asset Sale" if activity == "sale" else category.strip() or label
                 )
+                payee_id = self.finance._payee_id(payee or label)
                 cursor = connection.execute(
                     """INSERT INTO transactions(account_id, transaction_date, payee_id, amount, category_id, memo)
                        VALUES (?, ?, ?, ?, ?, ?)""",
-                    (asset.id, day.isoformat(), self.finance._payee_id(payee or label), book_change,
+                    (asset.id, day.isoformat(), payee_id, book_change,
                         self.finance._category_id(category), memo.strip()),
                 )
                 transaction_id = int(cursor.lastrowid)
                 if activity == "sale":
-                    self.finance.set_transaction_splits(transaction_id, (
-                        TransactionSplit("Transfer", -amount, settlement.id),
-                        TransactionSplit(category, amount + book_change),
-                    ))
-                    if payee:
-                        connection.execute(
-                            """UPDATE transactions SET payee_id = ?
-                               WHERE id IN (
-                                   SELECT counterpart_id FROM split_transfer_links WHERE transaction_id = ?
-                               )""",
-                            (self.finance._payee_id(payee), transaction_id),
-                        )
+                    splits = (TransactionSplit("Transfer", -amount, settlement.id),
+                        TransactionSplit(category, amount + book_change))
+                    self.finance.set_transaction_splits(transaction_id, splits,
+                        counterpart_payee_id=payee_id if payee else None)
 
             connection.execute(
                 """INSERT INTO asset_transactions(transaction_id, activity, original_cost, tax_basis, fair_market_value)

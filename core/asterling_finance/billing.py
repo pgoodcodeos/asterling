@@ -409,14 +409,9 @@ class BillingMixin:
                 None) or self.service.assets._available_category("Bill Allocations")
         transaction_id = self._post(account, when, party, sum(line.amount for line in allocations),
             category, memo, 0, None)
-        self.service.set_transaction_splits(transaction_id, allocations)
+        payee = self.service._account_payee_id(party) if any(line.account_id is not None for line in allocations) else None
+        self.service.set_transaction_splits(transaction_id, allocations, counterpart_payee_id=payee)
         counterparts = tuple(line.counterpart_id for line in self.service.transaction_splits(transaction_id))
-        payee = self.service._account_payee_id(party)
-        self.db.connection.execute(
-            """UPDATE transactions SET payee_id = ? WHERE id IN
-               (SELECT counterpart_id FROM split_transfer_links WHERE transaction_id = ?)""",
-            (payee, transaction_id),
-        )
         return transaction_id, counterparts
 
     def _record_asset_credit(self, transaction_id):

@@ -31,7 +31,7 @@ import Testing
     }
 
     let groupSizes: [DesktopMenuLayout: [Int]] = [
-        .accounts: [4, 4, 3], .transactions: [5, 6, 3, 7, 2, 8, 5, 2], .reports: [6, 6, 4, 2, 5, 8, 1],
+        .accounts: [4, 4, 3], .transactions: [5, 6, 3, 7, 2, 8, 6, 2], .reports: [6, 6, 4, 2, 5, 8, 1],
         .manage: [6, 3, 2, 1, 2, 2, 2, 2], .help: [1]
     ]
     for layout in DesktopMenuLayout.allCases {
@@ -70,15 +70,18 @@ import Testing
     #expect(transactionCommands.first { $0.title == "Void Selected…" }?.submenu == nil)
     let assetActivity = try #require(transactionCommands.first { $0.action == "assets.record" })
     let contribution = try #require(transactionCommands.first { $0.action == "assets.owner_contribution" })
+    let prepaidExpenses = try #require(transactionCommands.first { $0.action == "manage.post_prepaid_expenses" })
     let model = DesktopModel()
     model.path = "/tmp/finance.db"
     #expect(!model.canInvoke(ownerEquity))
     #expect(!model.canInvoke(contribution))
+    #expect(!model.canInvoke(prepaidExpenses))
     #expect(model.canInvoke(assetActivity))
     #expect(model.canInvoke(position))
     model.business = "Sample Business"
     #expect(model.canInvoke(ownerEquity))
     #expect(model.canInvoke(contribution))
+    #expect(model.canInvoke(prepaidExpenses))
 
     let splitTitle = LedgerDetails([:]).splitActionTitle
     let editGroup = try #require(grouped.groups(for: .transactions, splitTitle: splitTitle)

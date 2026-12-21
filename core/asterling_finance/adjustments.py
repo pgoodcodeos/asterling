@@ -14,9 +14,12 @@ if TYPE_CHECKING:
 REGISTER_NAME = "Journal Adjustments"
 ADJUSTABLE_ROLES = frozenset(OPERATING_SECTIONS) | OTHER_PROFIT_ROLES
 UNREVERSED = """
-    SELECT a.transaction_id, t.transaction_date, t.memo
+    SELECT a.transaction_id, t.transaction_date, t.memo,
+           (SELECT account_id FROM prepaid_expense_allocations WHERE purchase_id = a.transaction_id
+            ORDER BY posting_date LIMIT 1) AS prepaid_account_id
     FROM journal_adjustments a JOIN transactions t ON a.transaction_id = t.id
     WHERE a.reverses IS NULL
+      AND NOT EXISTS (SELECT 1 FROM prepaid_expense_allocations WHERE posting_id = a.transaction_id)
       AND NOT EXISTS (SELECT 1 FROM journal_adjustments WHERE reverses = a.transaction_id)
 """
 
@@ -57,11 +60,12 @@ def post(ledger: BusinessLedger, when: date, memo: str, lines: Iterable[tuple[st
                 splits.append(TransactionSplit("", -debit, equity_account_id=int(raw)))
             else:
                 splits.append(TransactionSplit("Transfer", -debit, account_id=int(raw)))
-        return _record(ledger, when, memo, splits)
+        return record(ledger, when, memo, splits)
 
 
-def _record(ledger: BusinessLedger, when: date, memo: str, splits: list[TransactionSplit],
-        reverses: int | None = None) -> int:
+def record(ledger: BusinessLedger, when: date, memo: str, splits: Iterable[TransactionSplit], *,
+        reverses: int | None = None, payee_id: int | None = None) -> int:
+    splits = tuple(splits)
     if not memo.strip():
         raise ValueError("Enter a reason for the adjustment.")
     if len(splits) < 2 or sum(line.amount for line in splits):
@@ -70,22 +74,30 @@ def _record(ledger: BusinessLedger, when: date, memo: str, splits: list[Transact
     # category-only adjustments. No posting goes to the parent register itself.
     connection = ledger.connection
     finance = ledger.finance
-    parent = connection.execute(
-        "SELECT id, account_type, is_archived FROM accounts WHERE name = ? COLLATE NOCASE", (REGISTER_NAME,)
-    ).fetchone()
-    if parent is None:
-        register = finance.add_account(REGISTER_NAME, "Current Asset")
-    elif parent["is_archived"] or parent["account_type"] != "Current Asset":
-        raise ValueError("Restore the Journal Adjustments register or free its name.")
-    else:
-        register = parent["id"]
-    description = f"Reversal of entry {reverses}" if reverses else "Journal Adjustment"
-    entry = connection.execute("""INSERT INTO transactions(account_id,transaction_date,payee_id,amount,category_id,memo)
-        VALUES (?,?,?,0,?,?)""", (register, when.isoformat(), finance._payee_id(description),
-        finance._category_id("Uncategorized"), memo.strip())).lastrowid
-    finance.set_transaction_splits(entry, splits)
-    connection.execute("INSERT INTO journal_adjustments(transaction_id,reverses) VALUES (?,?)", (entry, reverses))
-    return entry
+    with connection.atomic():
+        ledger.require_configured()
+        parent = connection.execute(
+            "SELECT id, account_type, is_archived FROM accounts WHERE name = ? COLLATE NOCASE", (REGISTER_NAME,)
+        ).fetchone()
+        if parent is None:
+            register = finance.add_account(REGISTER_NAME, "Current Asset")
+        elif parent["is_archived"] or parent["account_type"] != "Current Asset":
+            raise ValueError("Restore the Journal Adjustments register or free its name.")
+        else:
+            register = parent["id"]
+
+        if payee_id is None:
+            description = f"Reversal of entry {reverses}" if reverses else "Journal Adjustment"
+            register_payee = finance._payee_id(description)
+        else:
+            register_payee = payee_id
+
+        entry = connection.execute("""INSERT INTO transactions(account_id,transaction_date,payee_id,amount,category_id,memo)
+            VALUES (?,?,?,0,?,?)""", (register, when.isoformat(), register_payee,
+            finance._category_id("Uncategorized"), memo.strip())).lastrowid
+        finance.set_transaction_splits(entry, splits, counterpart_payee_id=payee_id)
+        connection.execute("INSERT INTO journal_adjustments(transaction_id,reverses) VALUES (?,?)", (entry, reverses))
+        return entry
 
 
 def reversible_entries(ledger: BusinessLedger):
@@ -93,14 +105,40 @@ def reversible_entries(ledger: BusinessLedger):
 
 
 def reverse(ledger: BusinessLedger, entry: int, when: date, memo: str) -> int:
+    from .prepaid_expenses import check_posted_balance
+
     ledger.require_configured()
     with ledger.connection.atomic():
         original = ledger.connection.execute(UNREVERSED + " AND a.transaction_id = ?", (entry,)).fetchone()
-        if not original or when.isoformat() < original["transaction_date"]:
+        day = when.isoformat()
+        if not original or day < original["transaction_date"]:
             raise ValueError("Choose an unreversed adjustment and a date on or after the original.")
-        splits = [TransactionSplit(line.category, -line.amount, line.account_id, equity_account_id=line.equity_account_id)
-            for line in ledger.finance.transaction_splits(entry)]
-        return _record(ledger, when, memo, splits, entry)
+
+        prepaid_account = original["prepaid_account_id"]
+        if prepaid_account is not None:
+            latest_allowed = max(date.today(), date.fromisoformat(original["transaction_date"]))
+            if when > latest_allowed:
+                raise ValueError(f"Choose a prepaid expense reversal date on or before {latest_allowed}.")
+
+            postings = ledger.connection.execute("""SELECT posting_id, posting_date FROM prepaid_expense_allocations
+                WHERE purchase_id = ? AND posting_id IS NOT NULL ORDER BY posting_date""", (entry,)).fetchall()
+            if postings and day < postings[-1]["posting_date"]:
+                raise ValueError("Reverse the prepaid expense on or after its latest posting.")
+
+            for posting in postings:
+                _reverse_entry(ledger, posting["posting_id"], when, memo)
+
+        reversal = _reverse_entry(ledger, entry, when, memo)
+        if prepaid_account is not None:
+            check_posted_balance(ledger, prepaid_account, day, reversal)
+
+        return reversal
+
+
+def _reverse_entry(ledger: BusinessLedger, entry: int, when: date, memo: str) -> int:
+    splits = (TransactionSplit(line.category, -line.amount, line.account_id, equity_account_id=line.equity_account_id)
+        for line in ledger.finance.transaction_splits(entry))
+    return record(ledger, when, memo, splits, reverses=entry)
 
 
 def protect_entries(connection):
