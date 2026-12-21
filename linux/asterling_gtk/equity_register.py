@@ -1,4 +1,4 @@
-from gi.repository import Gdk, Gio, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
 from .widgets import NativeTable, button, inset, label, scroller
 
@@ -11,16 +11,12 @@ class EquityRegister(Gtk.Box):
         self.identity = None
         self.commands = []
         heading = Gtk.Box(spacing=8)
-        self.name = label("")
+        self.name = label("", ellipsize=Pango.EllipsizeMode.END, hexpand=True)
         self.name.add_css_class("title-2")
-        self.name.set_ellipsize(3)
-        self.name.set_hexpand(True)
         heading.append(self.name)
-        self.balance = label("")
+        self.balance = label("", wrap=True, tooltip_text="Includes posted entries.")
         self.balance.add_css_class("heading")
         self.balance.add_css_class("money")
-        self.balance.set_wrap(True)
-        self.balance.set_tooltip_text("Includes posted entries.")
         heading.append(self.balance)
         self.menu = Gio.Menu()
         self.actions = Gtk.MenuButton(label="Equity Actions", menu_model=self.menu)
@@ -33,8 +29,7 @@ class EquityRegister(Gtk.Box):
         self.table.add_controller(keys)
         self.empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER,
             valign=Gtk.Align.CENTER, vexpand=True)
-        title = label("No Posted Entries", secondary=True)
-        self.empty.append(title)
+        self.empty.append(label("No Posted Entries", secondary=True))
         self.empty.append(button("Record Contribution…", self.record_contribution, classes=("suggested-action",)))
         self.scroll = scroller(self.empty)
         self.scroll.get_vadjustment().connect("changed", self._scroll_to_latest)
@@ -45,8 +40,7 @@ class EquityRegister(Gtk.Box):
         self.pagination = Gtk.Box(spacing=8)
         footer.append(self.pagination)
         footer.append(Gtk.Box(hexpand=True))
-        self.open_button = button("Open Entry", self._open_selected_entry)
-        self.open_button.set_sensitive(False)
+        self.open_button = button("Open Entry", self._open_selected_entry, sensitive=False)
         footer.append(self.open_button)
         self.append(footer)
         self.table.selection.connect("notify::selected-item", self._update_open_button)
@@ -93,8 +87,7 @@ class EquityRegister(Gtk.Box):
                 continue
 
             key = f"action-{index}"
-            action = Gio.SimpleAction.new(key, None)
-            action.set_enabled(command.get("enabled", True))
+            action = Gio.SimpleAction(name=key, enabled=command.get("enabled", True))
             action.connect("activate", lambda _, __, item=command: self.app.invoke(item))
             actions.add_action(action)
             self.menu.append(command["title"], f"equity.{key}")

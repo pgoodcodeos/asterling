@@ -21,8 +21,6 @@ class LedgerLayout:
 
     def __init__(self, reference):
         self.reference = reference
-        self.widths = [140, 110, 90, 90, 90, 110]
-        self.line_height = 26
         self.headers = ["Date", "Payee / Category", "Labels", "Money out", "Money in", "Balance"]
         self.values = [[], [], [], [], [], []]
         self.grids = weakref.WeakSet()
@@ -95,31 +93,33 @@ class LedgerLayout:
 
         sample = self.reference.create_pango_layout("Ag")
         sample.set_font_description(font)
-        height = sample.get_pixel_size()[1]
-        self.line_height = max(26, height + 8)
+        self.line_height = max(26, sample.get_pixel_size()[1] + 8)
 
         # Reserve the calendar chevron and the compact text actions on the second line.
-        self.widths = [max(self.text_width("2000-00-00") + 40, self.text_width("Save Cancel") + 24), 105, 85, 0, 0, 0]
+        self.base_widths = [max(self.text_width("2000-00-00") + 40, self.text_width("Save Cancel") + 24), 105, 85]
+        amount_width = self.text_width("-$0,000.00")
         for index in (3, 4, 5):
-            self.widths[index] = (
-                max(self.text_width(self.headers[index], heading=True),
-                    *(self.text_width(value) for value in self.values[index]), self.text_width("-$0,000.00"))
-                + 24
-            )
+            width = max(
+                self.text_width(self.headers[index], heading=True),
+                amount_width,
+                max((self.text_width(value) for value in self.values[index]), default=0),
+            ) + 24
             if self.reference.header_labels:
                 header = self.reference.header_labels[index]
-                self.widths[index] = max(self.widths[index], header.measure(Gtk.Orientation.HORIZONTAL, -1)[0] + 16)
+                width = max(width, header.measure(Gtk.Orientation.HORIZONTAL, -1)[0] + 16)
+            self.base_widths.append(width)
 
-        self.base_widths = self.widths[:]
         self.fit_amounts()
         return GLib.SOURCE_REMOVE
 
     def fit_amounts(self):
         self.widths = self.base_widths[:]
         for editor in (self.reference.quick, self.reference.inline):
-            if editor:
-                for index, key in ((3, "debit"), (4, "credit")):
-                    self.widths[index] = max(self.widths[index], self.text_width(editor.fields[key].get_text()) + 24)
+            if editor is None:
+                continue
+            for index, key in ((3, "debit"), (4, "credit")):
+                width = self.text_width(editor.fields[key].get_text()) + 24
+                self.widths[index] = max(self.widths[index], width)
 
         if self._refresh_grids() and self.on_resize:
             self.on_resize()
@@ -217,14 +217,14 @@ class LedgerEntry(Gtk.Grid):
             self.add_css_class("voided")
 
         posting = POSTING_LABELS.get(detail.get("posting_kind"))
-        status = " · ".join(
-            filter(
-                None,
-                (detail["state"].title() if detail["state"] != "posted" else "", detail["clearance"].title(),
-                    "Reviewed" if detail["reviewed"] else "", "Tax-related" if detail["tax"] else "",
-                    posting[0] if posting else ""),
-            )
+        status_parts = (
+            detail["state"].title() if detail["state"] != "posted" else "",
+            detail["clearance"].title(),
+            "Reviewed" if detail["reviewed"] else "",
+            "Tax-related" if detail["tax"] else "",
+            posting[0] if posting else "",
         )
+        status = " · ".join(filter(None, status_parts))
         memo = " · ".join(filter(None, (status, row[7])))
         split_allocation = detail.get("split_allocation", False)
         category = "Split allocation" if split_allocation else detail["category"]
@@ -239,54 +239,47 @@ class LedgerEntry(Gtk.Grid):
         self._line(layout, "debit", "-" + row[3] if row[3] else "", 3, 1, money=True)
         self._line(layout, "credit", row[4], 4, 1, money=True)
         self._line(layout, "balance-spacer", "", 5, 1)
-        receipt = self._line(layout, "attachments", attachments, 0, 2, secondary=True)
+        container = self._line(layout, "attachments", attachments, 0, 2)
         if attachments:
-            icon = Gtk.Image.new_from_icon_name("mail-attachment-symbolic")
-            receipt.get_parent().prepend(icon)
-            receipt.get_parent().set_tooltip_text(f"{attachments} attachment(s)")
+            container.prepend(Gtk.Image.new_from_icon_name("mail-attachment-symbolic"))
+            container.set_tooltip_text(f"{attachments} attachment(s)")
 
-        self._line(layout, "category", category, 1, 2, secondary=True, help_text=category_help)
-        self._line(layout, "labels", detail["labels"], 2, 2, secondary=True)
-        self._line(layout, "memo", memo, 3, 2, span=2, secondary=True)
+        self._line(layout, "category", category, 1, 2, help_text=category_help)
+        self._line(layout, "labels", detail["labels"], 2, 2)
+        self._line(layout, "memo", memo, 3, 2, span=2)
         self._line(layout, "balance", row[5], 5, 2, money=True)
+        accessible_parts = (
+            row[0], row[1], category, detail["labels"],
+            f"{layout.headers[3]} {row[3]}" if row[3] else "",
+            f"{layout.headers[4]} {row[4]}" if row[4] else "",
+            f"Running balance {row[5]}", status,
+            f"{attachments} attachments" if attachments else "", row[7],
+        )
         self.update_property(
             [Gtk.AccessibleProperty.LABEL],
-            [
-                ", ".join(
-                    filter(
-                        None,
-                        (row[0], row[1], category, detail["labels"], f"{layout.headers[3]} {row[3]}" if row[3] else "",
-                            f"{layout.headers[4]} {row[4]}" if row[4] else "", f"Running balance {row[5]}", status,
-                            f"{attachments} attachments" if attachments else "", row[7]),
-                    )
-                )
-            ],
+            [", ".join(filter(None, accessible_parts))],
         )
 
-    def _line(self, layout, key, text, column, line, span=1, *, money=False, secondary=False, help_text=""):
-        widget = label(single_line(text), secondary=secondary)
+    def _line(self, layout, key, text, column, line, span=1, *, money=False, help_text=""):
+        widget = label(single_line(text), secondary=line == 2 and not money, xalign=1 if money else 0,
+            single_line_mode=True, wrap=False, tooltip_text=help_text or text or None)
         if self.voided:
             attributes = Pango.AttrList()
             attributes.insert(Pango.attr_strikethrough_new(True))
             widget.set_attributes(attributes)
             widget.add_css_class("dim-label")
 
-        widget.set_single_line_mode(True)
-        widget.set_wrap(False)
         if not money and key != "date":
             widget.set_ellipsize(Pango.EllipsizeMode.END)
             widget.set_max_width_chars(1)
 
         if money:
-            widget.set_xalign(1)
             widget.add_css_class("money")
             if key == "debit" and text and not self.voided:
                 widget.add_css_class("error")
 
-        widget.set_tooltip_text(help_text or text or None)
-        layout.cell(self, widget, column, line, span)
         self.labels[key] = widget
-        return widget
+        return layout.cell(self, widget, column, line, span)
 
 
 class LedgerTable(Gtk.Box):
@@ -311,23 +304,19 @@ class LedgerTable(Gtk.Box):
         self.header = self.layout.grid()
         self.header.add_css_class("ledger-header")
         for index, title in enumerate(self.layout.headers):
-            widget = label(title)
+            widget = label(title, xalign=1 if index >= 3 else 0, single_line_mode=True)
             widget.add_css_class("heading")
-            widget.set_single_line_mode(True)
             if index in (1, 2):
                 widget.set_ellipsize(Pango.EllipsizeMode.END)
                 widget.set_max_width_chars(1)
 
-            if index >= 3:
-                widget.set_xalign(1)
-
             self.layout.cell(self.header, widget, index, 1)
             self.header_labels.append(widget)
 
-        self.header_scroll = Gtk.ScrolledWindow(child=self.header, hexpand=True,
+        header_scroll = Gtk.ScrolledWindow(child=self.header, hexpand=True,
             hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER,
             propagate_natural_height=True)
-        self.append(self.header_scroll)
+        self.append(header_scroll)
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self._setup)
         factory.connect("bind", self._bind)
@@ -343,9 +332,9 @@ class LedgerTable(Gtk.Box):
         self.view.add_controller(keys)
         self.scroll = scroller(self.view)
         self.scroll.get_vadjustment().connect("notify::page-size", lambda *_: self._schedule_scroll())
-        self.header_scroll.set_hadjustment(self.scroll.get_hadjustment())
-        self.scroll.get_hadjustment().connect("changed",
-            lambda adjustment: self.layout.resize(adjustment.get_page_size()))
+        adjustment = self.scroll.get_hadjustment()
+        header_scroll.set_hadjustment(adjustment)
+        adjustment.connect("changed", lambda adjustment: self.layout.resize(adjustment.get_page_size()))
         self.append(self.scroll)
         # Keep the native surface alive for GTK's pending tooltip queries.
         self.context_popover = Gtk.PopoverMenu()
@@ -366,21 +355,22 @@ class LedgerTable(Gtk.Box):
     def _bind(self, _factory, item):
         record = item.get_item()
         editor = record.editor
-        widget = editor if editor else LedgerEntry(self.layout, *record.cells)
-        parent = widget.get_parent()
-        if parent:
+        saved = editor is None
+        widget = LedgerEntry(self.layout, *record.cells) if saved else editor
+        if not saved and (parent := widget.get_parent()):
             parent.remove(widget)
 
-        item.get_child().append(widget)
-        saved = editor is None
+        box = item.get_child()
+        box.append(widget)
         if saved:
             self.bound_items[record.identity] = item
             if self.saved_transaction_id is not None and record.identity == self.saved_transaction_id:
                 widget.add_css_class("ledger-saved")
 
-        item.set_selectable(saved and self.inline is None)
-        item.set_activatable(saved and self.inline is None)
-        item.get_child().set_sensitive(True)
+        interactive = saved and self.inline is None
+        item.set_selectable(interactive)
+        item.set_activatable(interactive)
+        box.set_sensitive(True)
         widget.set_sensitive(not self.busy and (editor is self.inline or self.inline is None))
 
     def _unbind(self, _factory, item):
@@ -626,21 +616,15 @@ class LedgerTable(Gtk.Box):
 
         def focus():
             nonlocal attempts
-            if editor is not (self.inline or self.quick) or self.busy or editor.app.workflow.get_visible():
-                self.focus_source = 0
-                return GLib.SOURCE_REMOVE
+            if editor is (self.inline or self.quick) and not self.busy and not editor.app.workflow.get_visible():
+                attempts += 1
+                if editor.get_mapped():
+                    editor.focus_payee()
+                    self._queue_scroll(index)
+                elif attempts < 12:
+                    return GLib.SOURCE_CONTINUE
 
-            attempts += 1
-            if editor.get_mapped():
-                editor.focus_payee()
-                self._queue_scroll(index)
-                self.focus_source = 0
-                return GLib.SOURCE_REMOVE
-
-            if attempts >= 12:
-                self.focus_source = 0
-                return GLib.SOURCE_REMOVE
-
-            return GLib.SOURCE_CONTINUE
+            self.focus_source = 0
+            return GLib.SOURCE_REMOVE
 
         self.focus_source = GLib.timeout_add(20, focus)

@@ -662,6 +662,21 @@ class GtkTests(unittest.TestCase):
         self.assertFalse(balance_group.get_visible())
         self.assertFalse(hint.get_visible())
 
+    def test_import_category_propagates_to_later_matching_payees_and_directions(self):
+        container = Gtk.Box()
+        records = [
+            {"date": "2026-01-01", "payee": payee, "amount": amount, "category": "Original"}
+            for payee, amount in (
+                ("Coffee Shop", "-1"), ("  COFFEE  SHOP  ", "-2"), ("Other Shop", "-3"),
+                ("Coffee Shop", "4"), ("coffee shop", "-5"),
+            )
+        ]
+        values = self.app.workflow._allocation_editor(container, records, (), importing=True)
+        categories = [widget for widget in descendants(container)
+            if isinstance(widget, Gtk.Entry) and widget.get_placeholder_text() == "Category"]
+        categories[1].set_text("Meals")
+        self.assertEqual([row["category"] for row in values()], ["Original", "Meals", "Original", "Original", "Meals"])
+
     def test_dismissing_opening_import_selects_the_created_account(self):
         self.app.session.service.business.configure("Studio")
         self.open_workflow("equity.register", equity=1)
