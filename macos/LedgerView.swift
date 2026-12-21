@@ -148,7 +148,7 @@ struct LedgerView: View {
             expanded.wrappedValue.toggle()
         } label: {
             Label(title, systemImage: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                .fontWeight(.semibold).imageScale(.small)
+                .font(.body.weight(.bold)).imageScale(.small)
         }.buttonStyle(.borderless).accessibilityValue(expanded.wrappedValue ? "Expanded" : "Collapsed")
         let control = action()
 
@@ -174,7 +174,7 @@ struct LedgerView: View {
     }
 
     private func sidebarGroupLabel(_ title: String) -> some View {
-        Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        Text(title).font(.body.weight(.semibold))
             .accessibilityAddTraits(.isHeader)
     }
 

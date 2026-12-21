@@ -11,7 +11,7 @@ from typing import Iterable
 
 DEFAULT_DATA_DIR = Path.home() / ".asterling"
 DEFAULT_DATABASE = DEFAULT_DATA_DIR / "finance.db"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 OLDEST_SCHEMA_VERSION = 1
 SQLITE_BATCH_SIZE = 500
 SQLITE_INTEGER_MAX = (1 << 63) - 1
@@ -433,10 +433,27 @@ class Database:
 
             if version < 2:
                 self._install_schema_two()
+
             if version == 3:
                 self._upgrade_property_register()
-            else:
+            elif version < 3:
                 self._install_property_register()
+
+            if version < 5 <= CURRENT_SCHEMA_VERSION:
+                self.connection.execute("""CREATE TABLE prepaid_expense_allocations (
+                    purchase_id INTEGER NOT NULL REFERENCES journal_adjustments(transaction_id),
+                    posting_date TEXT NOT NULL,
+                    account_id INTEGER NOT NULL REFERENCES accounts(id),
+                    category_id INTEGER NOT NULL REFERENCES categories(id),
+                    amount INTEGER NOT NULL CHECK(typeof(amount) = 'integer' AND amount > 0),
+                    posting_id INTEGER REFERENCES journal_adjustments(transaction_id),
+                    PRIMARY KEY (purchase_id, posting_date)
+                )""")
+                self.connection.execute("""CREATE INDEX prepaid_expense_allocations_due
+                    ON prepaid_expense_allocations(posting_date, purchase_id) WHERE posting_id IS NULL""")
+                self.connection.execute("""CREATE UNIQUE INDEX prepaid_expense_allocations_posted
+                    ON prepaid_expense_allocations(posting_id) WHERE posting_id IS NOT NULL""")
+
             self.connection.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
             self._validate_schema(self.connection)
 
@@ -650,6 +667,11 @@ class Database:
             Database._validate_schema_two(connection, tables, columns["accounts"])
         if version >= 3:
             Database._validate_property_register(connection, tables, version)
+        if version >= 5:
+            prepaid_columns = {row[1] for row in connection.execute("PRAGMA table_info(prepaid_expense_allocations)")}
+            required = {"purchase_id", "posting_date", "account_id", "category_id", "amount", "posting_id"}
+            if not required <= prepaid_columns:
+                raise sqlite3.DatabaseError("The selected database is missing prepaid expense records.")
 
         return version
 

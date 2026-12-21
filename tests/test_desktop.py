@@ -9,6 +9,8 @@ from datetime import date, timedelta
 from importlib.util import find_spec
 from pathlib import Path
 
+from asterling_finance import adjustments, prepaid_expenses
+from asterling_finance.controls import lock_period, reopen_period
 from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database, DatabaseVersionError
 from asterling_finance.desktop.imports import start_import
 from asterling_finance.desktop import reports as desktop_reports
@@ -873,6 +875,122 @@ def test_asset_workflows_in_personal_and_business_books(desktop, tmp_path):
     assert desktop.service.business.profit_and_loss(date.fromisoformat(when), date.fromisoformat(when)).summary.net == -2_000
     summary = submit(desktop, equity, start=when, end=when)
     assert ["Owner-Funded Expenses", "$20.00"] in summary["table"]["rows"]
+
+
+@parametrize("reimburse", [False, True])
+def test_owner_paid_prepaid_expense_schedules_and_reverses_allocations(desktop, tmp_path, reimburse):
+    finance = desktop.service
+    business = finance.business
+    business.configure("Studio")
+    category = next(key for key, name, _ in business.category_roles() if name == "Hosting and Domains")
+    expense = open_form(desktop, "manage.owner_expense")
+    fields = {item["key"]: item for item in expense["fields"]}
+    assert fields["prepaid"]["value"] is False
+    assert fields["coverage_months"]["visible_when"] == "prepaid"
+    receipt = tmp_path / "receipt.txt"
+    receipt.write_text("Two years of registration", encoding="utf-8")
+
+    paid_on = date(2024, 2, 29)
+    march = date(2024, 3, 31)
+    april = date(2024, 4, 30)
+    recorded = submit(desktop, expense, date=str(paid_on), coverage_start="2024-03-01", coverage_months="24",
+        payee="Registrar", amount="73.01", category=str(category), prepaid=True, receipt=str(receipt),
+        reimburse=reimburse)
+    assert recorded["title"] == "Prepaid Expense Recorded"
+    accounts = {account.name: account for account in finance.list_accounts()}
+    account = accounts["Prepaid Expenses"]
+    purchase, = finance.transactions(accounts["Journal Adjustments"].id)
+    assert purchase.payee == "Registrar"
+    assert finance.transactions(account.id)[0].payee == "Registrar"
+    assert finance.list_attachments(purchase.id)[0].file_name == "receipt.txt"
+    assert account.balance == 7301
+    if reimburse:
+        assert accounts["Owner Reimbursements"].balance == -7301
+    else:
+        assert business.equity_account_balances()[0][2] == 7301
+        assert ("Non-Cash Contributions", "$73.01") in business.owner_equity(paid_on, april)[0].rows
+
+    with raises(ValueError, match="must keep an expense or tax review role"):
+        business.set_category_roles({category: "income"})
+
+    connection = desktop.database.connection
+    total, first, last, count = connection.execute("""SELECT SUM(amount), MIN(posting_date), MAX(posting_date),
+        COUNT(*) FROM prepaid_expense_allocations WHERE purchase_id = ?""", (purchase.id,)).fetchone()
+    assert (total, first, last, count) == (7301, str(march), "2026-02-28", 24)
+    assert business.profit_and_loss(paid_on, april).summary.spending == 0
+    lock = submit(desktop, open_form(desktop, "controls.lock"), start="2024-04-01", end=str(april), reason="Closed")
+    assert lock["title"] == "Review Before Locking"
+    assert [(row[0], row[2]) for row in lock["table"]["rows"]] == [
+        ("Prepaid expense due", str(march)), ("Prepaid expense due", str(april)),
+    ]
+
+    with connection.atomic():
+        period = lock_period(connection, april, april, "Closed")
+
+    date_form = open_form(desktop, "manage.post_prepaid_expenses")
+    preview = submit(desktop, date_form, through=str(april))
+    purchase_label = f"#{purchase.id} · {purchase.memo}"
+    assert preview["table"]["rows"] == [
+        [str(march), "Registrar", "Hosting and Domains", "$3.10", purchase_label],
+        [str(april), "Registrar", "Hosting and Domains", "$3.00", purchase_label],
+    ]
+    with raises(ValueError, match="locked period"):
+        submit(desktop, preview)
+
+    assert finance.get_account(account.id).balance == 7301
+    assert business.profit_and_loss(paid_on, april).summary.spending == 0
+    with connection.atomic():
+        reopen_period(connection, period, "Correct period")
+
+    preview = submit(desktop, date_form, through=str(april))
+    assert submit(desktop, preview)["detail"] == "Posted 2 allocations."
+    assert finance.get_account(account.id).balance == 6691
+    assert business.profit_and_loss(paid_on, april).summary.spending == 610
+    assert business.cash_basis_profit_and_loss(paid_on, april).summary.spending == 610
+    assert not [row for row in business.month_end_review(paid_on, april).rows if row[0] == "Prepaid expense due"]
+    assert submit(desktop, date_form, through=str(april))["kind"] == "notice"
+
+    reversal = open_form(desktop, "adjustments.reverse")
+    choices = reversal["fields"][0]["options"]
+    assert [item["value"] for item in choices] == [str(purchase.id)]
+    submit(desktop, reversal, date=str(april), memo="Correct registration")
+    assert finance.get_account(account.id).balance == 0
+    assert business.profit_and_loss(paid_on, april).summary.spending == 0
+    assert business.cash_basis_profit_and_loss(paid_on, april).summary.spending == 0
+    if not reimburse:
+        assert ("Non-Cash Contributions", "$0.00") in business.owner_equity(paid_on, april)[0].rows
+
+    assert submit(desktop, date_form, through="2024-05-31")["kind"] == "notice"
+
+
+def test_prepaid_expense_correction_preserves_later_posted_balances(desktop):
+    finance = desktop.service
+    business = finance.business
+    business.configure("Studio")
+    category = next(key for key, name, _ in business.category_roles() if name == "Hosting and Domains")
+    january = date(2024, 1, 1)
+    february = date(2024, 2, 1)
+    cutoff = date(2024, 2, 29)
+    prepaid_expenses.record_owner_paid(business, january, "Registrar", 1000, category, "February coverage",
+        start=february, months=1)
+    assert prepaid_expenses.post_due(business, cutoff) == 1
+    extra_purchase = prepaid_expenses.record_owner_paid(business, january, "Registrar", 1500, category,
+        "January coverage", start=january, months=1)
+    account = next(item.id for item in finance.list_accounts() if item.name == "Prepaid Expenses")
+    duplicate = finance.add_transaction(account, february, "Registrar", -1500, "Hosting and Domains")
+    assert finance.get_account(account).balance == 0
+
+    with raises(ValueError, match="would fall below zero on 2024-02-01"):
+        prepaid_expenses.post_due(business, cutoff)
+
+    with raises(ValueError, match="would fall below zero on 2024-02-29"):
+        adjustments.reverse(business, extra_purchase, cutoff, "Correct prepayment")
+
+    assert finance.get_account(account).balance == 0
+    assert [row["purchase_id"] for row in prepaid_expenses.due(business, cutoff)] == [extra_purchase]
+    finance.delete_transaction(duplicate)
+    assert prepaid_expenses.post_due(business, cutoff) == 1
+    assert finance.get_account(account).balance == 0
 
 
 def test_asset_details_follow_linked_rows_and_reject_stale_valuation_edits(desktop):

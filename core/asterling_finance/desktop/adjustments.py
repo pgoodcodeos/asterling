@@ -37,10 +37,16 @@ def action_reverse(session, values, context):
         entries = adjustments.reversible_entries(session.service.business)
         if not entries:
             raise ValueError("There are no unreversed journal adjustments.")
+
+        options = [choice(row["transaction_id"], f"{row['transaction_date']} · #{row['transaction_id']} · {row['memo']}")
+            for row in entries]
+        hints = {str(row["transaction_id"]): "Reverses posted allocations and cancels remaining allocations."
+            for row in entries if row["prepaid_account_id"] is not None}
         return form("Reverse Journal Adjustment", "adjustments.reverse", [
-            field("entry", "Original entry", str(entries[0][0]), kind="choice",
-                options=[choice(key, f"{when} · #{key} · {memo}") for key, when, memo in entries]),
-            field("date", "Reversal date", str(date.today()), kind="date"), field("memo", "Reason")], button="Reverse")
+            field("entry", "Original entry", options[0]["value"], kind="choice", options=options,
+                hint={"field": "entry", "messages": hints}),
+            field("date", "Reversal date", str(date.today()), kind="date"), field("memo", "Reason")],
+            button="Reverse")
     entry = adjustments.reverse(session.service.business, int(values["entry"]), day(values["date"]), values["memo"])
     session.discard_undo()
     return notice("Reversal Posted", f"General Journal entry {entry}", refresh=True)

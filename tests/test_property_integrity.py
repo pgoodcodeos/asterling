@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from asterling_finance import database as database_module
 from asterling_finance.controls import lock_period
-from asterling_finance.database import Database
+from asterling_finance.database import CURRENT_SCHEMA_VERSION, Database
 from asterling_finance.models import TransactionSplit
 from asterling_finance.service import FinanceService
 from tests.test_database import _create_version_one
@@ -34,7 +34,7 @@ def test_upgrade_from_version_two_preserves_unallocated_ledger(tmp_path):
     old_backups = set(tmp_path.glob("v2.db.before-upgrade-*.bak*"))
     with closing(Database(path, initialize=False)) as migrated:
         finance = FinanceService(migrated)
-        assert migrated.schema_version == 4
+        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
         assert finance.get_transaction(entry) == transaction
         assert finance.get_account(equipment).balance == 10_000
         assert finance.assets.details(entry).activity == "contribution"
@@ -175,6 +175,7 @@ def test_upgrade_and_restore_preview_keep_locked_trade_history_and_identities(tm
         transient = book.acquire("Other", DAY, "opening", 0)
         book.unregister(transient, book.snapshot(transient).events[0].id)
         with database.connection.atomic():
+            database.connection.execute("DROP TABLE prepaid_expense_allocations")
             for trigger in database_module.PROPERTY_GUARDS - database_module.PROPERTY_GUARDS_V3:
                 database.connection.execute(f"DROP TRIGGER {trigger}")
             database.connection.execute("UPDATE asset_events SET kind='acquisition' WHERE kind='trade_allowance'")
@@ -184,14 +185,14 @@ def test_upgrade_and_restore_preview_keep_locked_trade_history_and_identities(tm
 
     with closing(Database(path)) as migrated:
         service = FinanceService(migrated)
-        assert migrated.schema_version == 4
+        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
         assert service.property.snapshots() == expected
         assert service.property.snapshot(new).cost == 600
         assert service.business.profit_and_loss(DAY, DAY).summary.net == -200
         assert service.get_account(account).balance == 600
         assert service.property.acquire("After", date(2026, 2, 1), "opening", 0) > transient
         migrated.restore_from(preview)
-        assert migrated.schema_version == 4
+        assert migrated.schema_version == CURRENT_SCHEMA_VERSION
         assert service.property.snapshots() == expected
         assert not migrated.connection.execute("PRAGMA foreign_key_check").fetchall()
         with raises(sqlite3.IntegrityError, match="locked accounting period"):

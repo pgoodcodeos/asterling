@@ -65,7 +65,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Your data and backups
 
-Current builds upgrade books from schema versions 1–3 to schema 4. Before upgrading, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to reopen the book in the older version. Purchases already in your ledger can be linked to individual items in the Asset Register after the upgrade.
+Current builds upgrade books from schema versions 1–4 to schema 5. Before upgrading, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to reopen the book in the older version. Purchases already in your ledger can be linked to individual items in the Asset Register after the upgrade.
 
 A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
 

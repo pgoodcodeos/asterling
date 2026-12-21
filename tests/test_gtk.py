@@ -415,6 +415,9 @@ class GtkTests(unittest.TestCase):
         equipment = self.submit_workflow(name="Computer Equipment and Office Displays", type="Tangible Asset",
             balance="1234567890123456.78")["account"]
         row = self.app.window.account_rows[equipment]
+        heading = next(widget for widget in descendants(self.app.window.accounts)
+            if isinstance(widget, Gtk.Label) and widget.get_text() == "Tangible Asset")
+        self.assertEqual(heading.get_accessible_role(), Gtk.AccessibleRole.HEADING)
         content = row.get_child()
         self.app.window.present()
         self.settle()

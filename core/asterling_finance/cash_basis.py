@@ -16,9 +16,10 @@ if TYPE_CHECKING:
     from .business import BusinessLedger
 
 
-CASH_BASIS_NOTE = "Shows document payments and advances when applied, with card and owner-paid costs on purchase dates."
+CASH_BASIS_NOTE = "Shows document payments and advances when applied, with ordinary card and owner-paid costs on purchase dates."
 CASH_BASIS_LIMITATION = (
-    "The report includes asset depreciation, amortization and disposals. Journal adjustments require cash or card offsets."
+    "The report includes prepaid expense allocations and asset depreciation, amortization and disposals. "
+    "Other journal adjustments require cash or card offsets."
 )
 
 PAYMENT_TREATMENTS = {

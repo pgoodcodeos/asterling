@@ -338,6 +338,11 @@ class FinanceService:
             raise ValueError("Reassign or archive the active sales tax tables for this account first.")
         if self.db.connection.execute("SELECT 1 FROM parties WHERE default_account_id=? LIMIT 1", (account_id,)).fetchone():
             raise ValueError("Change the default account on the customer or vendor record first.")
+        if self.db.connection.execute("""SELECT 1 FROM prepaid_expense_allocations allocation
+            WHERE account_id = ? AND posting_id IS NULL
+              AND NOT EXISTS (SELECT 1 FROM journal_adjustments WHERE reverses = allocation.purchase_id)
+            LIMIT 1""", (account_id,)).fetchone():
+            raise ValueError("Post the remaining prepaid expenses or reverse their purchase entries first.")
 
     def set_account_archived(self, account_id: int, archived: bool) -> None:
         with self.db.connection.atomic():
@@ -688,10 +693,11 @@ class FinanceService:
         return retained
 
     def set_transaction_splits(self, transaction_id: int, splits: Iterable[TransactionSplit], *,
-        preserve_counterparts: bool = False) -> None:
+        preserve_counterparts: bool = False, counterpart_payee_id: int | None = None) -> None:
         """Allocate a bank entry to categories or accounts.
 
         With explicit counterpart IDs, rows without an ID create new postings.
+        An explicit payee applies to new counterpart postings.
         """
         splits = tuple(splits)
         if len(splits) == 1:
@@ -868,7 +874,7 @@ class FinanceService:
                    VALUES (?, ?, ?, ?, ?)""",
                 rows,
             )
-            counterpart_payee = None
+            counterpart_payee = counterpart_payee_id
             for position, split in enumerate(splits):
                 if split.account_id is None:
                     continue

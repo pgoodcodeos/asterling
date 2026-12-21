@@ -41,10 +41,12 @@ LEDGER_CSS = """
     .book-sidebar .sidebar-account flowboxchild { padding: 0; }
     .book-sidebar .sidebar-account .account-name { font-weight: 500; }
     .book-sidebar .sidebar-account:selected .sidebar-balance { opacity: 1; }
-    .book-sidebar .sidebar-group { font-size: 0.9em; font-weight: 500; }
+    .book-sidebar .sidebar-group,
+    .book-sidebar button.sidebar-section { font-size: 1.1em; }
+    .book-sidebar .sidebar-group { font-weight: 600; }
     .book-sidebar .sidebar-create { font-size: 0.9em; }
     .book-sidebar button.sidebar-section {
-        font-weight: 600; background: none; border-color: transparent; box-shadow: none;
+        font-weight: 700; background: none; border-color: transparent; box-shadow: none;
     }
     .book-sidebar button.sidebar-section:hover { background: alpha(currentColor, 0.07); }
     .sidebar-summary { padding: 10px 12px; border-radius: 9px; background-color: alpha(currentColor, 0.045); }
@@ -1026,7 +1028,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         is_asset = name in ASSET_ACCOUNT_TYPES
         section = "assets" if is_asset else "accounts"
         before = None if is_asset else (self.equity_heading or self.assets_heading)
-        group = label(name, secondary=True)
+        group = Gtk.Label(label=name, xalign=0, wrap=True, accessible_role=Gtk.AccessibleRole.HEADING)
         group.add_css_class("sidebar-group")
         heading = self._sidebar_row(group, section=section, before=before)
         rows = self.equity_rows if equity else self.account_rows
