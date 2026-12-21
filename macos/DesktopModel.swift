@@ -141,6 +141,7 @@ struct Workflow: Identifiable {
     @Published private var transactionSave: TransactionSaveConfirmation?
     @Published var busy = false
     @Published private(set) var inlineTransaction: Int?
+    @Published var showInlineEditConfirmation = false
     @Published private(set) var draftFocusRequest = 0
     @Published private(set) var ledgerNavigationRequest = 0
     let inlineDraft = TransactionDraft()
@@ -469,15 +470,30 @@ struct Workflow: Identifiable {
     func cancelInlineEdit() {
         guard !busy else { return }
 
+        showInlineEditConfirmation = false
         inlineTransaction = nil
         error = nil
         resumeAfterEdit()
         reloadLedgerIfNeeded()
     }
 
+    func leaveInlineEdit() -> Bool {
+        guard inlineTransaction != nil, !busy, workflow == nil, error == nil, !inlineDraft.showCalendar,
+            !showInlineEditConfirmation else { return false }
+
+        if inlineDraft.hasUnsavedChanges {
+            showInlineEditConfirmation = true
+        } else {
+            cancelInlineEdit()
+        }
+
+        return true
+    }
+
     func saveInlineEdit() {
         guard !busy, let inlineTransaction else { return }
 
+        showInlineEditConfirmation = false
         var editContext: Object = ["transaction": inlineTransaction, "inline": true]
         editContext["edit_version"] = inlineEditVersion
         request("ledger.edit_transaction", values: inlineDraft.values, context: editContext)

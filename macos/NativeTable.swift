@@ -86,8 +86,12 @@ struct NativeTable: NSViewRepresentable {
         return scroll
     }
 
+    static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.stopMonitoringLedgerClicks()
+    }
+
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? NSTableView else { return }
+        guard let table = scroll.documentView as? MenuTable else { return }
 
         let coordinator = context.coordinator
         let previousSavedID = coordinator.parent.savedTransactionID
@@ -105,6 +109,12 @@ struct NativeTable: NSViewRepresentable {
         let account = draftModel?.account
         let draftAccount = headers.isEmpty ? nil : account?.id
         let editing = draftModel?.inlineTransaction
+        if draftModel != nil {
+            coordinator.monitorLedgerClicks(in: table)
+        } else {
+            coordinator.stopMonitoringLedgerClicks()
+        }
+
         let liability = account?.liability
         let headersChanged = coordinator.headers != headers || coordinator.liability != liability
         coordinator.liability = liability
@@ -118,6 +128,8 @@ struct NativeTable: NSViewRepresentable {
             coordinator.headers = headers
             if ledgerStyle && !headers.isEmpty { table.sizeToFit() }
         }
+
+        if draftAccount != nil, coordinator.draftAccount == nil { coordinator.draftLayout.update(from: table) }
 
         let editingChanged = coordinator.editing != editing
         let rowsChanged = coordinator.rows != rows
@@ -256,6 +268,8 @@ struct NativeTable: NSViewRepresentable {
         private var layoutScheduled = false
         private var needsMeasurement = false
         private var needsAmountFit = false
+        private var ledgerClickMonitor: Any?
+        private var ledgerClickSequence = 0
         var draftFocusRequest: Int
         var navigation: Int?
 
@@ -263,6 +277,106 @@ struct NativeTable: NSViewRepresentable {
             self.parent = parent
             assetSummaries = parent.assetSummaries
             draftFocusRequest = parent.draftModel?.draftFocusRequest ?? 0
+        }
+
+        @MainActor fileprivate func monitorLedgerClicks(in table: MenuTable) {
+            guard ledgerClickMonitor == nil else { return }
+
+            ledgerClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) {
+                [weak self, weak table] event in
+                guard let self, let table, let window = table.window, event.window === window,
+                    window.attachedSheet == nil, let content = window.contentView,
+                    content.bounds.contains(content.convert(event.locationInWindow, from: nil))
+                else { return event }
+
+                ledgerClickSequence += 1
+                let point = table.convert(event.locationInWindow, from: nil)
+                return handleLedgerClick(at: point, count: event.clickCount, in: table) ? nil : event
+            }
+        }
+
+        @MainActor func stopMonitoringLedgerClicks() {
+            if let ledgerClickMonitor { NSEvent.removeMonitor(ledgerClickMonitor) }
+
+            ledgerClickMonitor = nil
+            ledgerClickSequence += 1
+        }
+
+        @MainActor private func handleLedgerClick(at point: NSPoint, count: Int, in table: MenuTable) -> Bool {
+            guard let model = parent.draftModel else { return false }
+
+            if model.inlineTransaction != nil { return handleInlineClick(at: point, in: table) }
+
+            guard !model.busy, model.workflow == nil, model.error == nil, !model.draft.showCalendar,
+                table.visibleRect.contains(point), !clicksScroller(at: point, in: table) else { return false }
+
+            let row = table.row(at: point)
+            if row == rows.count, draftAccount != nil, model.canStartTransaction {
+                table.deselectAll(nil)
+                if table.focusTextField(at: point, inRow: row) {
+                    model.draft.focusPayee = false
+                    return true
+                }
+
+                let column = table.column(at: point)
+                if !table.tableColumns.indices.contains(column)
+                    || table.tableColumns[column].identifier.rawValue == "Balance"
+                {
+                    if table.editorRow(owning: table.window?.firstResponder) == nil { model.focusNewTransaction() }
+
+                    return true
+                }
+
+                focusDraftAfterClick(at: row, model: model, table: table)
+                return false
+            }
+
+            return count == 2 && activateRow(row)
+        }
+
+        @MainActor private func focusDraftAfterClick(at row: Int, model: DesktopModel, table: MenuTable) {
+            let sequence = ledgerClickSequence
+            let account = model.selectedAccount
+            // Let the clicked control take focus before using Payee as a fallback for blank space.
+            Task { @MainActor [weak self, weak model, weak table] in
+                guard let self, let model, let table, let window = table.window, sequence == ledgerClickSequence,
+                    account == model.selectedAccount, model.canStartTransaction, !model.draft.showCalendar,
+                    model.selectedTransactions.isEmpty else { return }
+
+                if let focused = table.editorRow(owning: window.firstResponder),
+                    focused === table.rowView(atRow: row, makeIfNecessary: false) { return }
+
+                model.focusNewTransaction()
+            }
+        }
+
+        @MainActor func handleInlineClick(at point: NSPoint, in table: NSTableView) -> Bool {
+            guard let model = parent.draftModel, let transaction = model.inlineTransaction,
+                !clicksScroller(at: point, in: table) else { return false }
+
+            let row = table.row(at: point)
+            if table.visibleRect.contains(point), ids.indices.contains(row), ids[row] == transaction {
+                if let table = table as? MenuTable, !model.busy, model.workflow == nil, model.error == nil,
+                    !model.inlineDraft.showCalendar, !model.showInlineEditConfirmation,
+                    table.focusTextField(at: point, inRow: row)
+                {
+                    model.inlineDraft.focusPayee = false
+                    return true
+                }
+
+                return false
+            }
+
+            return model.leaveInlineEdit()
+        }
+
+        private func clicksScroller(at point: NSPoint, in table: NSTableView) -> Bool {
+            guard let scroll = table.enclosingScrollView else { return false }
+
+            return [scroll.verticalScroller, scroll.horizontalScroller].compactMap { $0 }.contains { scroller in
+                !scroller.isHiddenOrHasHiddenAncestor && scroller.alphaValue > 0
+                    && scroller.bounds.contains(scroller.convert(point, from: table))
+            }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count + (draftAccount == nil ? 0 : 1) }
@@ -460,12 +574,15 @@ struct NativeTable: NSViewRepresentable {
                 Set(table.selectedRowIndexes.compactMap { index in ids.indices.contains(index) ? ids[index] : nil }))
         }
 
-        @objc func doubleClick(_ table: NSTableView) { _ = activateRow(table.clickedRow) }
+        @MainActor @objc func doubleClick(_ table: NSTableView) { _ = activateRow(table.clickedRow) }
 
-        func activateRow(_ row: Int) -> Bool {
-            guard ids.indices.contains(row), let id = ids[row], id != editing else { return false }
+        @MainActor func activateRow(_ row: Int) -> Bool {
+            guard ids.indices.contains(row), let id = ids[row], id != parent.draftModel?.inlineTransaction else {
+                return false
+            }
 
-            if details.indices.contains(row), !details[row].canEdit { return false }
+            // Let the ledger worker explain how to change a protected posting.
+            if parent.draftModel == nil, details.indices.contains(row), !details[row].canEdit { return false }
 
             parent.activate(id)
             return true
@@ -578,7 +695,7 @@ struct NativeTable: NSViewRepresentable {
         }
     }
 
-    private final class MenuTable: NSTableView {
+    fileprivate final class MenuTable: NSTableView {
         var menuForEvent: (@MainActor (NSEvent) -> NSMenu?)?
         var activateRow: ((Int) -> Bool)?
         var cancelEdit: (() -> Bool)?
@@ -589,18 +706,48 @@ struct NativeTable: NSViewRepresentable {
         override func cancelOperation(_ sender: Any?) { if cancelEdit?() != true { super.cancelOperation(sender) } }
 
         override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?) -> Bool {
-            if let view = responder as? NSView {
-                let index = row(for: view)
-
-                // AppKit can reject controls inside a draft row because the row itself cannot be selected.
-                if index >= 0, rowView(atRow: index, makeIfNecessary: false) is HostedRow<QuickEntry>,
-                    (view as? NSControl)?.isEnabled != false
-                {
-                    return true
-                }
+            // Allow controls in nonselectable editor rows to become first responder.
+            if editorRow(owning: responder) != nil, (responder as? NSControl)?.isEnabled != false {
+                return true
             }
 
             return super.validateProposedFirstResponder(responder, for: event)
+        }
+
+        func editorRow(owning responder: NSResponder?) -> NSTableRowView? {
+            var candidate = responder as? NSView
+            if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
+                let field = fieldEditor.delegate as? NSView
+            {
+                candidate = field
+            }
+
+            while let view = candidate, view !== self {
+                if view is HostedRow<QuickEntry> { return view as? NSTableRowView }
+
+                candidate = view.superview
+            }
+
+            return nil
+        }
+
+        func focusTextField(at point: NSPoint, inRow row: Int) -> Bool {
+            guard let window, let content = window.contentView,
+                let editor = rowView(atRow: row, makeIfNecessary: false) as? HostedRow<QuickEntry>,
+                let field = content.hitTest(convert(point, to: content.superview)) as? NSTextField,
+                field.isEditable, field.isEnabled, field.isDescendant(of: editor) else { return false }
+
+            if let current = field.currentEditor(), current === window.firstResponder { return false }
+
+            // The table can keep the previous row as first responder even when a hosted field was clicked.
+            guard window.makeFirstResponder(field), let text = field.currentEditor() as? NSTextView else {
+                return false
+            }
+
+            let insertion = text.characterIndexForInsertion(at: text.convert(point, from: self))
+            if insertion != NSNotFound { text.setSelectedRange(NSRange(location: insertion, length: 0)) }
+
+            return true
         }
 
         override func mouseDown(with event: NSEvent) {

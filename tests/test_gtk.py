@@ -1876,6 +1876,59 @@ class GtkTests(unittest.TestCase):
         self.assertEqual(draft.fields["payee"].get_text(), "Unsaved draft")
         self.assertTrue(draft.is_sensitive())
 
+    def test_clicking_away_from_an_inline_edit_unlocks_the_ledger_or_offers_to_save(self):
+        first, _ = self.populate_ledger()
+        window = self.app.window
+        self.begin_edit(first)
+        controllers = window.observe_controllers()
+        click = next(item for index in range(controllers.get_n_items())
+            if isinstance(item := controllers.get_item(index), Gtk.GestureClick)
+            and item.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE)
+
+        def click_widget(widget):
+            visible, bounds = widget.compute_bounds(window)
+            self.assertTrue(visible)
+            click.emit("pressed", 1, bounds.get_x() + bounds.get_width() / 2, bounds.get_y() + bounds.get_height() / 2)
+            self.settle()
+
+        editor = window.inline
+        click_widget(editor.fields["payee"])
+        self.assertIs(window.inline, editor)
+        scroll = window.table.scroll
+        scroll.set_overlay_scrolling(False)
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.ALWAYS)
+        self.settle()
+        click_widget(scroll.get_vscrollbar())
+        self.assertIs(window.inline, editor)
+        for picker in (editor.date_picker, editor.categories):
+            picker.popup()
+            self.settle()
+            self.assertTrue(picker.get_popover().get_visible())
+            click_widget(window.accounts)
+            self.assertIs(window.inline, editor)
+            picker.popdown()
+            self.settle()
+
+        click_widget(window.accounts)
+        self.assertIsNone(window.inline)
+        self.assertIsNone(window.inline_confirmation)
+        self.assertTrue(window.accounts.is_sensitive())
+
+        self.begin_edit(first)
+        editor = window.inline
+        editor.fields["memo"].set_text("Unsaved change")
+        click_widget(window.accounts)
+        self.assertIs(window.inline, editor)
+        self.assertIsNotNone(window.inline_confirmation)
+        window.inline_confirmation.response(Gtk.ResponseType.CANCEL)
+        self.assertIsNone(window.inline_confirmation)
+        self.assertEqual(editor.fields["memo"].get_text(), "Unsaved change")
+        click_widget(window.accounts)
+        window.inline_confirmation.response(Gtk.ResponseType.REJECT)
+        self.assertIsNone(window.inline)
+        self.assertTrue(window.accounts.is_sensitive())
+        self.assertNotEqual(self.app.session.service.get_transaction(first).memo, "Unsaved change")
+
     def test_category_picker_has_named_options_and_new_transaction_focuses_editor(self):
         self.populate_ledger()
         window = self.app.window

@@ -30,7 +30,9 @@ class QuickEntry(Gtk.Box):
         self.append(self.grid)
         day = self._entry("date", "Date")
         day.set_text(edit["date"] if edit else str(date.today()))
-        self.layout.cell(self.grid, date_entry(day, compact=True), 0, 1)
+        date_box = date_entry(day, compact=True)
+        self.date_picker = date_box.get_last_child()
+        self.layout.cell(self.grid, date_box, 0, 1)
         self.layout.cell(self.grid, self._entry("payee", "Payee"), 1, 1, 2)
         debit, credit = amount_labels(self.liability)
         self.layout.cell(self.grid, self._entry("debit", debit), 3, 1)
@@ -209,6 +211,16 @@ class QuickEntry(Gtk.Box):
 
     def focus_payee(self):
         self.fields["payee"].grab_focus()
+
+    def picker_is_open(self):
+        return any(picker.get_popover().get_visible() for picker in (self.date_picker, self.categories))
+
+    def has_unsaved_changes(self):
+        if not self.edit:
+            return False
+
+        original = {**self.edit["fields"], "date": self.edit["date"]}
+        return any(widget.get_text() != original.get(key, "") for key, widget in self.fields.items())
 
     def clear(self):
         self._set_fields({key: str(date.today()) if key == "date" else "" for key in self.fields})

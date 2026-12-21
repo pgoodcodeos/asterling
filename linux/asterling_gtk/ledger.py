@@ -107,6 +107,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.entry_drafts = {}
         self.quick = None
         self.inline = None
+        self.inline_confirmation = None
         self.categories = []
         self.details = {}
         self.statuses = ["All"]
@@ -198,6 +199,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._key_pressed)
         self.add_controller(keys)
+        clicks = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY, propagation_phase=Gtk.PropagationPhase.CAPTURE,
+            propagation_limit=Gtk.PropagationLimit.SAME_NATIVE)
+        clicks.connect("pressed", self._inline_click)
+        self.add_controller(clicks)
 
     def _key_pressed(self, _controller, key, *_):
         if key == Gdk.KEY_Escape and self.inline and not self.app.busy and not self.app.workflow.get_visible():
@@ -205,6 +210,59 @@ class LedgerWindow(Gtk.ApplicationWindow):
             return True
 
         return False
+
+    def _can_leave_inline_edit(self, editor):
+        return (editor is not None and editor is self.inline and self.get_mapped() and not self.app.busy
+            and not self.app.workflow.get_visible() and self.inline_confirmation is None and not editor.picker_is_open())
+
+    def _inline_click(self, gesture, _count, x, y):
+        editor = self.inline
+        if not self._can_leave_inline_edit(editor):
+            return
+
+        target = self.pick(x, y, Gtk.PickFlags.INSENSITIVE)
+        titlebar = self.get_titlebar()
+        toolbar_button = False
+        while target is not None:
+            if (target is editor or isinstance(target, (Gtk.Scrollbar, Gtk.WindowControls))
+                    or (target is titlebar and not toolbar_button)):
+                return
+
+            toolbar_button = toolbar_button or isinstance(target, (Gtk.Button, Gtk.MenuButton))
+            target = target.get_parent()
+
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        # Removing a virtualized row during mouse event propagation can invalidate the event target.
+        GLib.idle_add(self._leave_inline_edit, editor)
+
+    def _leave_inline_edit(self, editor):
+        if not self._can_leave_inline_edit(editor):
+            return GLib.SOURCE_REMOVE
+
+        if not editor.has_unsaved_changes():
+            self.app.cancel_edit()
+            return GLib.SOURCE_REMOVE
+
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, destroy_with_parent=True,
+            message_type=Gtk.MessageType.QUESTION, text="Save changes to this transaction?")
+        dialog.add_button("Keep Editing", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Discard Changes", Gtk.ResponseType.REJECT).add_css_class("destructive-action")
+        dialog.add_button("Save", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        self.inline_confirmation = dialog
+
+        def respond(window, response):
+            self.inline_confirmation = None
+            window.destroy()
+            if editor is self.inline and not self.app.busy:
+                if response == Gtk.ResponseType.ACCEPT:
+                    editor.submit()
+                elif response == Gtk.ResponseType.REJECT:
+                    self.app.cancel_edit()
+
+        dialog.connect("response", respond)
+        dialog.present()
+        return GLib.SOURCE_REMOVE
 
     def _toggle_sidebar(self, toggle):
         self.sidebar_choice = toggle.get_active()
