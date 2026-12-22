@@ -274,6 +274,7 @@ import Testing
 
     let content = try #require(window.contentView)
     host.frame = content.bounds
+    host.autoresizingMask = [.width, .height]
     content.addSubview(host)
     host.layoutSubtreeIfNeeded()
     func nativeTable(_ view: NSView) -> NSTableView? {
@@ -292,9 +293,41 @@ import Testing
         NSApplication.shared.sendEvent(down)
     }
 
-    func rowPoint(_ index: Int) throws -> NSPoint {
-        let row = table.rect(ofRow: index).intersection(table.visibleRect)
-        try #require(!row.isEmpty)
+    func visibleRow(_ index: Int, column: String? = nil) async throws -> NSRect {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(2))
+
+        // AppKit can finish laying out the scroll view after SwiftUI creates the table.
+        repeat {
+            content.layoutSubtreeIfNeeded()
+            scroll.tile()
+            scroll.layoutSubtreeIfNeeded()
+            if index < table.numberOfRows, !table.visibleRect.isEmpty {
+                table.scrollRowToVisible(index)
+                var target = table.rect(ofRow: index)
+                if let column {
+                    if let position = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == column }) {
+                        table.scrollColumnToVisible(position)
+                        target = target.intersection(table.rect(ofColumn: position))
+                    } else {
+                        target = .null
+                    }
+                }
+
+                let visible = target.intersection(table.visibleRect)
+                if !visible.isEmpty { return visible }
+            }
+
+            try await Task.sleep(for: .milliseconds(10))
+        } while clock.now < deadline
+
+        let target = column.map { "row \(index), column \($0)" } ?? "row \(index)"
+        throw CoreError(errorDescription:
+            "Timed out waiting for \(target). Table has \(table.numberOfRows) rows, viewport \(table.visibleRect)")
+    }
+
+    func rowPoint(_ index: Int, column: String? = nil) async throws -> NSPoint {
+        let row = try await visibleRow(index, column: column)
         return table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
     }
 
@@ -333,14 +366,9 @@ import Testing
         window.sendEvent(event)
     }
 
-    let addIndex = table.numberOfRows - 1
-    let addRow = table.rect(ofRow: addIndex).intersection(table.visibleRect)
-    try #require(!addRow.isEmpty)
-    let balanceColumn = try #require(table.tableColumns.firstIndex { $0.identifier.rawValue == "Balance" })
-    let balance = table.rect(ofColumn: balanceColumn).intersection(table.visibleRect)
-    try #require(!balance.isEmpty)
+    let addIndex = model.ledgerDetails.count
     let focusRequest = model.draftFocusRequest
-    try click(table.convert(NSPoint(x: balance.midX, y: addRow.midY), to: nil))
+    try await click(rowPoint(addIndex, column: "Balance"))
     #expect(model.selectedTransactions.isEmpty)
     #expect(model.draftFocusRequest == focusRequest + 1)
     let payee = try await type("New Shops", into: "Payee", at: addIndex)
@@ -358,7 +386,7 @@ import Testing
     #expect((model.ledger["rows"] as? [[String]])?.contains { $0[1] == "New Shop" && $0[3] == "$3.50" } == true)
     host.layoutSubtreeIfNeeded()
 
-    try click(rowPoint(0), count: 2)
+    try await click(rowPoint(0), count: 2)
     try await settled()
     try #require(model.inlineTransaction == transaction)
     host.layoutSubtreeIfNeeded()
@@ -371,8 +399,7 @@ import Testing
     let thumb = table.convert(NSPoint(x: scroller.bounds.midX, y: scroller.bounds.midY), from: scroller)
     #expect(!coordinator.handleInlineClick(at: thumb, in: table))
 
-    let row = table.rect(ofRow: 0).intersection(table.visibleRect)
-    try #require(!row.isEmpty)
+    let row = try await visibleRow(0)
     let inside = NSPoint(x: row.midX, y: row.midY)
     let outside = NSPoint(x: table.visibleRect.minX - 10, y: row.midY)
 
@@ -386,7 +413,7 @@ import Testing
     #expect(!model.showInlineEditConfirmation)
     #expect(model.canStartTransaction)
 
-    try click(rowPoint(0), count: 2)
+    try await click(rowPoint(0), count: 2)
     try await settled()
     try #require(model.inlineTransaction == transaction)
     _ = try await type("Keep this draft", into: "Memo", at: 0)
@@ -403,7 +430,7 @@ import Testing
     #expect(model.inlineTransaction == nil)
     #expect((model.ledger["rows"] as? [[String]])?.first?.last == "Keep this draft")
 
-    try click(rowPoint(0), count: 2)
+    try await click(rowPoint(0), count: 2)
     try await settled()
     #expect(model.inlineDraft.fields["memo"] == "Keep this draft")
     _ = try await type("12.25", into: model.account?.debitLabel ?? "Debit", at: 0)
@@ -443,7 +470,7 @@ import Testing
     host.layoutSubtreeIfNeeded()
     let rows = try #require(model.ledger["rows"] as? [[String]])
     let transfer = try #require(rows.firstIndex { $0.last == "Move to savings" })
-    try click(rowPoint(transfer), count: 2)
+    try await click(rowPoint(transfer), count: 2)
     try await settled()
     #expect(model.inlineTransaction == nil)
     #expect(model.workflow?.title == "Transfer")
