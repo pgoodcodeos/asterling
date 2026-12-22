@@ -1318,6 +1318,44 @@ def test_delete_split_counterpart_links_to_assets_on_the_shared_receipt(desktop)
     assert service.get_account(equipment).balance == 2_000
 
 
+def test_delete_confirmation_warns_only_for_cross_account_links(desktop):
+    bank = add_account(desktop, "Checking", "100")
+    savings = add_account(desktop, "Savings")
+    service = desktop.service
+    when = date.today()
+    local = service.add_transaction(bank, when, "Store", -1_000, "Supplies")
+    service.set_transaction_splits(local, (TransactionSplit("Supplies", -600), TransactionSplit("Food", -400)))
+    group = service.create_transfer(bank, savings, when, 500)
+    transfer = service.transfer_entry_id(group, bank)
+    split = service.add_transaction(bank, when, "Purchase and transfer", -1_000, "Supplies")
+    service.set_transaction_splits(split, (
+        TransactionSplit("Supplies", -600), TransactionSplit("", -400, account_id=savings),
+    ))
+
+    confirmation = open_form(desktop, "ledger.delete_transactions", selected=[local], account=bank)
+    assert confirmation["detail"] == "Delete the selected transaction?"
+    assert confirmation["destructive"]
+    for selected in ([local, transfer], [split]):
+        confirmation = open_form(desktop, "ledger.delete_transactions", selected=selected, account=bank)
+        assert "also affects other accounts" in confirmation["detail"]
+
+
+def test_delete_confirmation_uses_current_equity_postings(desktop):
+    service = desktop.service
+    service.business.configure("Studio")
+    bank = add_account(desktop, "Bank")
+    partner = service.business.save_equity_account("Partner Capital")
+    when = date.today()
+    deposit = service.add_transaction(bank, when, "Funding", 1_000, "Owner Contributions")
+    confirmation = open_form(desktop, "ledger.delete_transactions", selected=[deposit], account=bank)
+    assert "also affects other accounts" in confirmation["detail"]
+
+    service.business.assign_equity_account(deposit, partner)
+    service.update_transaction(deposit, when, "Funding", 1_000, "Service Revenue")
+    confirmation = open_form(desktop, "ledger.delete_transactions", selected=[deposit], account=bank)
+    assert confirmation["detail"] == "Delete the selected transaction?"
+
+
 def test_delete_confirmation_cannot_delete_a_reused_transaction_id(desktop):
     bank = add_account(desktop, "Checking", "100")
     service = desktop.service

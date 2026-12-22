@@ -74,8 +74,7 @@ OWNER_CAPITAL_CANDIDATES = f"""
           AND t.transaction_state = 'posted' AND t.transaction_date BETWEEN :start AND :end
     )
 """
-OWNER_CAPITAL_ALLOCATIONS = f"""
-    {OWNER_CAPITAL_CANDIDATES},
+OWNER_ALLOCATIONS = f"""
     owner_allocations AS (
         SELECT t.id, {REPORT_AMOUNT} AS amount, c.name AS category, s.position, asset.activity AS asset_activity,
                s.equity_account_id AS split_equity_id
@@ -91,6 +90,7 @@ OWNER_CAPITAL_ALLOCATIONS = f"""
           AND NOT EXISTS (SELECT 1 FROM split_transfer_links WHERE transaction_id = t.id AND position = s.position)
     )
 """
+OWNER_CAPITAL_ALLOCATIONS = f"{OWNER_CAPITAL_CANDIDATES}, {OWNER_ALLOCATIONS}"
 
 
 def validate_owner_allocation(amount: int, role: str | None) -> None:
@@ -280,6 +280,21 @@ class BusinessLedger:
             raise ValueError("Select a posted transaction with an owner-equity category or an unassigned equity split.")
 
         return row[0]
+
+    def has_equity_postings(self, transaction_ids: list[int]) -> bool:
+        placeholders = ",".join("?" for _ in transaction_ids)
+        return self.connection.execute(
+            f"""WITH candidates AS (
+                    SELECT id FROM transactions
+                    WHERE id IN ({placeholders}) AND transaction_state = 'posted'
+                ), {OWNER_ALLOCATIONS}
+                SELECT 1 FROM owner_allocations allocation
+                LEFT JOIN equity_sources source ON source.transaction_id = allocation.id
+                JOIN equity_accounts equity
+                  ON equity.id = COALESCE(allocation.split_equity_id, source.equity_account_id, ?)
+                WHERE allocation.amount != 0 LIMIT 1""",
+            (*transaction_ids, OWNER_CAPITAL_ID),
+        ).fetchone() is not None
 
     def record_cash_equity(self, account_id: int, equity_id: int, when: date, amount: int, memo: str) -> int:
         if type(amount) is not int or amount == 0 or not -(2**63) < amount < 2**63:

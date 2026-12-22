@@ -436,6 +436,42 @@ class GtkTests(unittest.TestCase):
         y = bounds.get_y() + bounds.get_height() / 2
         self.assertIs(row.pick(x, y, Gtk.PickFlags.DEFAULT), row)
 
+    def test_delete_shortcut_confirms_selected_transaction_and_respects_field_focus(self):
+        session, window, workflow = self.app.session, self.app.window, self.app.workflow
+        bank = self.app.account
+        transaction = session.service.add_transaction(bank, date.today(), "Store", -100, "Supplies")
+        window.update(session.dashboard({"account": bank}), {})
+        window.present()
+        self.settle()
+
+        def press_delete(modifiers=Gdk.ModifierType(0)):
+            return window._key_pressed(None, Gdk.KEY_Delete, 0, modifiers)
+
+        window.table.view.grab_focus()
+        self.assertFalse(press_delete())
+        window.table.selection.select_item(0, True)
+        self.assertEqual(self.app.selected, [transaction])
+        self.assertFalse(press_delete(Gdk.ModifierType.CONTROL_MASK))
+        window.search.grab_focus()
+        self.assertFalse(press_delete())
+        window.accounts.get_selected_row().grab_focus()
+        self.assertFalse(press_delete())
+        self.app.request.assert_not_called()
+        window.table.view.grab_focus()
+        self.assertTrue(press_delete())
+        self.app.request.assert_called_once_with("ledger.delete_transactions", context={})
+
+        confirmation = self.open_workflow("ledger.delete_transactions", selected=self.app.selected)
+        self.assertEqual(confirmation["detail"], "Delete the selected transaction?")
+        self.assertEqual(workflow.get_default_widget().get_label(), "Cancel")
+        self.assertFalse(press_delete())
+        self.app.request.assert_called_once()
+        workflow._cancel()
+        self.assertEqual(session.service.get_transaction(transaction).payee, "Store")
+        self.open_workflow("ledger.delete_transactions", selected=self.app.selected)
+        self.submit_workflow()
+        self.assertFalse(session.service.transactions(bank))
+
     def test_linked_asset_removal_from_gtk_preserves_or_deletes_postings(self):
         bank = self.app.account
         self.open_workflow("ledger.account", asset_account_only=True)

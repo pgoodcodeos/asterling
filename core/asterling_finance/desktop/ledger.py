@@ -527,9 +527,12 @@ def action_delete_transactions(session, values, context):
                 raise ValueError(
                     "Correct posted documents and journal adjustments through their bookkeeping workflows.")
 
-            return form("Delete Transactions", "ledger.delete_transactions", button="Delete",
-                detail=f"Delete {len(ids)} selected transaction(s)? Linked transfers affect both accounts.",
-                context={"selected": ids, "asset_revision": revision})
+            detail = "Delete the selected transaction?" if len(ids) == 1 else f"Delete {len(ids)} selected transactions?"
+            if session.service.has_cross_account_links(ids):
+                detail += " Deleting linked entries also affects other accounts."
+
+            return {**form("Delete Transactions", "ledger.delete_transactions", button="Delete", detail=detail,
+                context={"selected": ids, "asset_revision": revision}), "destructive": True}
 
     with session.edit(asset_revision=revision):
         session.service.delete_transactions(ids)
