@@ -2,35 +2,46 @@
 
 ## Accounts and the ledger
 
-If your account starts partway through the book, enter an opening date on or before its first transaction. The opening balance takes effect at the start of that day. Leave it blank when the balance predates all activity. Older books retain undated openings until you specify dates. Opening balances offset Opening Balance Equity. Use zero openings and dated contribution or transfer entries for new financing.
+Choose **New Database** or **Open Existing Database** on first launch. Then choose **New Account** in the sidebar. To start with a statement, select **Import opening history**. ASterling can calculate the opening balance if the statement includes an ending balance.
 
-Use **New Account** in the sidebar or **Accounts → New Account**. Enter a negative opening balance for a credit card you owe money on, or a positive balance if the card has a credit. For a loan, enter the amount owed. Choose **Import opening history** to start with a statement for one account. If it includes an ending balance, ASterling can calculate the opening balance.
+For a credit card, enter what you owe as a negative balance. A credit on the card is positive. For a loan, enter the amount owed. If the account starts partway through your books, set the opening date on or before the first transaction. The balance takes effect at the start of that day. Leave the date blank if the balance predates all activity. Opening balances offset Opening Balance Equity. For new funding, start at zero and record a dated contribution or transfer.
 
-Expand **Accounts** or **Assets** in the sidebar to find a ledger. In business books, look for **Equity** in the **Accounts** section. Select an account to see up to 250 recent entries. Choose **Older Transactions** to go back.
+Expand **Accounts** or **Assets** and select an account. The ledger shows up to 250 recent entries. Choose **Older Transactions** to go back. Pending entries count toward the balance.
 
-Fill in the entry row and choose **Add** or press Return. Use **Transactions → Focus Transaction Entry Row** to jump to it with Shift-Command-N on macOS or Ctrl+Shift+N on Linux. Choose **Transactions → New Transaction** for the full form. Double-click an editable entry to change it. The balance includes pending transactions. Voided entries stay visible and have no effect on the balance.
+- **Add a transaction.** Fill in the entry row and press Return or choose **Add**. Jump to that row with **Shift-Command-N** on macOS or **Ctrl+Shift+N** on Linux. For the full form, choose **Transactions → New Transaction**.
+- **Edit a transaction.** Double-click the row. When editing in the ledger, choose **Save** or press Return. Choose **Cancel** or press Escape to discard changes. If you click away with unsaved changes, you can save, discard, or keep editing.
+- **Delete a transaction.** Select one or more rows and press **Delete** while the ledger has focus. **Forward Delete** also works on macOS. Review the confirmation and choose **Delete** or **Cancel**. You’ll see a warning if other accounts are affected. In a text field, Delete edits the text.
+- **Void a transaction.** To leave an entry visible but remove its effect on the balance, choose **Transactions → Void Selected**.
 
-Right-click an account and choose **Archive Account** to keep its history and remove it from active totals. To bring it back, right-click the account and choose **Restore Account**, or use **Accounts → Restore Archived Account** if the account is hidden.
+Right-click a saved row for more actions. On Linux, **Shift+F10** or the Menu key opens the same menu. To change several entries at once, select the rows and choose **Transactions → Edit Selected Transactions**.
 
-A brief “Transaction saved” message confirms a saved entry, edit, or transfer. Right-click a saved row for transaction, status, and attachment actions. On Linux, you can also select a row and press Shift+F10 or the Menu key to open these actions.
+**Find a transaction.** Type at least three characters in the ledger filter to search the account’s full history. Try `payee:grocer`, `category:food`, `label:travel`, or `memo:parking`. Use **Transactions → Search All Transactions** to search across accounts or filter by date, amount, or status.
 
-Enter a search term of at least three characters in the ledger filter to search the account's full history. To search a single field, use a prefix such as payee:grocer. The supported prefixes are payee:, category:, label:, and memo:. Choose Transactions → Search All Transactions to search across accounts or filter by date, amount, or status.
+**Archive an account.** Right-click the account and choose **Archive Account** to keep its history and remove it from active totals. To bring it back, choose **Accounts → Restore Archived Account**.
 
 ## Import a statement
 
 1. Choose File → Import File and open a QFX, OFX, QBO, or CSV statement. Use one account per CSV file.
-2. Choose the destination account. ASterling compares the file's account details with prior imports and any last four digits saved in the account settings. If the preview asks you to confirm the destination, check it against your statement.
-3. Check the dates, categories, labels, and duplicates in the preview. If the preview offers a balance adjustment, select it only after checking it against the statement. Choose Continue, review any suggested payee matches, then choose Import to save the reviewed entries.
+2. Choose the account and check the dates, duplicates, and projected balance. If asked, confirm the account against your statement. Only add a balance adjustment if you’ve checked the difference.
+3. Review categories and labels. Choose **Continue**, check any suggested payee matches, then choose **Import**.
 
-In a CSV, use Date and either Payee or Description. For amounts in US dollars, use a signed Amount column, with withdrawals negative and deposits positive, or use separate Debit and Credit columns with one amount per row. Optional columns include Category, Labels, Memo, Account Number, and Account Last Four.
+In the preview, a category change carries over to later rows for the same payee and payment direction. For example, changing a coffee shop purchase updates later purchases there and leaves refunds alone. Labels stay on the row you edit.
 
-If you see Choose CSV Date Order, select Month first for March 4 or Day first for April 3 when the file says 03/04/2026. The choice applies to dates that end with the year. Dates like 2026-04-03 are read as April 3. Verify the parsed dates in the preview.
+Leave **Apply categories and labels to similar entries** off if you only want to change this import. Turning it on can also change categories and add labels to matching transactions across accounts.
 
-Choose File → Undo Last Import to remove the latest import for the selected account.
+After importing, choose **Review Transfers** if offered. Select the other account for each transfer or skip it if you’re unsure. Use **Manage → Review Possible Duplicates** to merge a pair or mark the entries as separate. **File → Undo Last Import** removes the latest import for the selected account.
+
+For recurring entries, choose **Manage → Add Transaction Rule**. Match part of a payee’s name to rename it, set a category, or add or remove labels.
+
+**CSV columns**
+
+Use **Date** and either **Payee** or **Description**. Enter US dollar amounts in a signed **Amount** column (negative for withdrawals, positive for deposits) or separate **Debit** and **Credit** columns with one amount per row. Optional columns include **Category**, **Labels**, **Memo**, **Account Number**, and **Account Last Four**.
+
+For `03/04/2026`, choose **Month first** for March 4 or **Day first** for April 3. Dates like `2026-04-03` always mean April 3.
 
 ## Transfers, splits, and receipts
 
-Use Accounts → Transfer Between Accounts for a single movement between accounts you track, such as a credit card payment. ASterling creates a linked entry in each account.
+For a credit card payment or another transfer between accounts you track, choose **Accounts → Transfer Between Accounts**. ASterling creates a linked entry in each account. If the links look wrong, **Manage → Verify Transfer Links** makes a safety backup, repairs links where possible, and reports uncertain matches.
 
 For a payment that covers several expenses or accounts, select the saved entry and choose **Transactions → Split Transaction**. Use **Edit Split** or **Edit Original Split** when a split already exists. Enter signed amounts that add up to the original entry. A $2,500 mortgage withdrawal could use these allocations.
 
@@ -38,70 +49,76 @@ For a payment that covers several expenses or accounts, select the saved entry a
 - Enter -1500 for the interest expense category.
 - Enter -300 for the escrow account if you track it separately, or assign it to a category.
 
-Check off the original payment when reconciling checking. To change principal or escrow, open the original split from the linked entry. Undo any affected reconciliations before changing account amounts or destinations, or deleting the payment.
+In business books, use **Month-End Review** to find older payments categorized as Loan Principal. Edit each payment and choose its loan. The loan balance changes only when you link the payment.
+
+When you reconcile your checking account, check off the original payment. To change principal or escrow, open the original split from the linked entry. Undo any affected reconciliations before changing account amounts or destinations, or deleting the payment.
 
 Use **Transactions → Mark Selected Transactions** to mark saved entries as cleared, reviewed, pending, posted, or tax-related. Use **Transactions → Attachments → Add Attachment** to attach a receipt, or **Save Attachment As** to export a copy. The ledger’s **More Actions** menu also offers shortcuts for splits, status changes, attachments, and linked assets.
 
 ## Reconcile an account
 
-1. Select the account and choose Transactions → Reconcile Current Account.
-2. Enter your statement date and ending balance, then choose Review.
-3. Check that the selected entries match the statement. Previously cleared entries are selected for you. Use Select All if every listed entry belongs on the statement, or Clear Selection to start over.
-4. When the difference is zero, choose Reconcile to save. Use Undo Last Reconciliation to reopen the most recent statement for the selected account.
+1. Select the account and choose **Transactions → Reconcile Current Account**.
+2. Enter the statement date and ending balance, then choose **Review**.
+3. Check each entry against the statement. Cleared entries are already selected. Use **Select All** if every entry belongs or **Clear Selection** to start over.
+4. When the difference is zero, choose **Reconcile**.
+
+To reopen the account’s most recent statement, choose **Transactions → Undo Last Reconciliation**.
 
 ## Monthly budgets
 
-Set monthly category limits in personal and business books.
+1. Choose **Manage → Monthly Budget** and enter the month as `YYYY-MM`.
+2. Choose **Add or edit a limit**, select a category, then choose **Continue**. If you need a new category, create it under **Manage → Categories & Labels** first.
+3. Enter the amount and choose **Save Limit**.
 
-1. Choose **Manage → Monthly Budget…** and enter **Month (YYYY-MM)**.
-2. Choose **Add or edit a limit**, select a category, then choose **Continue**.
-3. Enter the limit in dollars and cents, then choose **Save Limit**.
+Limits don’t roll over. **Copy previous month** fills only the missing limits. A $0 limit still counts as a limit. Choose **Remove a limit** to leave a category unbudgeted. Renaming a category keeps its limits. Merging categories combines their limits.
 
-Use **Manage → Categories & Labels → New Category…** to create a category first. **View month** shows a saved month's limits and spending. Choose **Remove a limit** to delete a category's limit or **Copy previous month** to fill categories without a limit. Copying never replaces a limit already set for the selected month. Limits do not roll over automatically.
+Open **Reports → Budget vs. Actual** to see what’s left. If you budget $500 for food and spend $125, you have $375 left for food. Spending in unbudgeted categories still reduces the overall amount remaining.
 
-For example, set Food to $500.00. If the month has $125.00 in spending, the report shows $125.00 actual and $375.00 remaining for Food. A $0 limit is a saved limit, while no limit means that category is unbudgeted. **Reports → Budget vs. Actual…** compares limits with actual spending and offers a chart and export.
+Spending includes pending payments and split expenses across active accounts. It excludes voided entries, transfers, and asset activity. Refunds and credits don’t reduce reported spending.
 
-Actual spending includes outflows from all active accounts, including pending entries and split category amounts. Voided entries, transfers, and asset activity are excluded. Credits and refunds do not offset spending. Unbudgeted spending still reduces the total remaining amount, which is planned limits minus all spending. Category renames keep their limits, and merging categories combines limits for the same month. Choose **Undo Last Ordinary Change** to undo a saved limit change. This command is under File on Linux and Edit on macOS.
+## Owner equity and prepaid expenses
+
+In business books, expand **Accounts** in the sidebar and select **Owner Capital** under **Equity**. To track another owner separately, choose **New Account** and select **Equity**.
+
+- **Record Contribution** lets you enter cash, property, or an expense the owner covered.
+- Use **Equity Actions** to record a cash draw, move capital between owners, or export the register to CSV. **Reclassify Equity** moves capital without changing cash or profit.
+- Choose **Older Entries** to go back. Double-click an entry or select it and press Return to open it. You can edit or delete a reclassification from either register or the General Journal.
+
+Transactions in an Owner Equity category go to Owner Capital by default. To change one, select the posted transaction and choose **Transactions → Assign Equity Account**. For a deposit from two partners, split the deposit and choose an equity account on each line. Each line keeps its own destination.
+
+**Reports → Owner Equity** shows contributions, draws, and expenses owners covered. Choose **Transaction Detail** to see the entries behind the totals. **Financial Position** shows each owner’s capital balance.
+
+**When you pay a business expense yourself**
+
+1. Choose **Transactions → Record Owner-Paid Expense**. Attach the receipt and select **Owner will be reimbursed** if the business owes you the money.
+2. For a cost such as a year of insurance, select **Spread over a prepaid term**. Enter the coverage start date and number of months. ASterling calculates each month’s share by days covered.
+3. Choose **Transactions → Post Prepaid Expenses** to review and post amounts due through a date. The rest stays in the prepaid asset account.
+
+**Month-End Review** and the period lock dialog show amounts still due. To correct the original purchase, use **Transactions → Reverse Journal Adjustment**. This also reverses posted allocations and cancels the remaining ones.
 
 ## Reports and small-business books
 
-Use the Reports menu to review balances, spending, and cash flow. In the report, choose Export and give the file a .pdf, .html, or .csv extension. Under **File → Export**, you can export all non-equity accounts to CSV, or the current regular account to CSV or QFX. In search or report tables, double-click a linked transaction to open it in the ledger.
+Open **Reports** to review balances, spending, and cash flow. Double-click a linked transaction in a report or search result to open it in the ledger. To save a report, choose **Export** and give the file a `.pdf`, `.html`, or `.csv` extension.
 
-For separate business books, choose File → New Database and select Set up business bookkeeping. To set up an open database, choose Manage → Business Setup. Use Manage → Business Category Roles to assign categories for Business Profit & Loss. Run Month-End Review to find transactions that still need attention.
+Use **File → Export** for account data. Export all non-equity accounts to CSV or the current account to CSV or QFX. For an equity register, choose **Export Current Account to CSV** to save posted entries and running balances for a date range.
 
-In personal or business books, choose Reports → General Journal to inspect the debits and credits generated by posted ledger entries. Postings with the same Entry ID belong to one journal entry. A linked transfer posted on different dates uses Transfers in Transit until both sides are posted. Select Include undated opening balances to see the original opening entries alongside the period's activity. Double-click a posting with a transaction ID to open the corresponding ledger entry.
+To start separate business books, choose **File → New Database** and select **Set up business bookkeeping**. For an open database, choose **Manage → Business Setup**. Use **Manage → Business Category Roles** to tell ASterling how to count categories in profit and loss. Run **Reports → Month-End Review** to find entries that need attention.
 
-**Business Profit & Loss** uses the accrual basis. It recognizes posted invoices and bills on their issue dates and includes manual adjustments. Monthly Profit & Loss uses the same basis.
+**Which profit figure should I use?**
 
-**Cash-Basis Profit & Loss** recognizes invoice and bill payments when applied. It allocates partial payments across outstanding lines and sales tax in proportion to the remaining amounts. Unapplied advances enter profit when applied. Sales tax payable and capitalized purchases stay out of profit. The report includes prepaid expense allocations, card purchases, owner-paid expenses, marketplace activity, depreciation, amortization and asset disposals. It includes other journal adjustments offset entirely by cash, bank or card entries. Review other manual accruals separately, especially if you settle them outside the invoice and bill workflows.
+- **Business Profit & Loss** counts posted invoices and bills on their issue dates and includes manual adjustments. **Monthly Profit & Loss** uses the same accrual basis and lets you compare periods.
+- **Cash-Basis Profit & Loss** counts payments and advances when applied. Partial payments are divided proportionally across outstanding lines and sales tax. Sales tax payable and capitalized purchases stay out of profit. The report includes prepaid allocations, card purchases, owner-paid expenses, marketplace activity, depreciation, amortization, and disposals. It includes other adjustments offset entirely by cash, bank, or card entries. Review other manual accruals separately.
+- **Monthly Income and Spending (Register Activity)** can include pending entries and owner funding. Use the business reports to measure profit.
 
-**Monthly Income and Spending (Register Activity)** can include pending entries and owner funding. Use the business reports for profit.
+If a result says **provisional**, open **Transaction Detail** to see what needs review. Unassigned categories, system adjustments, Tax Review, and unresolved activity stay out of profit. Other income and expenses, asset gains, losses, and write-offs affect net profit after operating profit.
 
-A **provisional** result means some entries need review. Open Transaction Detail for reasons. Unassigned categories, system adjustments, Tax Review and unresolved activity are excluded from profit. Other Income and Other Expense affect net profit after operating profit. Asset gains, losses and write-offs also affect net profit. To flag a transaction for the bookkeeper without changing its classification, choose **Transactions → Mark Selected Transactions → Tax-related**. Book gains can differ from taxable gains.
+**Check balances and activity**
 
-For advances against invoices or bills, use Payments and Advances. For other prepayments and obligations, use a **Current Asset** or **Current Liability** as appropriate. Enter amounts owed as negative opening balances for these liabilities. In older books, check accounts named Other and give liabilities an explicit type. For loan payments, transfer principal to the loan register. Split out interest as an expense. Use Month-End Review to find older payments categorized as Loan Principal, then edit each payment and choose its loan. From the loan register, choose the cash or bank account. ASterling leaves the loan unchanged until you link the payment.
-
-Choose Reports → Owner Equity for direct contributions, owner-funded expenses, draws, and net owner equity activity for a date range. The report uses posted amounts from categories assigned the Owner Equity role. Positive amounts count as contributions and negative amounts count as draws. Expenses the owner funds without reimbursement appear separately. Choose View Chart to plot the totals or Transaction Detail to review the entries behind them.
-
-In business books, open **Owner Capital** or another register under **Equity** in the sidebar. To add a capital account, choose **New Account** and select **Equity** as the account type.
-
-Choose **Record Contribution** to add cash, an asset, or an expensed contribution. Use **Equity Actions** for cash draws, reclassification, and **Export Equity Register to CSV**. **File → Export → Export Current Account to CSV** also exports the selected equity register. The CSV contains posted entries in the requested date range with their running balances.
-
-Registers open on their newest entries. Choose **Older Entries** to browse back. Select a row and press Return or double-click it to open the entry. Use **Reclassify Equity** to move capital between two equity accounts without affecting cash or profit. Open a reclassification from either register or the General Journal to inspect, edit, or delete it.
-
-Transactions with an Owner Equity category go to Owner Capital by default. Select a posted transaction and choose Transactions → Assign Equity Account to change that default for the transaction. In Edit Transaction Split, choose an equity account as the destination on each applicable line. For a $1,000 deposit funded by two partners, enter $600 for one capital account and $400 for the other. A split line with a chosen equity account keeps its own destination. You can also choose an equity account when recording an asset contribution, a noncash draw, or an owner-funded expense. Financial Position lists each capital account alongside opening balance equity and accumulated profit or loss. Unclassified activity and unresolved transfers appear below equity under Items to Review.
-
-Use Manage → Add Marketplace Clearing Account to track sales, fees, refunds, and payouts. Use Transactions → Record Owner-Paid Expense when you pay a business cost personally. Attach a receipt and choose whether the business owes you reimbursement.
-
-For a payment covering several months, turn on **Spread over a prepaid term** and enter the coverage start and term in months. ASterling records the payment in a prepaid asset account and calculates month-end allocations by covered days. Choose **Transactions → Post Prepaid Expenses** to review and post all allocations due through a date. The remaining cost stays in the prepaid asset account until its allocations are posted. **Month-End Review** and the accounting period lock dialog list allocations that are still due. To correct the original purchase after saving, **Reverse Journal Adjustment** also reverses any posted allocations and cancels the rest.
-
-Business databases also offer these reports:
-
-- **Monthly Profit & Loss** charts net revenue and operating expenses as bars. A separate bar shows non-operating income or loss when it’s nonzero. Net profit is shown as a line. Choose **Previous period** or **Same period last year** to add a comparison line.
-- **Financial Position** shows posted assets and liabilities as of a date. Asset detail rows explain tangible account balances with tracked cost, depreciation, impairment, and any unassigned balance. Outstanding debits and credits from different transfers appear separately.
-- Business Cash Flow reconciles posted checking, savings, and cash balances. It shows marketplace settlements, card and reimbursement payments, equipment purchases, debt, and owner financing separately. Asset Sale Proceeds shows the cash received after selling fees, or the net cash payment when fees exceed proceeds. Transfers between cash accounts cancel when both sides are posted in the period. The report shows dated opening balances and balance adjustments separately after Net Cash Movement.
-- Marketplace Settlement reconciles opening and remaining balances using sales, refunds, fees and expenses, linked payouts, and other activity. Select a marketplace or plot the combined clearing activity.
-- Year-End Tax Review shows category totals and transaction detail with receipt counts and review reasons. Flagged transfers appear separately from category amounts. Export either view for your bookkeeper.
+- **General Journal** shows debits and credits in personal and business books. Lines with the same Entry ID belong together. Transfers posted on different dates use Transfers in Transit until both sides post. Select **Include undated opening balances** to see those entries.
+- **Financial Position** shows posted assets, liabilities, and equity on a date. Use asset details to check cost, depreciation, impairment, and balances still unassigned to items.
+- **Business Cash Flow** explains changes in checking, savings, and cash. Transfers between cash accounts cancel when both sides post in the period. Sale proceeds are net of fees. Dated opening balances and adjustments appear after Net Cash Movement.
+- **Marketplace Settlement** compares sales, refunds, fees, and payouts with the clearing balance. Set up a marketplace under **Manage → Add Marketplace Clearing Account**.
+- **Year-End Tax Review** shows category totals, receipt counts, and review reasons. Flag entries with **Transactions → Mark Selected Transactions → Tax-related**. This keeps their classification intact. Flagged transfers appear separately.
 
 ## Customers, vendors and statements
 
@@ -117,6 +134,8 @@ Double-click a party to create a document with its defaults or choose **Statemen
 - In **Transactions → Invoices and Bills**, choose **Invoices and Receivables** or **Bills and Payables** to view posted documents. Choose **As of** for historical balances or **Aging Report** for open documents grouped by days past due. Double-click a document for its history and open amount after all postings, including future dates. **Print Invoice** saves a printable HTML file with the total and balance due.
 
 ## Payments, advances and corrections
+
+Use **Payments and Advances** for invoices and bills. For other prepayments or obligations, choose **Current Asset** or **Current Liability**. Enter amounts owed on current liabilities as negative opening balances.
 
 1. Open the document and choose **Record Payment**. For a bank entry already in the register, use **Apply Existing Bank Entry** before reconciling. This converts the entry to a linked transfer and keeps its bank payee. Verify any difference between the bank name and the customer or vendor. Bills can also be paid from a credit card.
 2. To split a receipt or payment, enter amounts beside the open documents for that party and register. For example, allocate one $250 deposit as $100 and $150. Recording the same deposit separately as income would count the sale twice.
@@ -209,6 +228,6 @@ Use **File → Database Maintenance → Back Up Database** to save a copy somewh
 
 When an older book needs an upgrade, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to return to the older version. If your original database won’t open, make a separate copy of a backup and open the copy with **File → Open**.
 
-Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. Use Undo Last Ordinary Change to reverse the latest ordinary edit in the current session. Imports and reconciliations have separate undo commands.
+Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. To undo your last ordinary edit in this session, choose **Undo Last Ordinary Change** under **Edit** on macOS or **File** on Linux. Imports and reconciliations have separate undo commands.
 
 Application logs are stored separately. Use Manage → Log Retention to set how long they are kept, or Clear Generated Local Data to remove logs and other generated files.

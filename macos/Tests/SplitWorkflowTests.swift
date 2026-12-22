@@ -15,6 +15,27 @@ import Testing
     #expect(allocation.values["equity_direction"] == "credit")
 }
 
+@Test func importCategoriesOnlyReachLaterMatchingPayeesAndDirections() throws {
+    let entries = [("Coffee Shop", "-1"), ("  COFFEE  SHOP  ", "-2"), ("Other Shop", "-3"),
+        ("Coffee Shop", "4"), ("coffee shop", "-5"), ("Coffee Shop", "-6")]
+    let rows = entries.map { ["payee": $0.0, "amount": $0.1, "category": "Original"] }
+    let field: Object = ["kind": "import", "key": "entries", "value": rows]
+    let draft = WorkflowDraft(Workflow(object: ["fields": [field]]))
+    let preview = try #require(draft.imports["entries"])
+    try #require(preview.count == entries.count)
+    preview[1].category = "Meals"
+    preview[1].labels = "Travel"
+    let result = try #require(draft.submission["entries"] as? [[String: String]])
+    #expect(result.compactMap { $0["category"] } == ["Original", "Meals", "Original", "Original", "Meals", "Meals"])
+    #expect(result.compactMap { $0["labels"] } == ["Travel"])
+    #expect(result[1]["labels"] == "Travel")
+    #expect(result.compactMap { $0["payee"] } == entries.map { $0.0 })
+
+    preview[4].category = "Work"
+    #expect(preview[1].category == "Meals")
+    #expect(preview[5].category == "Work")
+}
+
 @MainActor @Test func equityRegistersOpenInTheLedgerAndRefreshAfterPosting() async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -304,6 +325,14 @@ import Testing
         return editor
     }
 
+    func pressDelete(forward: Bool = false, modifiers: NSEvent.ModifierFlags = [], repeating: Bool = false) throws {
+        let key = forward ? "\u{f728}" : "\u{7f}"
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
+            charactersIgnoringModifiers: key, isARepeat: repeating, keyCode: forward ? 117 : 51))
+        window.sendEvent(event)
+    }
+
     let addIndex = table.numberOfRows - 1
     let addRow = table.rect(ofRow: addIndex).intersection(table.visibleRect)
     try #require(!addRow.isEmpty)
@@ -314,7 +343,10 @@ import Testing
     try click(table.convert(NSPoint(x: balance.midX, y: addRow.midY), to: nil))
     #expect(model.selectedTransactions.isEmpty)
     #expect(model.draftFocusRequest == focusRequest + 1)
-    _ = try await type("New Shop", into: "Payee", at: addIndex)
+    let payee = try await type("New Shops", into: "Payee", at: addIndex)
+    try pressDelete()
+    #expect(payee.string == "New Shop")
+    #expect(!model.busy && model.workflow == nil)
     table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
     #expect(model.selectedTransactions == [transaction])
     let addEditor = try await type("3.50", into: model.account?.debitLabel ?? "Debit", at: addIndex)
@@ -383,6 +415,28 @@ import Testing
     #expect(edited[3] == "$12.25")
     #expect(edited.last == "Saved with Return")
 
+    host.layoutSubtreeIfNeeded()
+    table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+    try #require(window.makeFirstResponder(table))
+
+    let other = try #require((model.ledger["ids"] as? [Int])?.first { $0 != transaction })
+    model.selectedTransactions = [other]
+    try pressDelete()
+    #expect(!model.busy && model.workflow == nil)
+    model.selectedTransactions = [transaction]
+    try pressDelete(modifiers: .command)
+    try pressDelete(repeating: true)
+    #expect(!model.busy && model.workflow == nil)
+
+    try pressDelete()
+    try await settled()
+    #expect(model.workflow?.detail == "Delete the selected transaction?")
+    #expect(model.workflow?.object["destructive"] as? Bool == true)
+    #expect(model.workflow?.context["selected"] as? [Int] == [transaction])
+    model.dismiss()
+    try await settled()
+    #expect((model.ledger["ids"] as? [Int])?.contains(transaction) == true)
+
     model.request("ledger.transfer", values: ["source": String(checking), "destination": String(savings),
         "amount": "5.00", "date": "2026-01-08", "memo": "Move to savings"])
     try await settled()
@@ -393,6 +447,20 @@ import Testing
     try await settled()
     #expect(model.inlineTransaction == nil)
     #expect(model.workflow?.title == "Transfer")
+    model.dismiss()
+    try await settled()
+    host.layoutSubtreeIfNeeded()
+    table.selectRowIndexes(IndexSet(integer: transfer), byExtendingSelection: false)
+    try #require(window.makeFirstResponder(table))
+    try pressDelete(forward: true, modifiers: .function)
+    try await settled()
+    let confirmation = try #require(model.workflow)
+    try #require(confirmation.action == "ledger.delete_transactions")
+    #expect(confirmation.detail.contains("also affects other accounts"))
+    model.request(confirmation.action, context: confirmation.context, submitted: true)
+    try await settled()
+    #expect((model.ledger["rows"] as? [[String]])?.contains { $0.last == "Move to savings" } == false)
+    #expect((model.ledger["ids"] as? [Int])?.contains(transaction) == true)
 }
 
 @MainActor @Test(arguments: [false, true], [false, true]) func assetTableDisclosureActivatesItsRow(

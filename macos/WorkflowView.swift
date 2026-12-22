@@ -28,21 +28,74 @@ import SwiftUI
     }
 }
 
+@Observable final class ImportRow: Identifiable {
+    private struct Group: Hashable {
+        let payee: String
+        let debit: Bool
+    }
+
+    let caption: String
+    private(set) var values: [String: String]
+    @ObservationIgnored private weak var nextMatch: ImportRow?
+
+    private init(_ record: [String: String]) {
+        values = record
+        caption = [record["date"], record["payee"], record["amount"]].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    static func rows(for records: [[String: String]]) -> [ImportRow] {
+        // Payees and amounts stay fixed throughout the preview. Link later matches once.
+        var last: [Group: ImportRow] = [:]
+        return records.map { record in
+            let row = ImportRow(record)
+            guard let payee = record["payee"], let amount = record["amount"] else { return row }
+
+            let normalized = payee.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                .folding(options: .caseInsensitive, locale: nil)
+            let group = Group(payee: normalized, debit: amount.hasPrefix("-"))
+            last.updateValue(row, forKey: group)?.nextMatch = row
+            return row
+        }
+    }
+
+    var category: String {
+        get { values["category"] ?? "" }
+        set {
+            var current: ImportRow? = self
+            while let row = current {
+                if row.category != newValue { row.values["category"] = newValue }
+
+                current = row.nextMatch
+            }
+        }
+    }
+
+    var labels: String {
+        get { values["labels"] ?? "" }
+        set { values["labels"] = newValue }
+    }
+}
+
 final class WorkflowDraft: ObservableObject {
     @Published var values: Object
     @Published var selected: Set<Int>
     @Published var allocations: [SplitAllocation]
     private let splitKey: String?
+    private(set) var imports: [String: [ImportRow]] = [:]
 
     init(_ workflow: Workflow) {
         let splitKey = workflow.fields.first { $0["kind"] as? String == "split" }?["key"] as? String
-        let fields: [(String, Any)] = workflow.fields.compactMap { field in
-            guard let key = field["key"] as? String else { return nil }
+        var values: Object = [:]
+        for field in workflow.fields {
+            guard let key = field["key"] as? String else { continue }
 
-            return (key, field["value"] ?? "")
+            if field["kind"] as? String == "import", let records = field["value"] as? [[String: String]] {
+                imports[key] = ImportRow.rows(for: records)
+            } else {
+                values[key] = field["value"] ?? ""
+            }
         }
 
-        var values = Dictionary(uniqueKeysWithValues: fields)
         let rows = splitKey.flatMap { values.removeValue(forKey: $0) as? [[String: String]] } ?? []
         self.splitKey = splitKey
         self.values = values
@@ -53,6 +106,8 @@ final class WorkflowDraft: ObservableObject {
     var submission: Object {
         var result = values
         if let splitKey { result[splitKey] = allocations.map(\.values) }
+
+        for (key, rows) in imports { result[key] = rows.map(\.values) }
 
         return result
     }
@@ -506,16 +561,14 @@ struct WorkflowView: View {
     }
 
     private func importAllocations(key: String, label: String, options: [Object]) -> some View {
-        let rows = draft.values[key] as? [[String: String]] ?? []
-        return LazyVStack(alignment: .leading, spacing: 8) {
+        LazyVStack(alignment: .leading, spacing: 8) {
             Text(label).font(.headline)
-            ForEach(rows.indices, id: \.self) { index in
-                let item = rows[index]
-                let caption = [item["date"], item["payee"], item["amount"]].compactMap { $0 }.joined(separator: " · ")
+            ForEach(draft.imports[key] ?? []) { row in
+                @Bindable var row = row
                 HStack {
-                    Text(caption).font(.caption).frame(width: 245, alignment: .leading).lineLimit(1)
-                    suggestedText("Category", text: rowBinding(key, index, "category"), options: options)
-                    TextField("Labels", text: rowBinding(key, index, "labels"))
+                    Text(row.caption).font(.caption).frame(width: 245, alignment: .leading).lineLimit(1)
+                    suggestedText("Category", text: $row.category, options: options)
+                    TextField("Labels", text: $row.labels)
                 }.textFieldStyle(.roundedBorder)
             }
         }
@@ -545,32 +598,6 @@ struct WorkflowView: View {
 
     private func binding<T>(_ key: String, _ fallback: T) -> Binding<T> {
         Binding(get: { draft.values[key] as? T ?? fallback }, set: { draft.values[key] = $0 })
-    }
-
-    private func rowBinding(_ key: String, _ index: Int, _ column: String) -> Binding<String> {
-        Binding {
-            let rows = draft.values[key] as? [[String: String]] ?? []
-            return rows.indices.contains(index) ? rows[index][column] ?? "" : ""
-        } set: { value in
-            var rows = draft.values[key] as? [[String: String]] ?? []
-            guard rows.indices.contains(index) else { return }
-
-            rows[index][column] = value
-            if column == "category", let payee = rows[index]["payee"], let amount = rows[index]["amount"] {
-                let group = normalizedPayee(payee)
-                let debit = amount.hasPrefix("-")
-                for candidate in (index + 1)..<rows.count
-                where normalizedPayee(rows[candidate]["payee"] ?? "") == group
-                    && (rows[candidate]["amount"]?.hasPrefix("-") ?? false) == debit
-                { rows[candidate]["category"] = value }
-            }
-
-            draft.values[key] = rows
-        }
-    }
-
-    private func normalizedPayee(_ value: String) -> String {
-        value.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     private func dateBinding(_ key: String) -> Binding<Date> {

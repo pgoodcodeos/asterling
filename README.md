@@ -2,21 +2,17 @@
 
 ASterling Finance is a desktop ledger for personal and small-business bookkeeping. Import statements, reconcile accounts, and run reports. Your books and receipts stay on your computer.
 
-![ASterling Finance on macOS showing accounts grouped by type, net worth, and a sample checking ledger with memos, transaction status, and a receipt count](assets/asterling-macos-ledger.png)
+![ASterling Finance on macOS showing a sample checking ledger with receipt counts, a pending purchase, and account balances beside the Asset Register button](assets/asterling-macos-ledger.png)
 
 ## Features
 
-- Track bank accounts, credit cards, loans, and cash. Record transfers and split payments across categories and accounts.
-- Find transactions across accounts, categorize and label them, and attach receipts. Use transaction rules to classify entries as you add or import them.
-- Preview statement imports, check for duplicates, and reconcile accounts against statement balances.
-- Review cash flow, spending, and net worth. Export reports as PDF, HTML, or CSV.
-- Set monthly category budgets in personal or business books and compare actual spending with each limit.
-- Keep separate business books with accrual and cash-basis profit and loss, financial position, cash flow, owner equity and marketplace settlement reports.
-- Manage customers and vendors, draft itemized invoices and bills, calculate sales tax by line, and print invoices and statements.
-- Allocate payments across documents, track advances, reverse returned payments, issue credits and refunds, and review overdue balances.
-- Review the trial balance and general ledger, post adjusting entries, lock accounting periods and export an accountant package.
-- Track equipment and other property in the Asset Register. Link purchases to ledger entries, post book depreciation, and record sales or trade-ins. [Track individual property](core/asterling_finance/manual.md#track-individual-property)
-- Back up and restore your local books and receipts together.
+- Track bank accounts, cards, loans, and cash. Split payments, link transfers, and attach receipts.
+- Preview imports, check duplicates, and use payee rules to categorize transactions.
+- Set monthly budgets, compare spending with your limits, and review cash flow and net worth.
+- [Track equipment and property](core/asterling_finance/manual.md#track-individual-property) from purchase through depreciation and sale.
+- Manage invoices, bills, sales tax, payments, refunds, and overdue balances.
+- [Track owner contributions and prepaid expenses](core/asterling_finance/manual.md#owner-equity-and-prepaid-expenses) in business books.
+- Review cash-basis and accrual reports, post adjustments, lock periods, and export an accountant package.
 
 ## Supported import formats
 
@@ -25,7 +21,7 @@ ASterling Finance is a desktop ledger for personal and small-business bookkeepin
 - **QBO (`.qbo`)** for QuickBooks bank downloads.
 - **CSV (`.csv`)** for spreadsheet exports, with one account per file.
 
-Choose **File → Import File** to preview a statement before saving it. Statement amounts are in US dollars. See the [user guide](core/asterling_finance/manual.md) for CSV columns and date formats.
+Choose **File → Import File** to preview a statement before saving it. Statement amounts are in US dollars. See the [import guide](core/asterling_finance/manual.md#import-a-statement) for CSV columns and date formats.
 
 ## Install
 
@@ -62,6 +58,12 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 3. **Add or import transactions.** Enter them in the ledger, or choose **File → Import File** for a [supported statement](#supported-import-formats). Check the destination account, dates, and duplicates in the preview.
 4. **Reconcile your statement.** Select the account and choose **Transactions → Reconcile Current Account**. Enter the statement date and ending balance, choose **Review**, and check the entries that appear on the statement. Choose **Reconcile** when the difference is zero.
 5. **Review your finances.** Open **Reports** to see balances, spending, and cash flow. Export reports as PDF, HTML, or CSV.
+
+## Working in the ledger
+
+- **Add** a transaction with Shift-Command-N on macOS or Ctrl+Shift+N on Linux, then fill in the row and press Return.
+- **Edit** a transaction by double-clicking it. Press Escape to cancel an edit in the ledger.
+- **Delete** one or more selected rows by pressing Delete while the ledger has focus. Review the confirmation before you proceed. Forward Delete also works on macOS.
 
 ## Your data and backups
 
