@@ -196,12 +196,29 @@ class LedgerWindow(Gtk.ApplicationWindow):
             header.pack_end(control)
         return header
 
-    def _key_pressed(self, _controller, key, *_):
+    def _key_pressed(self, _controller, key, _code, modifiers):
         if key == Gdk.KEY_Escape and self.inline and not self.app.busy and not self.app.workflow.get_visible():
             self.app.cancel_edit()
             return True
 
-        return False
+        if key not in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete) or modifiers & Gtk.accelerator_get_default_mod_mask():
+            return False
+
+        action = self.delete.get_action_name()
+        if (not action or not self.has_account_ledger or not self.delete.is_sensitive()
+                or self.inline or self.app.busy or self.app.workflow.get_visible()):
+            return False
+
+        focus = self.get_focus()
+        if focus is None or not (focus is self.table.view or focus.is_ancestor(self.table.view)):
+            return False
+
+        if isinstance(focus, (Gtk.Editable, Gtk.TextView)) or (
+            self.quick and (focus is self.quick or focus.is_ancestor(self.quick))
+        ):
+            return False
+
+        return self.delete.activate_action(action, None)
 
     def _can_leave_inline_edit(self, editor):
         return (editor is not None and editor is self.inline and self.get_mapped() and not self.app.busy

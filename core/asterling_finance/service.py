@@ -975,6 +975,24 @@ class FinanceService:
     def delete_transaction(self, transaction_id: int) -> None:
         self.delete_transactions([transaction_id])
 
+    def has_cross_account_links(self, transaction_ids: Iterable[int]) -> bool:
+        """Check whether any selected posting reaches another ledger or equity register."""
+        for batch in _id_batches(transaction_ids):
+            placeholders = ",".join("?" for _ in batch)
+            linked, has_equity_accounts = self.db.connection.execute(
+                f"""SELECT EXISTS (
+                        SELECT 1 FROM transactions t WHERE t.id IN ({placeholders}) AND (
+                            t.transfer_group IS NOT NULL
+                            OR EXISTS (SELECT 1 FROM split_transfer_links WHERE transaction_id = t.id)
+                            OR EXISTS (SELECT 1 FROM split_transfer_links WHERE counterpart_id = t.id)
+                        )
+                    ), EXISTS (SELECT 1 FROM equity_accounts)""", batch,
+            ).fetchone()
+            if linked or (has_equity_accounts and self.business.has_equity_postings(batch)):
+                return True
+
+        return False
+
     def delete_transactions(self, transaction_ids: Iterable[int]) -> None:
         with self.db.connection.atomic():
             ids = sorted(set(transaction_ids))

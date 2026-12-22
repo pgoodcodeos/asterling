@@ -759,9 +759,23 @@ struct NativeTable: NSViewRepresentable {
 
         override func keyDown(with event: NSEvent) {
             let modified = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            let key = event.charactersIgnoringModifiers
+            // The Delete and Forward Delete keys emit different characters on macOS.
+            if modified.isEmpty, !event.isARepeat, key == "\u{7f}" || key == "\u{f728}",
+                let window, window.firstResponder === self, window.attachedSheet == nil,
+                let model = coordinator?.parent.draftModel,
+                model.error == nil, !model.draft.showCalendar
+            {
+                let command = DesktopCommand(["action": "ledger.delete_transactions"])
+                if model.canInvoke(command, for: model.selectedEntryDetails) {
+                    model.invoke(command)
+                    return
+                }
+            }
+
             if let coordinator, coordinator.parent.singleEntrySelection, modified.isEmpty,
                 selectedRowIndexes.count == 1,
-                ["\r", "\u{3}"].contains(event.charactersIgnoringModifiers ?? ""), coordinator.activateRow(selectedRow)
+                key == "\r" || key == "\u{3}", coordinator.activateRow(selectedRow)
             {
                 return
             }
