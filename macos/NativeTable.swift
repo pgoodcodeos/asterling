@@ -562,8 +562,28 @@ struct NativeTable: NSViewRepresentable {
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updating, let table = notification.object as? NSTableView else { return }
 
-            parent.select(
-                Set(table.selectedRowIndexes.compactMap { index in ids.indices.contains(index) ? ids[index] : nil }))
+            parent.select(Set(rowIDs(in: table.selectedRowIndexes)))
+        }
+
+        func rowIDs(in rows: IndexSet) -> [Int] {
+            rows.compactMap { ids.indices.contains($0) ? ids[$0] : nil }
+        }
+
+        @MainActor func requestDeletion(of rows: IndexSet) -> Bool {
+            guard !updating, !rows.isEmpty, let model = parent.draftModel, let draftAccount,
+                model.sidebarAccount == .ledger(draftAccount), model.error == nil, !model.draft.showCalendar
+            else { return false }
+
+            // A refresh can change the model selection before the table catches up.
+            let selected = rowIDs(in: rows)
+            guard selected.count == rows.count, Set(selected) == model.selectedTransactions else { return false }
+
+            let command = DesktopCommand(["action": "ledger.delete_transactions"])
+            let selection = model.selectedEntryDetails
+            guard selection.count == rows.count, model.canInvoke(command, for: selection) else { return false }
+
+            model.invoke(command)
+            return true
         }
 
         @MainActor @objc func doubleClick(_ table: NSTableView) { _ = activateRow(table.clickedRow) }
@@ -592,7 +612,7 @@ struct NativeTable: NSViewRepresentable {
 
             let selectedRows = table.selectedRowIndexes
             let selection = selectedRows.compactMap { details.indices.contains($0) ? details[$0] : nil }
-            let selectedIDs = selectedRows.compactMap { ids.indices.contains($0) ? ids[$0] : nil }
+            let selectedIDs = rowIDs(in: selectedRows)
 
             let item = details[row]
             let menu = NSMenu()
@@ -760,17 +780,13 @@ struct NativeTable: NSViewRepresentable {
         override func keyDown(with event: NSEvent) {
             let modified = event.modifierFlags.intersection([.command, .shift, .option, .control])
             let key = event.charactersIgnoringModifiers
+
             // The Delete and Forward Delete keys emit different characters on macOS.
             if modified.isEmpty, !event.isARepeat, key == "\u{7f}" || key == "\u{f728}",
                 let window, window.firstResponder === self, window.attachedSheet == nil,
-                let model = coordinator?.parent.draftModel,
-                model.error == nil, !model.draft.showCalendar
+                coordinator?.requestDeletion(of: selectedRowIndexes) == true
             {
-                let command = DesktopCommand(["action": "ledger.delete_transactions"])
-                if model.canInvoke(command, for: model.selectedEntryDetails) {
-                    model.invoke(command)
-                    return
-                }
+                return
             }
 
             if let coordinator, coordinator.parent.singleEntrySelection, modified.isEmpty,
