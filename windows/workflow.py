@@ -1,3 +1,4 @@
+import ctypes
 import re
 
 import wx
@@ -5,6 +6,7 @@ from wx.lib.wordwrap import wordwrap
 
 from fields import FormFields
 
+SB_VERT = 1
 ROW_ACTION_TITLES = {
     "ledger.reveal": "Show in Ledger",
     "settlements.reverse": "Reverse Payment…",
@@ -219,10 +221,13 @@ class Workflow(wx.Dialog):
         self.Hide()
 
     def show_error(self, message):
+        if self.import_tabs:
+            self.import_tabs.SetSelection(0)
+
         self.error.ChangeValue(message)
         self.error.Show(bool(message))
         self._layout()
-        required = self.inner.GetMinSize().height + self.FromDIP(36)
+        required = self._preferred_content_height()
         current = self.GetClientSize()
         height = min(required, self._work_area().height - self.FromDIP(70))
         if current.height < height:
@@ -241,6 +246,7 @@ class Workflow(wx.Dialog):
         self.submit_button = None
         self.results = None
         self.fields = None
+        self.import_tabs = None
         self.result_button = None
         self.asset_controls = None
         self.difference = 0
@@ -273,20 +279,8 @@ class Workflow(wx.Dialog):
         self.empty_asset_register = self.asset_register and not data["rows"]
         default = next((control for item, control in navigation_buttons
             if self.empty_asset_register and item["action"] == "property.acquire" and control.IsEnabled()), None)
-        if data and not self.empty_asset_register:
-            self.results = WorkflowResults(self.surface, data, response.get("expanded_asset"))
-            self.inner.Add(self.results, 3, wx.EXPAND | wx.BOTTOM, self.FromDIP(12))
-            if data.get("action") and kind != "form":
-                self.results.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._result_activated)
-                self.results.Bind(wx.EVT_LIST_ITEM_SELECTED, self._selection_changed)
-                self.results.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._selection_changed)
 
-            self.first_control = self.results
-
-        if response.get("fields"):
-            self.fields = FormFields(self.surface, response, self._set_difference)
-            self.inner.Add(self.fields, 2 if self.results else 1, wx.EXPAND | wx.BOTTOM, self.FromDIP(8))
-            self.first_control = self.fields.first_control or self.first_control
+        self._add_table_and_fields(response)
 
         if kind == "image":
             self.inner.Add(ReportImage(self.surface, response["path"]), 1, wx.EXPAND | wx.BOTTOM, self.FromDIP(12))
@@ -306,6 +300,34 @@ class Workflow(wx.Dialog):
         footer_commands = [command for command in commands if command["action"] not in navigation]
         self._actions(kind, footer_commands, default)
         self._update_result_actions()
+
+    def _add_table_and_fields(self, response):
+        data = response.get("table")
+        if response.get("action") == "imports.review":
+            # A single scrolling pane keeps both views usable in narrow dialogs.
+            self.import_tabs = wx.Notebook(self.surface)
+            self.fields = FormFields(self.import_tabs, response, self._set_difference)
+            self.results = WorkflowResults(self.import_tabs, data, None)
+            self.import_tabs.AddPage(self.fields, "Review and edit")
+            self.import_tabs.AddPage(self.results, "Statement details")
+            self.inner.Add(self.import_tabs, 1, wx.EXPAND | wx.BOTTOM, self.FromDIP(8))
+            self.first_control = self.fields.first_control or self.import_tabs
+            return
+
+        if data and not self.empty_asset_register:
+            self.results = WorkflowResults(self.surface, data, response.get("expanded_asset"))
+            self.inner.Add(self.results, 3, wx.EXPAND | wx.BOTTOM, self.FromDIP(12))
+            if data.get("action") and response["kind"] != "form":
+                self.results.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._result_activated)
+                self.results.Bind(wx.EVT_LIST_ITEM_SELECTED, self._selection_changed)
+                self.results.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._selection_changed)
+
+            self.first_control = self.results
+
+        if response.get("fields"):
+            self.fields = FormFields(self.surface, response, self._set_difference)
+            self.inner.Add(self.fields, 2 if self.results else 1, wx.EXPAND | wx.BOTTOM, self.FromDIP(8))
+            self.first_control = self.fields.first_control or self.first_control
 
     def _message(self, value, maximum, name="Details"):
         message = wx.TextCtrl(self.surface, value=value,
@@ -336,10 +358,25 @@ class Workflow(wx.Dialog):
             dc = wx.ClientDC(control)
             dc.SetFont(control.GetFont())
             lines = wordwrap(control.GetValue(), visible_width, dc).count("\n") + 1
-            height = min(self.FromDIP(maximum), lines * control.GetCharHeight() + padding)
-            control.SetMinSize((0, height))
+            height = lines * control.GetCharHeight() + padding
+            limit = self.FromDIP(maximum)
+            control.SetMinSize((0, min(height, limit)))
+
+            # Native multiline edits otherwise show disabled scroll arrows even for a single line.
+            ctypes.windll.user32.ShowScrollBar(ctypes.c_void_p(control.GetHandle()), SB_VERT, height > limit)
 
         self.surface.Layout()
+
+    def _preferred_content_height(self):
+        height = self.inner.GetMinSize().height + self.FromDIP(40)
+        if self.fields is not None:
+            preferred = self.fields.preferred_height
+            if self.import_tabs:
+                preferred = max(preferred, self.FromDIP(215))
+
+            height += preferred - self.fields.GetMinSize().height
+
+        return height
 
     def _size_dialog(self):
         response = self.response
@@ -356,11 +393,8 @@ class Workflow(wx.Dialog):
         self.SetClientSize(client_width, self.GetClientSize().height)
         self.Layout()
         self._layout()
-        preferred_height = self.inner.GetMinSize().height + self.FromDIP(40)
-        if self.fields is not None:
-            preferred_height += self.fields.preferred_height - self.fields.GetMinSize().height
-
-        if self.results is not None:
+        preferred_height = self._preferred_content_height()
+        if self.results is not None and not self.import_tabs:
             if self.asset_register:
                 table_height = min(430, len(self.results.records) * 24 + 32)
                 if self.asset_controls is not None:
@@ -531,7 +565,7 @@ class Workflow(wx.Dialog):
 
             (self.result_button if actionable else self.done).SetDefault()
 
-        self._layout()
+        self.surface.Layout()
 
     def _open_selected_result(self):
         self._activate_result(self.results.identity(self.results.GetFirstSelected()))
