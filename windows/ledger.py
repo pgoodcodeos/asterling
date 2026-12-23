@@ -50,6 +50,8 @@ class RegisterList(wx.ListCtrl):
         super().__init__(parent, style=style, name="Equity register" if equity else "Transactions")
         self.equity = equity
         self._liability = False
+        self._liability_header_dpi = None
+        self._liability_header_width = 0
         self.ids = []
         self.rows = []
         self.struck = set()
@@ -91,6 +93,15 @@ class RegisterList(wx.ListCtrl):
             return
 
         widths = [self.FromDIP(value) for value in self._widths]
+        if self._liability:
+            dpi = self.GetDPI()
+            if dpi != self._liability_header_dpi:
+                self.SetColumnWidth(3, wx.LIST_AUTOSIZE_USEHEADER)
+                self._liability_header_width = self.GetColumnWidth(3)
+                self._liability_header_dpi = dpi
+
+            widths[3] = max(widths[3], self._liability_header_width)
+
         available = self.GetClientSize().width - self.FromDIP(2)
         extra = max(0, available - sum(widths))
         columns = (1, 4) if self.equity else (1, 2, 7)
@@ -138,6 +149,7 @@ class RegisterList(wx.ListCtrl):
                 self.SetColumn(index, column)
 
             self._liability = liability
+            wx.CallAfter(self._resize_columns)
 
         rows = []
         struck = set()

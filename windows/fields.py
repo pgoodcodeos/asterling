@@ -15,13 +15,14 @@ def text_entry(parent, value, title, *, hint="", style=0):
     return entry
 
 
-def suggestion_entry(parent, value, title, options, hint=""):
+def suggestion_entry(parent, value, title, options, hint="", *, labels=None):
     if not options:
         return text_entry(parent, value, title, hint=hint)
 
-    entry = wx.ComboBox(parent, value=str(value), choices=[item["label"] for item in options],
-        style=wx.CB_DROPDOWN, name=title)
-    entry.SetMinSize((parent.FromDIP(90), -1))
+    if labels is None:
+        labels = [item["label"] for item in options]
+
+    entry = wx.ComboBox(parent, value=str(value), choices=labels, style=wx.CB_DROPDOWN, name=title)
     if hint:
         entry.SetHint(hint)
 
@@ -40,7 +41,6 @@ def suggestion_entry(parent, value, title, options, hint=""):
 
 def choice_entry(parent, value, title, options):
     control = wx.Choice(parent, choices=[item["label"] for item in options], name=title)
-    control.SetMinSize((parent.FromDIP(100), -1))
     values = [item["value"] for item in options]
     if values:
         control.SetSelection(values.index(value) if value in values else 0)
@@ -166,6 +166,7 @@ class FormFields(wx.ScrolledWindow):
 
         if kind == "choice":
             control, read = choice_entry(self, value, title, options)
+            control.SetMinSize((self.FromDIP(100), -1))
             self.selectors[key] = (control, wx.EVT_CHOICE)
             if key == "attachment" and self.response["action"] == "ledger.attachment":
                 self.attachment = control
@@ -196,6 +197,8 @@ class FormFields(wx.ScrolledWindow):
 
         if kind == "suggest":
             control = suggestion_entry(self, value, title, options, hint)
+            if options:
+                control.SetMinSize((self.FromDIP(90), -1))
         else:
             style = wx.TE_RIGHT if self.account_form and key == "balance" else 0
             control = text_entry(self, value, title, hint=hint, style=style)
@@ -290,7 +293,16 @@ class FormFields(wx.ScrolledWindow):
     def _allocations(self, container, values, options, importing, accounts):
         entries = []
         category_groups = {}
+        category_labels = [item["label"] for item in options]
         value_key = "labels" if importing else "amount"
+        value_title = value_key.title()
+        amount_style = 0 if importing else wx.TE_RIGHT
+        editor_width = self.FromDIP(78 if importing else 84)
+        editor_size = (editor_width, -1)
+        caption_size = (editor_width * 2, -1)
+        amount_size = editor_size if importing else (self.FromDIP(88), -1)
+        gap = self.FromDIP(8)
+        row_spacing = self.FromDIP(5)
         rows = wx.BoxSizer(wx.VERTICAL)
         container.Add(rows, 0, wx.EXPAND)
         first_control = None
@@ -299,16 +311,16 @@ class FormFields(wx.ScrolledWindow):
             nonlocal first_control
             item = dict(item)
             row = wx.BoxSizer(wx.HORIZONTAL)
-            category = suggestion_entry(self, item.get("category", ""), "Category", options, "Category")
-            amount = text_entry(self, item.get(value_key, ""), value_key.title(), hint=value_key.title(),
-                style=0 if importing else wx.TE_RIGHT)
-            amount.SetMinSize((self.FromDIP(88), -1))
+            category = suggestion_entry(self, item.get("category", ""), "Category", options, "Category",
+                labels=category_labels)
+            category.SetMinSize(editor_size)
+            amount = text_entry(self, item.get(value_key, ""), value_title, hint=value_title, style=amount_style)
+            amount.SetMinSize(amount_size)
             record = item, category, amount
             entries.append(record)
             if first_control is None:
                 first_control = category
 
-            gap = self.FromDIP(8)
             if importing:
                 payee = " ".join(item["payee"].casefold().split())
                 group = category_groups.setdefault((payee, item["amount"].startswith("-")), [])
@@ -326,14 +338,14 @@ class FormFields(wx.ScrolledWindow):
 
                 description = f"{item['date']} · {item['payee']} · {item['amount']}"
                 caption = wx.StaticText(self, label=description.replace("&", "&&"), style=wx.ST_ELLIPSIZE_END)
-                caption.SetMinSize((self.FromDIP(170), -1))
+                caption.SetMinSize(caption_size)
                 caption.SetToolTip(description)
                 row.Add(caption, 2, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
 
             account = None
             if accounts:
                 account, read = choice_entry(self, item.get("account", ""), "Allocation destination", accounts)
-                account.SetMinSize((self.FromDIP(110), -1))
+                account.SetMinSize(editor_size)
                 row.Add(account, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, gap)
 
                 def select_account():
@@ -360,7 +372,7 @@ class FormFields(wx.ScrolledWindow):
                 remove_button.Bind(wx.EVT_BUTTON, remove)
                 row.Add(remove_button, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, gap)
 
-            rows.Add(row, 0, wx.EXPAND | wx.BOTTOM, self.FromDIP(5))
+            rows.Add(row, 0, wx.EXPAND | wx.BOTTOM, row_spacing)
             return account or category
 
         for item in values:

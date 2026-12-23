@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import wx
 
-from asterling_finance.desktop.views import choice, field, form
+from asterling_finance.desktop.views import choice, field, form, table
 from app import MainFrame
 
 
@@ -50,6 +50,14 @@ class MainFrameTests(unittest.TestCase):
 
     def menu_item(self, action):
         return next(item for item, command in self.frame.menu_items if command["action"] == action)
+
+    def narrow_fields(self):
+        dialog = self.frame.workflow
+        dialog.SetClientSize(dialog.FromDIP((430, 335)))
+        self.pump()
+        fields = dialog.fields
+        self.assertLessEqual(fields.VirtualSize.width, fields.ClientSize.width)
+        return fields
 
     def open_book(self):
         path = Path(self.directory.name) / "gui-smoke.db"
@@ -91,6 +99,24 @@ class MainFrameTests(unittest.TestCase):
                 "JOIN payees p ON p.id = t.payee_id WHERE t.account_id = ?", (account[0],)).fetchone()
 
         self.assertEqual(transaction, ("2026-11-20", "GUI Test Customer", 2500))
+
+    def test_credit_card_header_width_survives_account_switches(self):
+        self.open_book()
+        self.create_account_from_form()
+        checking = self.frame.account
+        register = self.frame.ledger.table
+        self.pump()
+        regular_width = register.GetColumnWidth(3)
+        self.request("ledger.account", {"name": "Card", "type": "Credit Card", "balance": "0"})
+        card = self.frame.account
+        self.pump()
+        card_width = register.GetColumnWidth(3)
+        self.assertEqual(register.GetColumn(3).GetText(), "Increase owed")
+        self.assertGreaterEqual(card_width, register.GetTextExtent("Increase owed").width + register.FromDIP(20))
+        for account, width in ((checking, regular_width), (card, card_width)):
+            self.request("ledger", context={"account": account})
+            self.pump()
+            self.assertEqual(register.GetColumnWidth(3), width)
 
     def test_inline_edit_undo_and_filter(self):
         self.open_book()
@@ -163,6 +189,7 @@ class MainFrameTests(unittest.TestCase):
         self.assertTrue(dialog.error.IsShown())
         self.assertIn("valid dollar amount", dialog.error.GetValue())
         self.assertEqual(dialog.fields.controls["name"].GetValue(), "Savings")
+        self.assertLessEqual(dialog.fields.controls["setup"].GetRect().bottom, dialog.fields.ClientSize.height)
         self.frame.cancel_workflow()
         self.assertFalse(dialog.IsShown())
         self.assertTrue(self.frame.IsEnabled())
@@ -263,13 +290,29 @@ class MainFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "local database"):
             self.frame.session.check_book_location(r"\\server\share\book.db")
 
+    def test_import_tabs_preserve_edits_and_return_to_fields_on_error(self):
+        dialog = self.frame.workflow
+        entry = {"date": "2026-12-01", "payee": "Paper Store", "amount": "-20.00"}
+        entries = field("entries", "Categories and labels", [entry], kind="import", options=["Supplies"])
+        rows = table(["Payee", "Amount"], [["Paper Store", "-20.00"]])
+        dialog.present(form("Import Preview", "imports.review", [entries], table=rows))
+        fields = self.narrow_fields()
+        fields.first_control.SetValue("Supplies")
+        dialog.import_tabs.SetSelection(1)
+        self.assertTrue(dialog.results.IsShownOnScreen())
+        self.assertFalse(fields.IsShownOnScreen())
+        dialog.show_error("Check the destination account.")
+        self.assertTrue(fields.IsShownOnScreen())
+        self.assertEqual(fields.inputs["entries"]()[0]["category"], "Supplies")
+        self.frame.cancel_workflow()
+
     def test_split_category_survives_switching_destinations(self):
         dialog = self.frame.workflow
         destinations = [choice("", "Category"), choice("1", "Savings")]
         lines = field("lines", "Allocations", [{"category": "Supplies", "amount": "10"}], kind="split",
             options=["Supplies"], accounts=destinations)
         dialog.present(form("Transaction Split", "ledger.split", [lines]))
-        fields = dialog.fields
+        fields = self.narrow_fields()
         account = next(child for child in fields.GetChildren() if isinstance(child, wx.Choice))
         for index, expected in ((1, ""), (0, "Supplies")):
             account.SetSelection(index)
