@@ -2,7 +2,20 @@
 
 Run development and build commands from the project root. macOS builds require a full repository checkout.
 
-Both apps use [the shared desktop session](core/asterling_finance/desktop/session.py). GTK calls it on a background thread. The macOS app sends the same requests as newline-delimited JSON to the worker in `macos/worker.py` during development and to the bundled worker in release builds. Menu actions such as `ledger.reconcile` resolve to `action_reconcile` in the matching Python module, so changes to bookkeeping workflows belong there.
+All three apps use [the shared desktop session](core/asterling_finance/desktop/session.py). Windows and GTK call it on a background thread. The macOS app sends the same requests as newline-delimited JSON to the worker in `macos/worker.py` during development and to the bundled worker in release builds. Menu actions such as `ledger.reconcile` resolve to `action_reconcile` in the matching Python module, so changes to bookkeeping workflows belong there.
+
+## Windows development
+
+Use 64-bit Python 3.12 and the Microsoft Visual C++ x64 runtime. From PowerShell in the repository root, run
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[reports]" "wxPython>=4.2,<5"
+.\windows\ASterling.cmd
+```
+
+The launcher accepts a database path and optional statement files. Run the native control tests with
+`.\.venv\Scripts\python.exe windows\test_gui.py` from the repository root. They use temporary books.
 
 ## macOS development
 
@@ -55,7 +68,7 @@ Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It 
 
 Use `FinanceService.property` for individual tangible assets. The existing `FinanceService.assets` posts account-level entries, including intangible activity. Each register event allocates an amount to a posting or split, or describes an opening allocation or nonfinancial action. Use integer cents and run compound writes inside the connection's atomic context. Query snapshots by date for historical reports. The ledger holds net balances and the register supplies the cost, depreciation and impairment breakdown.
 
-Exercise migration, transfer peers, locked periods, split allocations, correction rollback, repeated scheduling and dated reports with the `tests/test_property_*.py` suites. Desktop commands are shared by the Swift and GTK clients.
+Exercise migration, transfer peers, locked periods, split allocations, correction rollback, repeated scheduling and dated reports with the `tests/test_property_*.py` suites. All three desktop clients share these commands.
 
 ## macOS release images
 

@@ -1,3 +1,4 @@
+import os
 from contextlib import closing
 from datetime import date
 
@@ -79,7 +80,9 @@ def test_party_desktop_dispatch_export_escapes_customer_data_and_omits_private_m
         assert "A &amp; &lt;B&gt;" in html
         assert "internal-only memo" not in html
         assert "Public service" not in html
-        assert output_path.stat().st_mode & 0o777 == 0o600
+
+        if os.name != "nt":
+            assert output_path.stat().st_mode & 0o777 == 0o600
     finally:
         session.shutdown()
 

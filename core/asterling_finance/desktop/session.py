@@ -2,7 +2,6 @@ import json
 import os
 import sqlite3
 from contextlib import contextmanager
-from fcntl import LOCK_EX, flock
 from pathlib import Path
 from stat import S_ISREG
 from tempfile import TemporaryDirectory
@@ -46,12 +45,38 @@ def _account_payload(account: Account) -> dict:
     }
 
 
-def _read_database_preference(settings, *, max_bytes=None):
-    descriptor = os.open(settings, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(descriptor, "rb") as stream:
-        if not S_ISREG(os.fstat(stream.fileno()).st_mode):
+@contextmanager
+def _preference_file(path, *, lock=False):
+    flags = os.O_WRONLY | os.O_CREAT if lock else os.O_RDONLY
+    if os.name == "nt":
+        if path.is_symlink():
+            raise ValueError("The database preference is a symbolic link.")
+
+        flags |= os.O_BINARY
+    else:
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+
+    with os.fdopen(os.open(path, flags, 0o600), "wb" if lock else "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not S_ISREG(info.st_mode) or (os.name == "nt" and not os.path.samestat(info, path.lstat())):
             raise ValueError("The database preference is not a regular file.")
 
+        # Closing the descriptor releases either platform's exclusive lock.
+        if lock:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream, fcntl.LOCK_EX)
+
+        yield stream
+
+
+def _read_database_preference(settings, *, max_bytes=None):
+    with _preference_file(settings) as stream:
         data = stream.read(max_bytes + 1 if max_bytes is not None else -1)
 
     if max_bytes is not None and len(data) > max_bytes:
@@ -92,8 +117,16 @@ class Session:
         self.edit_generation = 0
         self.ledger_page_size = ledger_page_size
 
-    def open(self, path=DEFAULT_DATABASE, *, create=False, business_name="", remember=False):
+    @staticmethod
+    def check_book_location(path):
         path = Path(path).expanduser()
+        if path.drive.startswith("\\\\"):
+            raise ValueError("Choose a local database file. Copy network backups to a local drive before restoring.")
+
+        return path
+
+    def open(self, path=DEFAULT_DATABASE, *, create=False, business_name="", remember=False):
+        path = self.check_book_location(path)
         if not create and not path.is_file():
             raise FileNotFoundError(f"Database not found: {path}")
 
@@ -162,6 +195,7 @@ class Session:
                 if new is not None:
                     new.close()
 
+                reserved.close()
                 try:
                     if os.path.samestat(created, path.lstat()):
                         path.unlink()
@@ -215,13 +249,9 @@ class Session:
         lock = DATABASE_HISTORY_PATH.with_suffix(".lock")
         try:
             DATABASE_HISTORY_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            descriptor = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-            with os.fdopen(descriptor, "wb") as stream:
-                if not S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise ValueError("The database history lock is not a regular file.")
 
-                # Merge updates from other app instances before publishing a complete list.
-                flock(stream, LOCK_EX)
+            # Merge updates from other app instances before publishing a complete list.
+            with _preference_file(lock, lock=True):
                 records = self._read_database_history()
                 paths = [path, self._last_database(), *self._database_history_paths(records)]
                 updated = list(dict.fromkeys(str(item) for item in paths if item is not None))
@@ -276,7 +306,7 @@ class Session:
     def set_startup_database(self, value):
         path = None
         if value is not None:
-            path = Path(value).expanduser()
+            path = self.check_book_location(value)
             if not path.is_absolute() or not path.is_file():
                 raise ValueError("Choose an existing database file.")
 
@@ -402,7 +432,7 @@ class Session:
                     business_default=default_report)
                 available = {item.id for item in accounts}
                 archived = context.get("show_archived")
-                if archived is not None and archived not in available:
+                if archived is not None and archived not in available and self.service.account_names([archived]):
                     item = self.service.get_account(archived)
                     visible.append(_account_payload(item))
                     available.add(item.id)

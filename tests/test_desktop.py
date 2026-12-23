@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
@@ -8,6 +9,7 @@ from contextlib import closing
 from datetime import date, timedelta
 from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
 from asterling_finance import adjustments, prepaid_expenses
 from asterling_finance.controls import lock_period, reopen_period
@@ -153,14 +155,18 @@ def test_open_offers_saved_databases_and_accepts_other_paths(tmp_path, database_
         ]
         assert browse["visible_when"] == "database" and browse["visible_value"] == ""
         assert submit(session, view, database=str(personal), path=str(external))["path"] == str(personal)
-        moved = personal.rename(personal.with_name("Moved.db"))
+
+        # Windows locks the active SQLite file. Move the other saved book there.
+        missing = business if os.name == "nt" else personal
+        moved = missing.rename(missing.with_name("Moved.db"))
         try:
             with raises(FileNotFoundError, match="Database not found"):
-                submit(session, view, database=str(personal))
+                submit(session, view, database=str(missing))
 
-            assert open_form(session, "files.open")["fields"][0]["value"] == ""
+            expected = "" if missing == personal else str(personal)
+            assert open_form(session, "files.open")["fields"][0]["value"] == expected
         finally:
-            moved.rename(personal)
+            moved.rename(missing)
 
         assert session.database.path == personal
         with raises(ValueError, match="Choose a database file"):
@@ -336,6 +342,76 @@ def test_user_guide_is_available_before_opening_a_database():
         assert "## " not in guide["detail"]
     finally:
         session.shutdown()
+
+
+def test_undo_excludes_concurrent_writers_and_releases_lock(desktop, monkeypatch):
+    add_account(desktop, "Original")
+    add_account(desktop, "New")
+    restore = desktop.restore_book
+    path = desktop.database.path
+
+    def checked_restore(source):
+        with closing(sqlite3.connect(path, timeout=0)) as other, raises(sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+
+        return restore(source)
+
+    monkeypatch.setattr(desktop, "restore_book", checked_restore)
+    dispatch(desktop, "files.undo")
+    with closing(sqlite3.connect(path, timeout=0)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert other.execute("SELECT name FROM accounts").fetchall() == [("Original",)]
+
+
+def test_restore_excludes_writers_after_safety_backup_and_unlocks_on_error(desktop, tmp_path):
+    path = desktop.database.path
+    source = tmp_path / "source.db"
+    with raises(FileNotFoundError):
+        dispatch(desktop, "files.restore", values={"path": str(source)})
+
+    with closing(sqlite3.connect(path, timeout=0)) as other:
+        other.execute("BEGIN IMMEDIATE")
+
+    backup = desktop.database.backup_to
+    backup(source)
+    add_account(desktop, "Later")
+
+    def checked_backup(destination):
+        result = backup(destination)
+        with closing(sqlite3.connect(path, timeout=0)) as other, raises(sqlite3.OperationalError, match="locked"):
+            other.execute("BEGIN IMMEDIATE")
+
+        return result
+
+    with patch.object(desktop.database, "backup_to", checked_backup):
+        dispatch(desktop, "files.restore", values={"path": str(source)})
+
+    assert not desktop.service.list_accounts()
+
+
+def test_undo_refuses_an_open_book_and_preserves_external_edits(desktop):
+    account = add_account(desktop, "Original")
+    desktop.database.connection.execute("PRAGMA busy_timeout = 20")
+    with closing(sqlite3.connect(desktop.database.path, timeout=0)) as other:
+        other.execute("UPDATE accounts SET name = 'Changed' WHERE id = ?", (account,))
+        other.commit()
+        with raises(ValueError, match="Close other windows"):
+            dispatch(desktop, "files.undo")
+
+    with raises(ValueError, match="Another connection"):
+        dispatch(desktop, "files.undo")
+
+    assert desktop.service.get_account(account).name == "Changed"
+
+
+def test_dashboard_recovers_after_deleting_revealed_archived_account(desktop):
+    active = add_account(desktop, "Active")
+    archived = add_account(desktop, "Archive")
+    desktop.service.set_account_archived(archived, True)
+    context = {"account": archived, "show_archived": archived}
+    assert dispatch(desktop, "dashboard", **context)["account"] == archived
+    submit(desktop, open_form(desktop, "ledger.delete_account", **context))
+    assert dispatch(desktop, "dashboard", **context)["account"] == active
 
 
 def test_native_ledger_transfer_and_undo(desktop):

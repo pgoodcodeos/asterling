@@ -1,6 +1,6 @@
 import sqlite3
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager
 from unicodedata import normalize
 
 from ..database import DEFAULT_DATABASE
@@ -84,6 +84,9 @@ def action_copy(session, values, context):
             button="Save")
 
     target = destination_path(values["path"], session.database.path)
+    if switch:
+        session.check_book_location(target)
+
     session.check_database_destination(target)
     target = session.database.backup_to(target)
     if switch:
@@ -93,12 +96,38 @@ def action_copy(session, values, context):
     return notice(title, f"Backup saved to {target}.")
 
 
+@contextmanager
+def _exclusive_restore(connection):
+    # SQLite backup requires an idle destination. Exclusive locking mode keeps
+    # writers out across the version check, backup, replacement and history merge.
+    connection.execute("PRAGMA locking_mode = EXCLUSIVE")
+    try:
+        try:
+            connection.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as exc:
+            if "locked" in str(exc):
+                raise ValueError("Close other windows using this database and try again.") from exc
+
+            raise
+
+        connection.commit()
+        yield
+    finally:
+        connection.execute("PRAGMA locking_mode = NORMAL")
+
+        # SQLite releases the retained lock at the next database access.
+        connection.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+
+
 def action_restore(session, values, context):
     if not values:
         return form("Restore Database", "files.restore", [field("path", "Backup", kind="open")],
             detail="The current books will be saved to a safety backup first.", button="Restore")
 
-    backup = session.restore_book(values["path"])
+    source = session.check_book_location(values["path"])
+    with _exclusive_restore(session.database.connection):
+        backup = session.restore_book(source)
+
     return notice("Database Restored", f"Safety backup saved to {backup}.", refresh=True)
 
 
@@ -122,6 +151,11 @@ def action_undo(session, values, context):
     if session.undo_version is None:
         raise ValueError("There is no ordinary change to undo in this session.")
 
+    with _exclusive_restore(session.database.connection):
+        _undo(session)
+
+
+def _undo(session):
     if session.undo_version != session.version():
         session.discard_undo()
         raise ValueError("Another connection changed the database since this edit.")

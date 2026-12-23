@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import gzip
-import logging
 import os
 import stat
 import sys
@@ -9,7 +8,7 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import asterling_finance.error_reporting as error_reporting
-from asterling_finance.error_reporting import (LOGGER_NAME, LogMaintenanceReport, configure_logging,
+from asterling_finance.error_reporting import (LogMaintenanceReport, close_logging, configure_logging,
     install_exception_hook, maintain_logs, report_exception)
 from asterling_finance.local_data import LogRetention
 from tests.unittest_support import make_load_tests
@@ -25,8 +24,7 @@ def test_errors_are_written_to_the_application_log(tmp_path):
     except RuntimeError as exc:
         report_exception("Test operation failed", exc)
 
-    for handler in logging.getLogger(LOGGER_NAME).handlers:
-        handler.flush()
+    close_logging()
 
     contents = path.read_text(encoding="utf-8")
     assert "Test operation failed: diagnostic detail" in contents
@@ -45,8 +43,7 @@ def test_global_exception_hook_logs_and_notifies(tmp_path):
         sys.excepthook = previous_hook
 
     assert notifications == [("callback failed", path)]
-    for handler in logging.getLogger(LOGGER_NAME).handlers:
-        handler.flush()
+    close_logging()
 
     assert "Unhandled application error: callback failed" in path.read_text(encoding="utf-8")
 
