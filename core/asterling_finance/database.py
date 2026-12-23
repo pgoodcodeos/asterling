@@ -206,8 +206,15 @@ class Database:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.touch(mode=0o600, exist_ok=True)
         _restrict_permissions(target, 0o600)
+
+        # Python's backup loop retries SQLITE_BUSY (5) and SQLITE_LOCKED (6)
+        # indefinitely, even after SQLite's own busy timeout has elapsed.
+        def check_lock(status, remaining, total):
+            if status in (5, 6):
+                raise sqlite3.OperationalError("Database locked. Close other windows using the file and try again.")
+
         with closing(sqlite3.connect(target)) as output:
-            self.connection.backup(output)
+            self.connection.backup(output, progress=check_lock)
 
         return target
 

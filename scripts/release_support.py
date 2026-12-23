@@ -1,7 +1,6 @@
 """Shared release output, archive, and version checks."""
 
 import ast
-import fcntl
 import os
 import re
 import tarfile
@@ -40,6 +39,8 @@ def release_version(root: Path, tag: str | None = None) -> str:
 @contextmanager
 def reserve_output(output: Path, destinations: Iterable[Path]) -> Iterator[None]:
     """Reserve an output directory and refuse to replace any existing artifact."""
+    import fcntl
+
     output.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(output, os.O_RDONLY)
     try:

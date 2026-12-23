@@ -287,6 +287,20 @@ def test_automatic_backups_keep_same_stem_databases_and_literal_filenames_separa
         first.close()
 
 
+def test_backup_stops_when_destination_is_locked(tmp_path, monkeypatch):
+    target = tmp_path / "locked.db"
+    connect = sqlite3.connect
+    with closing(Database(tmp_path / "books.db")) as database, closing(connect(target)) as writer:
+        writer.execute("CREATE TABLE existing(value)")
+        writer.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(sqlite3, "connect", lambda path: connect(path, timeout=0))
+        with raises(sqlite3.OperationalError, match="Database locked"):
+            database.backup_to(target)
+
+        writer.rollback()
+        assert writer.execute("SELECT * FROM existing").fetchall() == []
+
+
 def test_backup_rejects_active_database_aliases_and_sidecars(tmp_path):
     database = Database(tmp_path / "books.db")
     try:

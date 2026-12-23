@@ -1,3 +1,4 @@
+import os
 from contextlib import closing
 from datetime import date
 from types import SimpleNamespace
@@ -89,7 +90,10 @@ def test_accountant_package_export_is_private_and_contains_business_period(tmp_p
         action_accountant_package(session, {
             "start": "2026-01-01", "end": "2026-12-31", "path": str(destination),
         }, {})
-    assert destination.stat().st_mode & 0o777 == 0o600
+
+    if os.name != "nt":
+        assert destination.stat().st_mode & 0o777 == 0o600
+
     with ZipFile(destination) as package:
         names = set(package.namelist())
         readme = package.read("README.txt").decode("utf-8")

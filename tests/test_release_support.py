@@ -12,6 +12,7 @@ from scripts.release_support import extract_source, release_version, reserve_out
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@unittest.skipIf(sys.platform == "win32", "Release directory locking requires POSIX flock")
 class ReleaseOutputTests(unittest.TestCase):
     def test_existing_dangling_symlink_blocks_build(self):
         with TemporaryDirectory() as directory:
