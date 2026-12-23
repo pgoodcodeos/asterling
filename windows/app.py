@@ -1,7 +1,13 @@
 """Native Windows shell for the shared desktop session."""
 
-import ctypes
 import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--smoke-test"]:
+    from smoke import main as smoke_main
+
+    raise SystemExit(smoke_main(sys.argv[2:]))
+
+import ctypes
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -23,8 +29,9 @@ SHORTCUTS = {"files.new": "Ctrl+N", "files.open": "Ctrl+O", "ledger.search": "Ct
 
 
 class MainFrame(wx.Frame):
-    def __init__(self):
+    def __init__(self, *, on_error=None):
         super().__init__(None, title=TITLE)
+        self.on_error = on_error
         screen = wx.GetClientDisplayRect()
         minimum = self.FromDIP((900, 600))
         self.SetMinSize((min(screen.width, minimum.width), min(screen.height, minimum.height)))
@@ -32,7 +39,8 @@ class MainFrame(wx.Frame):
         self.SetSize(min(screen.width, width), min(screen.height, height))
         self.Centre()
         icon = wx.Icon()
-        self.logo = wx.Image(str(Path(__file__).resolve().parents[1] / "assets" / "asterling.png"))
+        assets_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+        self.logo = wx.Image(str(assets_root / "assets" / "asterling.png"))
         icon.CopyFromBitmap(wx.Bitmap(self.logo))
         self.SetIcon(icon)
         self.CreateStatusBar()
@@ -253,6 +261,10 @@ class MainFrame(wx.Frame):
             self._receive(response, action, context)
             self._open_pending()
         except Exception as exc:
+            if self.on_error:
+                self.on_error(f"Desktop action {action} failed", exc)
+                return
+
             report_exception("Desktop action failed", exc)
             if lookup:
                 return
@@ -380,8 +392,11 @@ class MainFrame(wx.Frame):
         try:
             self.worker.submit(self.session.shutdown).result()
         except Exception as exc:
-            report_exception("Could not close database", exc)
-            wx.MessageBox(str(exc), TITLE, wx.OK | wx.ICON_ERROR, self)
+            if self.on_error:
+                self.on_error("Could not close database", exc)
+            else:
+                report_exception("Could not close database", exc)
+                wx.MessageBox(str(exc), TITLE, wx.OK | wx.ICON_ERROR, self)
         finally:
             self.worker.shutdown()
             self.Destroy()

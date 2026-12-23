@@ -64,11 +64,32 @@ On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK comma
 
 ## Property register
 
-Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It rebuilds the schema 3 preview register without replaying ledger postings. Opening an older book creates a pre-upgrade backup. Keep the SQL resources in the Python package and both platform builds. Users link existing and imported transactions to assets through the desktop workflows.
+Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It rebuilds the schema 3 preview register without replaying ledger postings. Opening an older book creates a pre-upgrade backup. Keep the SQL resources in the Python package and all three platform builds. Users link existing and imported transactions to assets through the desktop workflows.
 
 Use `FinanceService.property` for individual tangible assets. The existing `FinanceService.assets` posts account-level entries, including intangible activity. Each register event allocates an amount to a posting or split, or describes an opening allocation or nonfinancial action. Use integer cents and run compound writes inside the connection's atomic context. Query snapshots by date for historical reports. The ledger holds net balances and the register supplies the cost, depreciation and impairment breakdown.
 
 Exercise migration, transfer peers, locked periods, split allocations, correction rollback, repeated scheduling and dated reports with the `tests/test_property_*.py` suites. All three desktop clients share these commands.
+
+## Windows release packages
+
+Build on x64 Windows with Python 3.12 and the Visual Studio 2022 C++ x64 build tools, including the redistributable runtime files. The builder looks for the app-local Visual C++ DLLs beside the base Python executable or under the Visual Studio 2022 installation in Program Files. Use a clean virtual environment to keep unrelated packages out of the bundle.
+
+```powershell
+py -3.12 -m venv .venv-release
+$python = ".\.venv-release\Scripts\python.exe"
+& $python -m pip install -r windows\requirements-build.txt
+& $python -m pip install . --no-deps
+& $python -m unittest discover -s tests -t .
+& $python windows\test_gui.py -v
+& $python scripts\build_windows.py
+& $python scripts\smoke_windows_release.py dist\windows
+```
+
+The builder creates a portable x64 ZIP and `SHA256SUMS-windows.txt`. For a repeat build, use `--output` with a fresh directory and pass it to the smoke script. For a release, pass `--tag v<version>` to check the tag against both version sources.
+
+The smoke script verifies the checksum and packaged resources, extracts to a temporary path with spaces, and runs the windowed executable with a clean profile and a system-only PATH. It creates a disposable book, saves a transaction through the native controls, loads the manual, renders a chart, exports a PDF, and checks the saved transaction after shutdown.
+
+**Windows checks and release package** runs on branch pushes and pull requests through the desktop checks, and can also run manually. Before publishing, extract the ZIP on a clean x64 Windows machine, start the app from Explorer, and check the ledger and dialogs at 100% and higher display scaling. The portable executable is unsigned.
 
 ## macOS release images
 
@@ -128,7 +149,7 @@ The release workflow also installs the package in Debian 12 and runs the GTK int
 ## GitHub release checklist
 
 1. From the repository checkout, match the version in [the Python package](core/asterling_finance/__init__.py) and [project metadata](pyproject.toml), and add `release-notes/v<version>.md` for the matching tag. Database schema version 1 is the first supported baseline.
-2. Smoke-test the packages you plan to ship. In a disposable book, import and reconcile a synthetic statement, export a report, and restore a backup. Copy the backup to the other platform, open it there, and compare balances and report totals.
-3. Confirm the destination is the GitHub repository for the release. Push the release commit and an annotated `v<version>` tag pointing to it. The **Prepare release draft** workflow builds and verifies both platforms on a tag push. For an existing tag, run **Prepare release draft** from the default branch in Actions and enter the tag. The standalone Linux and macOS workflows can still build test packages before tagging.
-4. After Linux and both macOS architectures pass verification, the workflow attaches the packages, source archive, and checksums to one draft release. It uses `release-notes/<tag>.md` when creating the draft if that file exists.
-5. Check the draft downloads, keep the macOS signing and first-launch instructions in the notes, and select **This is a pre-release** before publishing. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+2. Smoke-test the packages you plan to ship. In a disposable book, import and reconcile a synthetic statement, export a report, and restore a backup. Copy the backup to another platform, open it there, and compare balances and report totals.
+3. Confirm the destination is the GitHub repository for the release. Push the release commit and an annotated `v<version>` tag pointing to it. The **Prepare release draft** workflow builds and verifies all three platforms on a tag push. For an existing tag, run **Prepare release draft** from the default branch in Actions and enter the tag. The standalone Windows, Linux, and macOS workflows can still build test packages before tagging.
+4. After Windows x64, Linux, and both macOS architectures pass verification, the workflow attaches the packages, source archive, and checksums to one draft release. It uses `release-notes/<tag>.md` when creating the draft if that file exists.
+5. Check the draft downloads, keep the Windows and macOS signing and first-launch instructions in the notes, and select **This is a pre-release** before publishing. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)

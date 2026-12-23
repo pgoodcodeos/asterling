@@ -27,6 +27,20 @@ Choose **File → Import File** to preview a statement before saving it. Stateme
 
 Download the package and matching SHA-256 checksum from [GitHub Releases](../../releases).
 
+### Windows x64
+
+1. Download the ZIP ending in `-windows-x86_64.zip` and `SHA256SUMS-windows.txt` from the same release. Save them together.
+2. Open PowerShell in that folder and run the commands below. Continue only if the result is `True`.
+
+   ```powershell
+   $hash, $zip = (Get-Content .\SHA256SUMS-windows.txt) -split '  ', 2
+   (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $hash
+   ```
+
+3. Right-click the ZIP and choose **Extract All**. Open the extracted **ASterling Finance** folder and run **ASterling Finance.exe**. Keep the `_internal` folder beside the executable. The package includes Python and runs without an installer.
+
+The executable is unsigned, so Windows may show a publisher warning. Keep books on a local drive outside the application folder. To update, extract the new version into a fresh folder and open your existing book.
+
 ### macOS 15 or later
 
 1. Choose the `arm64` DMG for Apple silicon, or the `x86_64` DMG for Intel if it’s listed in the release.
@@ -61,7 +75,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Working in the ledger
 
-- **Add** a transaction with Shift-Command-N on macOS or Ctrl+Shift+N on Linux, then fill in the row and press Return.
+- **Add** a transaction with Shift-Command-N on macOS or Ctrl+Shift+N on Windows or Linux, then fill in the row and press Return.
 - **Edit** a transaction by double-clicking it. Press Escape to cancel an edit in the ledger.
 - **Delete** one or more selected rows by pressing Delete while the ledger has focus. Review the confirmation before you proceed. Forward Delete also works on macOS.
 
