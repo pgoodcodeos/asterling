@@ -1,0 +1,6 @@
+# Windows x86-64, CPython 3.12. Use prebuilt wheels for the native dependencies.
+--only-binary=:all:
+wxPython==4.4.0
+matplotlib==3.11.2
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11

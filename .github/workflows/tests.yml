@@ -46,3 +46,6 @@ jobs:
                   export ASTERLING_LOG_DIR="$RUNNER_TEMP/logs"
                   swift test --package-path macos
                   "$(swift build --package-path macos --show-bin-path)/ASterling" --smoke-test "$RUNNER_TEMP/smoke.db"
+    windows:
+        if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
+        uses: ./.github/workflows/windows-release.yml

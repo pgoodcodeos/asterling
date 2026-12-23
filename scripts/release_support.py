@@ -28,7 +28,7 @@ def release_version(root: Path, tag: str | None = None) -> str:
         raise ValueError(f"Package version {version} does not match app version {app_version}.")
 
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("Linux releases require a stable MAJOR.MINOR.PATCH version.")
+        raise ValueError("Releases require a stable MAJOR.MINOR.PATCH version.")
 
     if tag is not None and tag != f"v{version}":
         raise ValueError(f"Release tag {tag} does not match version {version}.")
@@ -39,15 +39,24 @@ def release_version(root: Path, tag: str | None = None) -> str:
 @contextmanager
 def reserve_output(output: Path, destinations: Iterable[Path]) -> Iterator[None]:
     """Reserve an output directory and refuse to replace any existing artifact."""
-    import fcntl
-
     output.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(output, os.O_RDONLY)
-    try:
+    if os.name == "nt":
+        # Windows cannot flock a directory. Delete the exclusive lock file on close, including after a crash.
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            descriptor = os.open(output / ".build.lock", os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_TEMPORARY)
+        except FileExistsError as exc:
             raise ValueError(f"Another build is using this output directory: {output}") from exc
+    else:
+        import fcntl
+
+        descriptor = os.open(output, os.O_RDONLY)
+
+    try:
+        if os.name != "nt":
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError(f"Another build is using this output directory: {output}") from exc
 
         for destination in destinations:
             if os.path.lexists(destination):

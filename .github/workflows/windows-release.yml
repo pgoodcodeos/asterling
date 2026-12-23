@@ -1,0 +1,60 @@
+name: Windows checks and release package
+
+on:
+    workflow_dispatch:
+    workflow_call:
+        inputs:
+            source_commit:
+                type: string
+            release_tag:
+                type: string
+
+permissions:
+    contents: read
+
+env:
+    RELEASE_TAG: ${{ inputs.release_tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+
+jobs:
+    build:
+        name: Test and package Windows (x86_64)
+        runs-on: windows-2022
+        timeout-minutes: 25
+        steps:
+            - uses: actions/checkout@v4
+              with:
+                  ref: ${{ inputs.source_commit || github.sha }}
+                  persist-credentials: false
+            - uses: actions/setup-python@v5
+              with:
+                  python-version: '3.12'
+                  architecture: x64
+                  cache: pip
+                  cache-dependency-path: windows/requirements-build.txt
+            - name: Install the Windows build dependencies
+              run: python -m pip install -r windows/requirements-build.txt
+            - name: Install the desktop package
+              run: python -m pip install . --no-deps
+            - name: Run core tests
+              run: python -m unittest discover -s tests -t .
+            - name: Run Windows GUI tests
+              run: python windows/test_gui.py -v
+            - name: Build the Windows ZIP
+              run: |
+                  $tagArgs = @()
+                  if($env:RELEASE_TAG) {
+                      $tagArgs = @('--tag', $env:RELEASE_TAG)
+                  }
+
+                  python scripts/build_windows.py @tagArgs
+            - name: Smoke-test the packaged Windows application
+              run: python scripts/smoke_windows_release.py dist/windows
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: ASterling-Finance-Windows-x86_64
+                  path: |
+                      dist/windows/ASterling-Finance-*-windows-x86_64.zip
+                      dist/windows/SHA256SUMS-windows.txt
+                  if-no-files-found: error
+                  compression-level: 0
+                  overwrite: true

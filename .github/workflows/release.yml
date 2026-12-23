@@ -59,9 +59,16 @@ jobs:
             source_commit: ${{ needs.source.outputs.commit }}
             release_tag: ${{ needs.source.outputs.tag }}
 
+    windows:
+        needs: source
+        uses: ./.github/workflows/windows-release.yml
+        with:
+            source_commit: ${{ needs.source.outputs.commit }}
+            release_tag: ${{ needs.source.outputs.tag }}
+
     draft:
         name: Attach verified packages to the release draft
-        needs: [source, linux, macos]
+        needs: [source, linux, macos, windows]
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         permissions:
@@ -83,6 +90,10 @@ jobs:
               with:
                   name: ASterling-Finance-macOS-x86_64
                   path: release-assets/x86_64
+            - uses: actions/download-artifact@v4
+              with:
+                  name: ASterling-Finance-Windows-x86_64
+                  path: release-assets/windows
             - name: Create or update the matching draft release
               env:
                   GH_TOKEN: ${{ github.token }}
@@ -98,6 +109,7 @@ jobs:
                   linux="release-assets/linux"
                   arm64="release-assets/arm64"
                   intel="release-assets/x86_64"
+                  windows="release-assets/windows"
                   version="${RELEASE_TAG#v}"
                   files=(
                       "$linux/asterling-finance_${version}_all.deb"
@@ -107,6 +119,8 @@ jobs:
                       "$arm64/SHA256SUMS-macos-arm64.txt"
                       "$intel/ASterling-Finance-${version}-x86_64.dmg"
                       "$intel/SHA256SUMS-macos-x86_64.txt"
+                      "$windows/ASterling-Finance-${version}-windows-x86_64.zip"
+                      "$windows/SHA256SUMS-windows.txt"
                   )
                   for file in "${files[@]}"; do
                       if [ ! -f "$file" ]; then
@@ -118,6 +132,7 @@ jobs:
                   (cd "$linux" && sha256sum --check SHA256SUMS-linux.txt)
                   (cd "$arm64" && sha256sum --check SHA256SUMS-macos-arm64.txt)
                   (cd "$intel" && sha256sum --check SHA256SUMS-macos-x86_64.txt)
+                  (cd "$windows" && sha256sum --check SHA256SUMS-windows.txt)
 
                   if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)"; then
                       if [ "$draft" != true ]; then
