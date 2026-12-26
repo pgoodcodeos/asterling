@@ -106,7 +106,7 @@ Reserve the app in Partner Center as an MSIX product. Copy the following values 
 
 Run `& $python scripts\build_msix.py dist\windows` to create `dist\msix\*-store.msix`. CI uses a preview when all four variables are absent and fails on incomplete configuration. With all four set, download **ASterling-Finance-Microsoft-Store-x64** from the release workflow for the intended tag. This artifact stays separate from GitHub release downloads. No workflow submits to Partner Center.
 
-Keep the package identity and application ID stable. The Store version is `(major + 1).minor.patch.0`, so 0.4.1 maps to 1.4.1.0 and 1.0.0 maps to 2.0.0.0. This keeps the first field positive and reserves the revision for Microsoft. Increment the app version for each update.
+Keep the package identity and application ID stable. The Store version is `(major + 1).minor.patch.0`, so 0.5.0 maps to 1.5.0.0 and 1.0.0 maps to 2.0.0.0. This keeps the first field positive and reserves the revision for Microsoft. Increment the app version for each update.
 
 Before submission, test a registered build on a development PC and run the Windows App Certification Kit. Check Start activation, opening and saving local books, backup and restore, updates and uninstall with disposable data. The automated unpacked smoke test cannot verify behavior under package identity. Explain the restricted `runFullTrust` capability in Partner Center. ASterling runs a native wxPython desktop process that reads and writes user-selected SQLite books, backups, imports and reports. It requires no elevation.
 
@@ -137,7 +137,7 @@ codesign --verify --deep --strict "/Volumes/ASterling Finance/ASterling Finance.
 To prepare the local Apple silicon DMG for upload, generate and check its checksum from the output directory. For Intel, use `x86_64` in both filenames.
 
 ```sh
-shasum -a 256 ASterling-Finance-0.4.1-arm64.dmg > SHA256SUMS-macos-arm64.txt
+shasum -a 256 ASterling-Finance-0.5.0-arm64.dmg > SHA256SUMS-macos-arm64.txt
 shasum -a 256 --check SHA256SUMS-macos-arm64.txt
 ```
 
