@@ -80,7 +80,8 @@ class LinuxPackageTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             project = extract_source(self.source, Path(directory))
             for name in ("scripts/install-linux.sh", "scripts/install_linux_desktop.py", "scripts/build_linux.py",
-                "scripts/release_support.py", "scripts/linux_release_checks.py", "linux/packaging/asterling-finance",
+                "scripts/release_support.py", "scripts/linux_release_checks.py", "scripts/build_msix.py",
+                "windows/AppxManifest.xml", "windows/installer.iss", "windows/app.py", "linux/packaging/asterling-finance",
                 "linux/packaging/org.asterling.Finance.desktop", "linux/packaging/copyright",
                 "linux/packaging/asterling-finance.1", "linux/packaging/postinst", "linux/packaging/prerm",
                 "linux/packaging/asterling-finance.rtupdate", "assets/asterling.png",

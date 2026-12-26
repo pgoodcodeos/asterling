@@ -1,4 +1,4 @@
-"""Build a self-contained Windows x64 ZIP using the current Python environment."""
+"""Build a Windows x64 installer and portable ZIP using the current Python environment."""
 
 import argparse
 import hashlib
@@ -21,6 +21,33 @@ CHECKSUM = "SHA256SUMS-windows.txt"
 
 def archive_name(version):
     return f"ASterling-Finance-{version}-windows-x86_64.zip"
+
+
+def installer_name(version):
+    return f"ASterling-Finance-{version}-windows-x86_64-setup.exe"
+
+
+def package_checksums(installer, archive):
+    lines = []
+    for path in (installer, archive):
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+
+        lines.append(f"{digest}  {path.name}\n")
+
+    return "".join(lines)
+
+
+def inno_compiler():
+    if path := shutil.which("ISCC.exe"):
+        return Path(path)
+
+    for folder in (Path(os.environ["LOCALAPPDATA"]) / "Programs", Path(os.environ["ProgramFiles(x86)"])):
+        path = folder / "Inno Setup 6/ISCC.exe"
+        if path.is_file():
+            return path
+
+    raise FileNotFoundError("Install Inno Setup 6 or add ISCC.exe to PATH.")
 
 
 def runtime_directory():
@@ -88,27 +115,42 @@ def publish(source, destination):
         path.unlink(missing_ok=True)
 
 
+def publish_release(work, destinations):
+    # Only roll back files this build successfully placed in the reserved directory.
+    published = []
+    try:
+        for target in destinations:
+            publish(work / target.name, target)
+            published.append(target)
+    except BaseException:
+        for target in published:
+            target.unlink(missing_ok=True)
+
+        raise
+
+
 def build(output, tag=None):
     version = release_version(ROOT, tag)
     if sysconfig.get_platform() != "win-amd64" or sys.version_info[:2] != (3, 12):
         raise RuntimeError("Build with 64-bit x86 Python 3.12 on Windows.")
 
+    iscc = inno_compiler()
+    installer = output / installer_name(version)
     archive = output / archive_name(version)
     checksum = output / CHECKSUM
-    with reserve_output(output, (archive, checksum)), TemporaryDirectory(dir=output) as directory:
+    destinations = (installer, archive, checksum)
+    with reserve_output(output, destinations), TemporaryDirectory(dir=output) as directory:
         work = Path(directory).resolve()
         bundle = freeze(work, version)
-        package = Path(shutil.make_archive(str(work / archive.stem), "zip", bundle.parent, bundle.name))
-        with package.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        subprocess.run([str(iscc), "/Qp", f"/DAppName={APP}", f"/DAppVersion={version}", f"/DBundle={bundle}",
+            f"/DBuildDir={work}", f"/DOutputName={installer.stem}", str(ROOT / "windows/installer.iss")], check=True)
+        shutil.make_archive(str(work / archive.stem), "zip", bundle.parent, bundle.name)
+        sums = package_checksums(work / installer.name, work / archive.name)
+        (work / CHECKSUM).write_text(sums, encoding="ascii", newline="\n")
+        publish_release(work, destinations)
 
-        sums = work / CHECKSUM
-        sums.write_text(f"{digest}  {archive.name}\n", encoding="ascii", newline="\n")
-        publish(package, archive)
-        publish(sums, checksum)
-
-    print(archive)
-    print(checksum)
+    for target in destinations:
+        print(target)
 
 
 if __name__ == "__main__":

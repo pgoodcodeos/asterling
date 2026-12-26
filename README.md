@@ -29,17 +29,20 @@ Download the package and matching SHA-256 checksum from [GitHub Releases](../../
 
 ### Windows x64
 
-1. Download the ZIP ending in `-windows-x86_64.zip` and `SHA256SUMS-windows.txt` from the same release. Save them together.
+1. Download the installer ending in `-windows-x86_64-setup.exe` and `SHA256SUMS-windows.txt` from the same release. Save them together.
 2. Open PowerShell in that folder and run the commands below. Continue only if the result is `True`.
 
    ```powershell
-   $hash, $zip = (Get-Content .\SHA256SUMS-windows.txt) -split '  ', 2
-   (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -eq $hash
+   $line = Get-Content .\SHA256SUMS-windows.txt | Where-Object { $_.EndsWith('-setup.exe') }
+   $hash, $file = $line -split '  ', 2
+   (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -eq $hash
    ```
 
-3. Right-click the ZIP and choose **Extract All**. Open the extracted **ASterling Finance** folder and run **ASterling Finance.exe**. Keep the `_internal` folder beside the executable. The package includes Python and runs without an installer.
+3. Run the installer and open **ASterling Finance** from Start. Setup installs for your Windows account without administrator privileges. You can also choose a desktop shortcut.
 
-The executable is unsigned, so Windows may show a publisher warning. Keep books on a local drive outside the application folder. To update, extract the new version into a fresh folder and open your existing book.
+To update, close the app and run the new installer. To uninstall, remove **ASterling Finance** from **Settings → Apps**. Keep books on a local drive outside the application folder. The installer and app are unsigned, so Windows may show a publisher warning.
+
+**Portable option** — Download the ZIP ending in `-windows-x86_64.zip` instead. Use the same checksum steps with `.zip` in place of `-setup.exe`. Choose **Extract All** and run **ASterling Finance.exe** from the extracted folder. Keep `_internal` beside the executable. Extract updates into a fresh folder.
 
 ### macOS 15 or later
 
