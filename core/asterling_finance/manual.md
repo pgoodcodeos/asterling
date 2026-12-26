@@ -4,6 +4,8 @@
 
 Choose **New Database** or **Open Existing Database** on first launch. Then choose **New Account** in the sidebar. To start with a statement, select **Import opening history**. ASterling can calculate the opening balance if the statement includes an ending balance.
 
+Personal books start with everyday categories such as Groceries, Housing, Salary, and Utilities. Use **Manage → Categories & Labels** to add your own, rename a category, or delete one you don’t use.
+
 For a credit card, enter what you owe as a negative balance. A credit on the card is positive. For a loan, enter the amount owed. If the account starts partway through your books, set the opening date on or before the first transaction. The balance takes effect at the start of that day. Leave the date blank if the balance predates all activity. Opening balances offset Opening Balance Equity. For new funding, start at zero and record a dated contribution or transfer.
 
 Expand **Accounts** or **Assets** and select an account. The ledger shows up to 250 recent entries. Choose **Older Transactions** to go back. Pending entries count toward the balance.

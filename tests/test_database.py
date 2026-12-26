@@ -27,6 +27,10 @@ def _create_version_one(connection):
     for filename in ("schema.sql", "ledger_totals.sql"):
         connection.executescript((schema / filename).read_text("utf-8"))
 
+    # Version one populated these rows even in personal books.
+    connection.execute("""INSERT INTO categories(id, name, business_role) VALUES
+        (2, 'Owner Contributions', 'owner_equity'), (3, 'Owner Draws', 'owner_equity')""")
+
 
 def test_new_database_records_the_current_schema_version(tmp_path):
     with closing(Database(tmp_path / "new.db")) as database:
@@ -131,6 +135,47 @@ def test_version_one_books_can_be_opened_and_restored_without_reclassifying_othe
 
     with closing(Database(legacy_path, initialize=False)):
         assert list(tmp_path.glob("legacy.db.before-upgrade-*.bak")) == [backup]
+
+
+def test_legacy_personal_books_hide_only_unused_owner_defaults(tmp_path):
+    path = tmp_path / "personal.db"
+    with closing(sqlite3.connect(path)) as old, old:
+        _create_version_one(old)
+
+    with closing(Database(path)) as database:
+        finance = FinanceService(database)
+        assert finance.list_categories() == ["Transfer"]
+        assert [item.name for item in finance.classification_summaries()] == ["Transfer"]
+        assert database.connection.execute("SELECT COUNT(*) FROM categories").fetchone()[0] == 3
+
+        bank = finance.add_account("Bank", "Checking")
+        finance.add_transaction(bank, date(2026, 1, 1), "Deposit", 500, "Owner Contributions")
+        assert finance.list_categories(include_system=False) == ["Owner Contributions"]
+        finance.budgets.set_limit("2026-01", "Owner Draws", 1000)
+        assert "Owner Draws" in finance.list_categories()
+        finance.budgets.remove_limit("2026-01", "Owner Draws")
+        assert "Owner Draws" not in finance.list_categories()
+        finance.add_rule("Withdrawal", category="Owner Draws")
+
+    with closing(Database(path)) as reopened:
+        finance = FinanceService(reopened)
+        assert finance.list_categories(include_system=False) == ["Owner Contributions", "Owner Draws"]
+        assert [item.name for item in finance.classification_summaries()] == finance.list_categories()
+
+
+def test_explicit_personal_category_can_reuse_a_hidden_default(tmp_path):
+    path = tmp_path / "personal.db"
+    with closing(sqlite3.connect(path)) as old, old:
+        _create_version_one(old)
+
+    with closing(Database(path)) as database:
+        finance = FinanceService(database)
+        finance.add_category("Owner Draws")
+        assert finance.list_categories(include_system=False) == ["Owner Draws"]
+        finance.business.configure("Studio")
+        roles = {name: role for _, name, role in finance.business.category_roles()}
+        assert roles["Owner Draws"] is None
+        assert roles["Owner Contributions"] == "owner_equity"
 
 
 def test_version_one_business_books_keep_existing_owner_capital(tmp_path):

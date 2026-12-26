@@ -43,10 +43,9 @@ def _monthly_budget_overview(session, month, *, message=""):
         summary = session.service.budgets.summary(month)
         categories = session.service.list_categories(include_system=False)
     if not categories:
-        message = "No categories yet. Add one through Manage → New Category."
+        message = "No categories yet. Choose Manage → Categories & Labels → New Category to add one."
     elif not summary.rows:
-        message = message or ("No category limits or spending for this month yet. "
-            "Use Manage → New Category to add a category.")
+        message = message or "No category limits or spending for this month yet. Choose Add or edit a limit to start."
 
     detail = " · ".join(filter(None, (
         "All active accounts",
@@ -56,14 +55,14 @@ def _monthly_budget_overview(session, month, *, message=""):
         f"Remaining {cents_to_dollars(summary.remaining)}",
         f"Unbudgeted spending {cents_to_dollars(summary.unbudgeted)}",
     )))
+    operations = [choice("view", "View month")]
+    if categories:
+        operations.extend([choice("edit", "Add or edit a limit"), choice("remove", "Remove a limit"),
+            choice("copy", "Copy previous month")])
+
     fields = [
         field("month", "Month (YYYY-MM)", month),
-        field("operation", "Action", "view", kind="choice", options=[
-            choice("view", "View month"),
-            choice("edit", "Add or edit a limit"),
-            choice("remove", "Remove a limit"),
-            choice("copy", "Copy previous month"),
-        ]),
+        field("operation", "Action", "view", kind="choice", options=operations),
     ]
     if categories:
         fields.append(field("category", "Category", "", kind="choice",

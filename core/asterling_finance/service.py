@@ -28,6 +28,9 @@ from .property_register import PropertyRegister
 from .statement_imports import TRANSFER_MATCH_DAY_WINDOW, StatementImports
 from .transaction_import import ImportBatch, ImportDocument, ImportedTransaction, ImportPreview, ImportResult
 
+PERSONAL_CATEGORIES = ("Dining", "Entertainment", "Groceries", "Healthcare", "Housing", "Insurance", "Interest",
+    "Salary", "Shopping", "Subscriptions", "Transportation", "Travel", "Utilities")
+
 ACCOUNT_BALANCES = """
     SELECT a.*, COALESCE(SUM(m.ledger_high), 0) AS balance_high, COALESCE(SUM(m.ledger_low), 0) AS balance_low
     FROM accounts a LEFT JOIN ledger_monthly_totals m ON m.account_id = a.id
@@ -353,6 +356,12 @@ class FinanceService:
 
         if not cursor.rowcount:
             raise ValueError("Account not found.")
+
+    def seed_personal_categories(self) -> None:
+        """Populate a newly created personal book before it is opened for editing."""
+        with self.db.connection:
+            self.db.connection.executemany("INSERT INTO categories(name) VALUES (?)",
+                ((name,) for name in PERSONAL_CATEGORIES))
 
     def list_categories(self, *, include_system: bool = True) -> list[str]:
         return self._classifications.list_categories(include_system=include_system)

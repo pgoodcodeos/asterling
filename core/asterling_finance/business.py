@@ -184,13 +184,16 @@ class BusinessLedger:
                        default_report = excluded.default_report""",
                 (name, default_report),
             )
-            self.connection.execute("INSERT OR IGNORE INTO equity_accounts(id, name) VALUES (?, 'Owner Capital')",
-                (OWNER_CAPITAL_ID,))
-            if seed_categories:
+            capital = self.connection.execute(
+                "INSERT OR IGNORE INTO equity_accounts(id, name) VALUES (?, 'Owner Capital')", (OWNER_CAPITAL_ID,))
+
+            # The initial equity account needs its two categories even without the optional business presets.
+            if seed_categories or capital.rowcount:
                 self.connection.executemany(
                     """INSERT OR IGNORE INTO categories(name, business_role)
                        SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM labels WHERE name = ?)""",
-                    [(category, role, category) for category, role in BUSINESS_CATEGORY_DEFAULTS.items()],
+                    [(category, role, category) for category, role in BUSINESS_CATEGORY_DEFAULTS.items()
+                        if seed_categories or role == "owner_equity"],
                 )
 
     def equity_accounts(self) -> tuple[Row, ...]:

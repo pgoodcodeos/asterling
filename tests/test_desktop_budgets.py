@@ -95,6 +95,16 @@ def test_budget_report_period_totals_and_csv_export(desktop, tmp_path):
     assert total[1:4] == ["20.00", "30.00", "-10.00"]
 
 
+def test_budget_without_categories_only_offers_view(desktop):
+    for category in desktop.service.list_categories(include_system=False):
+        desktop.service.delete_classification("Category", category)
+
+    view = open_form(desktop, "manage.monthly_budget")
+    assert "No categories yet" in view["detail"]
+    assert [item["key"] for item in view["fields"]] == ["month", "operation"]
+    assert [option["value"] for option in view["fields"][1]["options"]] == ["view"]
+
+
 def test_budget_manage_and_report_empty_states_without_account_activity(desktop):
     view = open_form(desktop, "manage.monthly_budget")
     assert "No category limits or spending" in view["detail"]

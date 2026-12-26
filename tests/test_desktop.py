@@ -122,7 +122,9 @@ def test_startup_preserves_existing_default_and_new_business_setup_is_optional(t
         assert not business_path.exists()
         result = submit(session, creation, path=str(business_path), business=True, name=" Sample Studio ")
         assert result["business"] == "Sample Studio"
-        assert "App Sales" in session.service.list_categories()
+        categories = session.service.list_categories()
+        assert {"App Sales", "Owner Contributions", "Owner Draws"} <= set(categories)
+        assert "Groceries" not in categories
     finally:
         session.shutdown()
 
@@ -1095,6 +1097,62 @@ def test_asset_details_follow_linked_rows_and_reject_stale_valuation_edits(deskt
     assert not {"transfer", "apply"} & {item["key"] for item in edit["fields"]}
     submit(desktop, edit, memo="Included at zero book value")
     assert desktop.service.get_transaction(zero).memo == "Included at zero book value"
+
+
+def test_personal_books_start_with_editable_household_categories(desktop):
+    bank = add_account(desktop, "Bank")
+    choices = dispatch(desktop, "dashboard")["ledger"]["categories"]
+    assert {"Groceries", "Housing", "Salary", "Transfer", "Utilities"} <= set(choices)
+    assert not {"Owner Contributions", "Owner Draws", "App Sales"}.intersection(choices)
+    assert all(role is None for _, _, role in desktop.service.business.category_roles())
+    editor = open_form(desktop, "ledger.new_transaction", account=bank)
+    category = next(field for field in editor["fields"] if field["key"] == "category")
+    assert [item["value"] for item in category["options"]] == choices
+    inventory = open_form(desktop, "manage.classifications")
+    assert [row[1] for row in inventory["table"]["rows"]] == choices
+
+    desktop.service.rename_classification("Category", "Housing", "Rent")
+    desktop.service.delete_classification("Category", "Dining")
+    path = desktop.database.path
+    desktop.close()
+    desktop.open(path)
+    choices = desktop.service.list_categories(include_system=False)
+    assert "Rent" in choices and "Housing" not in choices and "Dining" not in choices
+
+    submit(desktop, open_form(desktop, "manage.business"), name="Studio")
+    choices = dispatch(desktop, "ledger", account=bank)["ledger"]["categories"]
+    assert {"Rent", "Owner Contributions", "Owner Draws", "App Sales"} <= set(choices)
+
+
+def test_ledger_category_refresh_tracks_edits_undo_and_other_windows(desktop):
+    bank = add_account(desktop, "Bank")
+
+    def categories():
+        return dispatch(desktop, "ledger", account=bank)["ledger"]["categories"]
+
+    desktop.service.add_category("Pets")
+    with patch.object(desktop.service, "list_categories", wraps=desktop.service.list_categories) as lookup:
+        categories().clear()
+        assert "Pets" in categories()
+        lookup.assert_called_once_with()
+
+    with desktop.edit():
+        desktop.service.add_category("Garden")
+
+    assert "Garden" in categories()
+    dispatch(desktop, "files.undo")
+    assert "Garden" not in categories()
+
+    with closing(Database(desktop.database.path)) as other:
+        FinanceService(other).add_category("Bike")
+
+    assert "Bike" in categories()
+    with raises(RuntimeError), desktop.database.connection.atomic():
+        desktop.service.add_category("Temporary")
+        assert "Temporary" in categories()
+        raise RuntimeError("Roll back")
+
+    assert "Temporary" not in categories()
 
 
 def test_personal_journal_uses_register_categories_without_business_setup(desktop):

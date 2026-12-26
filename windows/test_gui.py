@@ -89,6 +89,10 @@ class MainFrameTests(unittest.TestCase):
         path = self.open_book()
         self.create_account_from_form()
         self.assertIn(self.frame.account, self.frame.ledger.accounts)
+        categories = self.frame.ledger.quick.categories
+        self.assertIn("Groceries", categories)
+        self.assertNotIn("Owner Contributions", categories)
+        self.assertNotIn("Owner Draws", categories)
         self.record_deposit()
         self._close_frame()
 

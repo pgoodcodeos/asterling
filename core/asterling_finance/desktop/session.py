@@ -116,6 +116,8 @@ class Session:
         self.undo_path = None
         self.edit_generation = 0
         self.ledger_page_size = ledger_page_size
+        self._category_revision = None
+        self._ledger_categories = []
 
     @staticmethod
     def check_book_location(path):
@@ -191,6 +193,8 @@ class Session:
                 service = FinanceService(new)
                 if business_name:
                     service.business.configure(business_name)
+                else:
+                    service.seed_personal_categories()
             except Exception:
                 if new is not None:
                     new.close()
@@ -341,6 +345,8 @@ class Session:
 
         self.discard_undo()
         self.database = self.service = self.import_plan = None
+        self._category_revision = None
+        self._ledger_categories = []
         self.property_view = {}
         self.report = self.business_report = self.report_view = None
 
@@ -414,7 +420,21 @@ class Session:
             self.remove_undo_file(self.undo_path)
             self.undo_path = None
 
+    def _category_choices(self, *, nested):
+        # A caller's transaction may still roll back.
+        if nested:
+            return self.service.list_categories()
+
+        # Avoid rechecking legacy category usage on every keystroke. Track restores, other windows and local edits.
+        revision = (self.book_token, self.version(), self.database.connection.total_changes)
+        if revision != self._category_revision:
+            self._ledger_categories = self.service.list_categories()
+            self._category_revision = revision
+
+        return self._ledger_categories.copy()
+
     def dashboard(self, context, *, include_accounts=True):
+        nested = self.database.connection.in_transaction
         with self.database.connection.read_snapshot():
             account_id = context.get("account")
             result = {"kind": "dashboard", "statuses": list(STATUSES)}
@@ -495,7 +515,7 @@ class Session:
                 }
                 for item in transactions
             ]
-            result["ledger"]["categories"] = self.service.list_categories() if account_id is not None else []
+            result["ledger"]["categories"] = self._category_choices(nested=nested) if account_id is not None else []
             return result
 
     def _posting_form(self, operation, values, context):
