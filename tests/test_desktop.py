@@ -337,6 +337,7 @@ def test_user_guide_is_available_before_opening_a_database():
             "Invoices, bills and sales tax", "Payments, advances and corrections",
             "Adjustments, closing and accountant exports", "Track noncash assets", "Track individual property",
             "Depreciate or dispose of tracked property", "Record account-level asset activity", "Back up and restore",
+            "Windows setup and updates",
         ]
         assert "1. Choose File → Import File" in guide["topics"][1]["body"]
         assert "## " not in guide["detail"]

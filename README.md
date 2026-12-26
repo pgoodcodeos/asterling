@@ -2,6 +2,8 @@
 
 ASterling Finance is a desktop ledger for personal and small-business bookkeeping. Import statements, reconcile accounts, and run reports. Your books and receipts stay on your computer.
 
+ASterling officially supports [Windows x64](#windows-x64), [macOS](#macos-15-or-later), and [Linux](#linux).
+
 ![ASterling Finance on macOS showing a sample checking ledger with receipt counts, a pending purchase, and account balances beside the Asset Register button](assets/asterling-macos-ledger.png)
 
 ## Features
@@ -29,7 +31,11 @@ Download the package and matching SHA-256 checksum from [GitHub Releases](../../
 
 ### Windows x64
 
-1. Download the installer ending in `-windows-x86_64-setup.exe` and `SHA256SUMS-windows.txt` from the same release. Save them together.
+Both Windows downloads include Python. Windows may show an unknown publisher warning because the installer and app are unsigned.
+
+**EXE installer (recommended)**
+
+1. Download the file ending in `-windows-x86_64-setup.exe` and `SHA256SUMS-windows.txt` from the same release. Save them in the same folder.
 2. Open PowerShell in that folder and run the commands below. Continue only if the result is `True`.
 
    ```powershell
@@ -38,11 +44,17 @@ Download the package and matching SHA-256 checksum from [GitHub Releases](../../
    (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -eq $hash
    ```
 
-3. Run the installer and open **ASterling Finance** from Start. Setup installs for your Windows account without administrator privileges. You can also choose a desktop shortcut.
+3. Double-click the installer and follow the prompts. You can add a desktop shortcut during setup. Open **ASterling Finance** from the Start menu.
 
-To update, close the app and run the new installer. To uninstall, remove **ASterling Finance** from **Settings → Apps**. Keep books on a local drive outside the application folder. The installer and app are unsigned, so Windows may show a publisher warning.
+Setup installs for your Windows account without administrator rights. To update, close ASterling and run the new installer. To uninstall, find **ASterling Finance** under **Settings → Apps** and choose **Uninstall**.
 
-**Portable option** — Download the ZIP ending in `-windows-x86_64.zip` instead. Use the same checksum steps with `.zip` in place of `-setup.exe`. Choose **Extract All** and run **ASterling Finance.exe** from the extracted folder. Keep `_internal` beside the executable. Extract updates into a fresh folder.
+**Portable ZIP**
+
+1. Download the file ending in `-windows-x86_64.zip` and `SHA256SUMS-windows.txt` from the same release.
+2. Run the PowerShell commands above, replacing `-setup.exe` with `.zip` in the first command. Continue only if the result is `True`.
+3. Right-click the ZIP and choose **Extract All**. Open the extracted **ASterling Finance** folder and double-click **ASterling Finance.exe**. Keep the `_internal` folder beside the EXE.
+
+To update the portable app, close it and extract the new ZIP into a fresh folder. Whichever version you use, save your books on a local drive outside the application folder.
 
 ### macOS 15 or later
 
@@ -78,7 +90,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 ## Working in the ledger
 
-- **Add** a transaction with Shift-Command-N on macOS or Ctrl+Shift+N on Windows or Linux, then fill in the row and press Return.
+- **Add** a transaction with Shift-Command-N on macOS or Ctrl+Shift+N on Windows or Linux, then fill in the row and press Enter (Return on macOS).
 - **Edit** a transaction by double-clicking it. Press Escape to cancel an edit in the ledger.
 - **Delete** one or more selected rows by pressing Delete while the ledger has focus. Review the confirmation before you proceed. Forward Delete also works on macOS.
 
@@ -86,7 +98,7 @@ Launch **ASterling Finance** from your application menu. If you use the source a
 
 Current builds upgrade books from schema versions 1–4 to schema 5. Before upgrading, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to reopen the book in the older version. Purchases already in your ledger can be linked to individual items in the Asset Register after the upgrade.
 
-A new database stores transactions and receipts at the location you choose. ASterling suggests `~/.asterling/finance.db` and reopens the last database you used by default. To always open a specific file, choose **File → Startup Database**.
+A new database stores transactions and receipts at the location you choose. The suggested location is `%USERPROFILE%\.asterling\finance.db` on Windows or `~/.asterling/finance.db` on macOS and Linux. By default, ASterling reopens the last database you used. To always open a specific file, choose **File → Startup Database**.
 
 ASterling creates or refreshes the day’s backup when you open or close a book and keeps up to 14 daily copies in a `backups` folder beside each database. Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. To replace the open book from a backup, choose **Restore Database** in the same submenu.
 
