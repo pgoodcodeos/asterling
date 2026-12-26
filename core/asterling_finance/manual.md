@@ -8,12 +8,12 @@ For a credit card, enter what you owe as a negative balance. A credit on the car
 
 Expand **Accounts** or **Assets** and select an account. The ledger shows up to 250 recent entries. Choose **Older Transactions** to go back. Pending entries count toward the balance.
 
-- **Add a transaction.** Fill in the entry row and press Return or choose **Add**. Jump to that row with **Shift-Command-N** on macOS or **Ctrl+Shift+N** on Linux. For the full form, choose **Transactions → New Transaction**.
-- **Edit a transaction.** Double-click the row. When editing in the ledger, choose **Save** or press Return. Choose **Cancel** or press Escape to discard changes. If you click away with unsaved changes, you can save, discard, or keep editing.
+- **Add a transaction.** Jump to the entry row with **Ctrl+Shift+N** on Windows or Linux, or **Shift-Command-N** on macOS. Fill in the row and choose **Add** or press Enter (Return on macOS). On macOS and Linux, **Transactions → New Transaction** opens the full form.
+- **Edit a transaction.** Double-click the row. Choose **Save** or press Enter (Return on macOS). Choose **Cancel** or press Escape to discard changes. If you click away with unsaved changes, you can save, discard, or keep editing.
 - **Delete a transaction.** Select one or more rows and press **Delete** while the ledger has focus. **Forward Delete** also works on macOS. Review the confirmation and choose **Delete** or **Cancel**. You’ll see a warning if other accounts are affected. In a text field, Delete edits the text.
 - **Void a transaction.** To leave an entry visible but remove its effect on the balance, choose **Transactions → Void Selected**.
 
-Right-click a saved row for more actions. On Linux, **Shift+F10** or the Menu key opens the same menu. To change several entries at once, select the rows and choose **Transactions → Edit Selected Transactions**.
+Right-click a saved row for more actions. On Windows and Linux, **Shift+F10** or the Menu key opens the same menu. To change several entries at once, select the rows and choose **Transactions → Edit Selected Transactions**.
 
 **Find a transaction.** Type at least three characters in the ledger filter to search the account’s full history. Try `payee:grocer`, `category:food`, `label:travel`, or `memo:parking`. Use **Transactions → Search All Transactions** to search across accounts or filter by date, amount, or status.
 
@@ -82,7 +82,7 @@ In business books, expand **Accounts** in the sidebar and select **Owner Capital
 
 - **Record Contribution** lets you enter cash, property, or an expense the owner covered.
 - Use **Equity Actions** to record a cash draw, move capital between owners, or export the register to CSV. **Reclassify Equity** moves capital without changing cash or profit.
-- Choose **Older Entries** to go back. Double-click an entry or select it and press Return to open it. You can edit or delete a reclassification from either register or the General Journal.
+- Choose **Older Entries** to go back. Double-click an entry or select it and press Enter (Return on macOS) to open it. You can edit or delete a reclassification from either register or the General Journal.
 
 Transactions in an Owner Equity category go to Owner Capital by default. To change one, select the posted transaction and choose **Transactions → Assign Equity Account**. For a deposit from two partners, split the deposit and choose an equity account on each line. Each line keeps its own destination.
 
@@ -222,12 +222,36 @@ Business Cash Flow shows payments from cash accounts for recorded purchases and 
 
 ## Back up and restore
 
-Your books and receipts are stored in the database. The suggested location is `~/.asterling/finance.db`. ASterling reopens the last database you used by default. Choose **File → Startup Database** to always open a specific file. To open another database, choose **File → Open** and select a recent book or choose **Other** to browse. Use **File → Save As** to copy the open database and switch to the copy.
+Your books and receipts are stored in the database. The suggested location is `%USERPROFILE%\.asterling\finance.db` on Windows or `~/.asterling/finance.db` on macOS and Linux. ASterling reopens the last database you used by default. Choose **File → Startup Database** to always open a specific file. To open another database, choose **File → Open** and select a recent book or choose **Other** to browse. Use **File → Save As** to copy the open database and switch to the copy.
 
 Use **File → Database Maintenance → Back Up Database** to save a copy somewhere else. ASterling creates or refreshes the day's backup when you open or close a book and keeps up to 14 daily copies in a backups folder beside each database. To recover your books, open the database you want to replace and choose **Restore Database** in the same submenu. ASterling verifies the backup and saves a safety copy of the open database before replacing it.
 
 When an older book needs an upgrade, ASterling saves a dated `before-upgrade` backup next to the database. Use a copy of that backup if you need to return to the older version. If your original database won’t open, make a separate copy of a backup and open the copy with **File → Open**.
 
-Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. To undo your last ordinary edit in this session, choose **Undo Last Ordinary Change** under **Edit** on macOS or **File** on Linux. Imports and reconciliations have separate undo commands.
+Use **File → Database Maintenance → Check & Repair Database** if you suspect a problem. It creates a safety backup before applying supported repairs. To undo your last ordinary edit in this session, choose **Undo Last Ordinary Change** under **Edit** on macOS or **File** on Windows and Linux. Imports and reconciliations have separate undo commands.
 
 Application logs are stored separately. Use Manage → Log Retention to set how long they are kept, or Clear Generated Local Data to remove logs and other generated files.
+
+## Windows setup and updates
+
+ASterling Finance officially supports Windows x64, macOS, and Linux. Both Windows downloads include Python. Windows may show an unknown publisher warning because the installer and app are unsigned.
+
+**EXE installer (recommended)**
+
+1. Go to https://github.com/pgoodcodeos/asterling/releases and download the file ending in `-windows-x86_64-setup.exe` and `SHA256SUMS-windows.txt` from the same release.
+2. Open PowerShell in your download folder and run `Get-FileHash .\*-windows-x86_64-setup.exe | Format-List`. Compare the hash with the one beside the installer’s filename in the checksum file. Uppercase and lowercase letters are equivalent. If the hashes differ, stop and download the files again.
+3. Double-click the installer and follow the prompts. You don’t need administrator rights. Open **ASterling Finance** from the Start menu or the optional desktop shortcut.
+
+To update, close ASterling and run the new installer. To uninstall, find **ASterling Finance** under **Settings → Apps** and choose **Uninstall**.
+
+**Portable ZIP**
+
+1. Download the file ending in `-windows-x86_64.zip` and `SHA256SUMS-windows.txt` from the same release.
+2. Check the ZIP as described above, using `Get-FileHash .\*-windows-x86_64.zip | Format-List`.
+3. Right-click the ZIP and choose **Extract All**. Open the extracted **ASterling Finance** folder and double-click **ASterling Finance.exe**. Keep the `_internal` folder beside it.
+
+To update, close ASterling and extract the new ZIP into a fresh folder.
+
+**First launch**
+
+Choose **New Database** to start a book or **Open Existing Database** to open one you already have. Save your books on a local drive outside the application folder.
