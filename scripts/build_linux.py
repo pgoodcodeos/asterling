@@ -143,7 +143,7 @@ def build(output: Path, *, root: Path = ROOT, tag: str | None = None) -> list[Pa
         snapshot = work / "source"
         snapshot.mkdir()
         for name in ("pyproject.toml", "MANIFEST.in", "README.md", "CONTRIBUTING.md", "LICENSE", "core", "linux",
-            "scripts", "tests", "assets/asterling.png", "assets/asterling-macos-ledger.png"):
+            "scripts", "tests", "windows", "assets/asterling.png", "assets/asterling-macos-ledger.png"):
             source = root / name
             if source.is_dir():
                 shutil.copytree(

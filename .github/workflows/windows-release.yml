@@ -39,7 +39,21 @@ jobs:
               run: python -m unittest discover -s tests -t .
             - name: Run Windows GUI tests
               run: python windows/test_gui.py -v
-            - name: Build the Windows ZIP
+            - name: Install Inno Setup
+              run: |
+                  $setup = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+                  Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $setup
+                  if((Get-FileHash $setup).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') {
+                      throw 'Unexpected Inno Setup checksum'
+                  }
+
+                  $process = Start-Process $setup -ArgumentList '/CURRENTUSER', '/VERYSILENT', '/NORESTART' -Wait -PassThru
+                  if($process.ExitCode) {
+                      throw "Inno Setup installation failed ($($process.ExitCode))"
+                  }
+
+                  "$env:LOCALAPPDATA\Programs\Inno Setup 6" >> $env:GITHUB_PATH
+            - name: Build the Windows installer and portable ZIP
               run: |
                   $tagArgs = @()
                   if($env:RELEASE_TAG) {
@@ -47,12 +61,34 @@ jobs:
                   }
 
                   python scripts/build_windows.py @tagArgs
-            - name: Smoke-test the packaged Windows application
-              run: python scripts/smoke_windows_release.py dist/windows
+            - name: Build MSIX and smoke-test all three Windows packages
+              env:
+                  MSIX_NAME: ${{ vars.MSIX_NAME }}
+                  MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+                  MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+                  MSIX_DISPLAY_NAME: ${{ vars.MSIX_DISPLAY_NAME }}
+              run: |
+                  $options = @()
+                  if(-not ($env:MSIX_NAME -or $env:MSIX_PUBLISHER -or $env:MSIX_PUBLISHER_DISPLAY_NAME -or $env:MSIX_DISPLAY_NAME)) {
+                      Write-Host 'No Partner Center identity configured. Validating a preview MSIX only.'
+                      $options = @('--preview')
+                  }
+
+                  python scripts/build_msix.py dist/windows --check-downloads @options
+            - name: Save the Partner Center submission separately
+              if: vars.MSIX_NAME != ''
+              uses: actions/upload-artifact@v4
+              with:
+                  name: ASterling-Finance-Microsoft-Store-x64
+                  path: dist/msix/*-store.msix
+                  if-no-files-found: error
+                  compression-level: 0
+                  overwrite: true
             - uses: actions/upload-artifact@v4
               with:
                   name: ASterling-Finance-Windows-x86_64
                   path: |
+                      dist/windows/ASterling-Finance-*-windows-x86_64-setup.exe
                       dist/windows/ASterling-Finance-*-windows-x86_64.zip
                       dist/windows/SHA256SUMS-windows.txt
                   if-no-files-found: error

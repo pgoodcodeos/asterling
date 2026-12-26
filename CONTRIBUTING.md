@@ -72,7 +72,7 @@ Exercise migration, transfer peers, locked periods, split allocations, correctio
 
 ## Windows release packages
 
-Build on x64 Windows with Python 3.12 and the Visual Studio 2022 C++ x64 build tools, including the redistributable runtime files. The builder looks for the app-local Visual C++ DLLs beside the base Python executable or under the Visual Studio 2022 installation in Program Files. Use a clean virtual environment to keep unrelated packages out of the bundle.
+Build on x64 Windows with Python 3.12, Inno Setup 6 (CI uses 6.7.3), and the Visual Studio 2022 C++ x64 build tools, including the redistributable runtime files. The builder looks for the app-local Visual C++ DLLs beside the base Python executable or under the Visual Studio 2022 installation in Program Files. Use a clean virtual environment to keep unrelated packages out of the bundle.
 
 ```powershell
 py -3.12 -m venv .venv-release
@@ -85,11 +85,32 @@ $python = ".\.venv-release\Scripts\python.exe"
 & $python scripts\smoke_windows_release.py dist\windows
 ```
 
-The builder creates a portable x64 ZIP and `SHA256SUMS-windows.txt`. For a repeat build, use `--output` with a fresh directory and pass it to the smoke script. For a release, pass `--tag v<version>` to check the tag against both version sources.
+The builder finds `ISCC.exe` on PATH or in the standard per-user or system Inno Setup 6 directory. It packages the same frozen application as a per-user setup executable and a portable x64 ZIP, then writes both hashes to `SHA256SUMS-windows.txt`. For a repeat build, use `--output` with a fresh directory and pass it to the smoke script. For a release, pass `--tag v<version>` to check the tag against both version sources.
 
-The smoke script verifies the checksum and packaged resources, extracts to a temporary path with spaces, and runs the windowed executable with a clean profile and a system-only PATH. It creates a disposable book, saves a transaction through the native controls, loads the manual, renders a chart, exports a PDF, and checks the saved transaction after shutdown.
+Use a test account without ASterling Finance installed. The smoke script verifies both checksums and checks both bundles in temporary paths with spaces. It silently installs the app, checks its Start menu shortcut and registered version, and uninstalls it after testing. For each package it runs the windowed executable with a clean profile and a system-only PATH. It creates a disposable book, saves a transaction through the native controls, loads the manual, renders a chart, exports a PDF, and checks the saved transaction after shutdown.
 
-**Windows checks and release package** runs on branch pushes and pull requests through the desktop checks, and can also run manually. Before publishing, extract the ZIP on a clean x64 Windows machine, start the app from Explorer, and check the ledger and dialogs at 100% and higher display scaling. The portable executable is unsigned.
+**Windows checks and release package** runs on branch pushes and pull requests through the desktop checks, and can also run manually. Before publishing, run Setup on a clean x64 Windows machine, start the app from Start, and check the ledger and dialogs at 100% and higher display scaling. Check that installing a newer version preserves books and that removal through Settings works. Setup and the app are unsigned.
+
+### Microsoft Store (x64 MSIX)
+
+Use the Windows 10 or 11 SDK with x64 `MakeAppx.exe` in the standard SDK location or on PATH. After building the Windows release above, run `& $python scripts\build_msix.py dist\windows --preview` to check packaging before reserving a Store name. The builder verifies both downloads, uses the portable app files directly, generates the required logos, packs and unpacks the MSIX with SDK validation, and smoke-tests the extracted app. Add `--check-downloads` to test the ZIP and installer in the same run, as CI does. This installs and removes the desktop app in the test account. A preview has a separate test identity. Never submit it.
+
+Reserve the app in Partner Center as an MSIX product. Copy the following values exactly from **Product identity** and the reserved name into GitHub Actions repository variables or local environment variables.
+
+| Variable | Partner Center value |
+| --- | --- |
+| `MSIX_NAME` | Package/Identity/Name |
+| `MSIX_PUBLISHER` | Package/Identity/Publisher, including `CN=` |
+| `MSIX_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+| `MSIX_DISPLAY_NAME` | Reserved app display name |
+
+Run `& $python scripts\build_msix.py dist\windows` to create `dist\msix\*-store.msix`. CI uses a preview when all four variables are absent and fails on incomplete configuration. With all four set, download **ASterling-Finance-Microsoft-Store-x64** from the release workflow for the intended tag. This artifact stays separate from GitHub release downloads. No workflow submits to Partner Center.
+
+Keep the package identity and application ID stable. The Store version is `(major + 1).minor.patch.0`, so 0.4.1 maps to 1.4.1.0 and 1.0.0 maps to 2.0.0.0. This keeps the first field positive and reserves the revision for Microsoft. Increment the app version for each update.
+
+Before submission, test a registered build on a development PC and run the Windows App Certification Kit. Check Start activation, opening and saving local books, backup and restore, updates and uninstall with disposable data. The automated unpacked smoke test cannot verify behavior under package identity. Explain the restricted `runFullTrust` capability in Partner Center. ASterling runs a native wxPython desktop process that reads and writes user-selected SQLite books, backups, imports and reports. It requires no elevation.
+
+Upload the Store MSIX to **Packages** in Partner Center and complete the listing, privacy disclosures and certification steps. [Microsoft signs MSIX packages after certification](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msix/app-package-requirements). This does not sign the standalone Setup or ZIP. Keep the unsigned submission package out of direct downloads.
 
 ## macOS release images
 
