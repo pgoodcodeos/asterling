@@ -806,6 +806,10 @@ class GtkTests(unittest.TestCase):
         self.assertFalse(service.business.name())
 
     def test_monthly_budget_workflow_edits_limit_and_reports_the_selected_month(self):
+        categories = self.app.window.quick.category_names
+        self.assertIn("Groceries", categories)
+        self.assertNotIn("Owner Contributions", categories)
+        self.assertNotIn("Owner Draws", categories)
         service = self.app.session.service
         service.add_category("Food")
         service.add_transaction(self.app.account, date(2026, 4, 12), "Grocer", -2_500, "Food")

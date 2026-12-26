@@ -176,6 +176,10 @@ import Testing
     try await settled(model)
     model.request("ledger.account", values: ["name": "Bank", "type": "Checking", "balance": "100"])
     try await settled(model)
+    let categories = try #require(model.ledger["categories"] as? [String])
+    #expect(categories.contains("Groceries"))
+    #expect(!categories.contains("Owner Contributions") && !categories.contains("Owner Draws"))
+
     model.request("ledger.new_transaction",
         values: ["date": "2026-04-15", "payee": "Local Grocer", "category": "Groceries", "debit": "25"])
     try await settled(model)

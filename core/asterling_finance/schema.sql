@@ -389,10 +389,7 @@ BEGIN
     UPDATE accounts SET banking_id = lower(hex(randomblob(16))) WHERE id = NEW.id;
 END;
 
-INSERT INTO categories (id, name, is_system, business_role) VALUES
-    (1, 'Transfer', 1, NULL),
-    (2, 'Owner Contributions', 0, 'owner_equity'),
-    (3, 'Owner Draws', 0, 'owner_equity');
+INSERT INTO categories (id, name, is_system) VALUES (1, 'Transfer', 1);
 
 PRAGMA user_version = 1;
 

@@ -15,6 +15,20 @@ if TYPE_CHECKING:
     from .database import Database, FinanceConnection
 
 
+# Older personal books contain two preinstalled equity categories. Hide only the original, unused rows.
+# Keep this a read-only filter so opening a book or restoring a backup never rewrites classifications.
+LEGACY_OWNER_DEFAULTS = """
+    SELECT c.id FROM categories c
+    WHERE c.id IN (2, 3) AND c.business_role = 'owner_equity' AND c.is_system = 0
+      AND c.name COLLATE BINARY = CASE c.id WHEN 2 THEN 'Owner Contributions' ELSE 'Owner Draws' END
+      AND NOT EXISTS (SELECT 1 FROM business_settings WHERE id = 1)
+      AND NOT EXISTS (SELECT 1 FROM monthly_budgets WHERE category_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM transaction_rules WHERE category_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM transaction_splits WHERE category_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM payees WHERE default_debit_category_id = c.id OR default_credit_category_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM transactions WHERE category_id = c.id)
+"""
+
 PAYEE_MATCH_MINIMUM_SCORE = 0.82
 PAYEE_MATCH_NOISE_WORDS = frozenset(
     {"ach", "auth", "authorized", "card", "checkcard", "co", "com", "company", "corp", "corporation", "credit", "dbt",
@@ -62,10 +76,10 @@ class Classifications:
         return self.database.connection
 
     def list_categories(self, *, include_system: bool = True) -> list[str]:
-        query = "SELECT name FROM categories"
+        query = f"SELECT name FROM categories WHERE id NOT IN ({LEGACY_OWNER_DEFAULTS})"
         parameters = ()
         if not include_system:
-            query += " WHERE is_system = 0 AND name NOT IN (?, ?)"
+            query += " AND is_system = 0 AND name NOT IN (?, ?)"
             parameters = tuple(SYSTEM_CATEGORY_NAMES)
 
         rows = self.connection.execute(f"{query} ORDER BY name COLLATE NOCASE", parameters)
@@ -80,7 +94,10 @@ class Classifications:
             raise ValueError("A category cannot have the same name as a label.")
 
         with self.connection:
-            self.connection.execute("INSERT OR IGNORE INTO categories(name) VALUES (?)", (name,))
+            # Explicitly adding a hidden default makes it an ordinary personal category.
+            self.connection.execute(f"""INSERT INTO categories(name) VALUES (?)
+                ON CONFLICT(name) DO UPDATE SET name = excluded.name, business_role = NULL
+                WHERE categories.id IN ({LEGACY_OWNER_DEFAULTS})""", (name,))
 
     def list_labels(self) -> list[str]:
         rows = self.connection.execute("SELECT name FROM labels ORDER BY name COLLATE NOCASE")
@@ -92,7 +109,7 @@ class Classifications:
 
     def classification_summaries(self) -> list[ClassificationSummary]:
         rows = self.connection.execute(
-            """SELECT 'Category' AS kind, c.name,
+            f"""SELECT 'Category' AS kind, c.name,
                       COUNT(DISTINCT classified.transaction_id) AS transaction_count
                FROM categories c
                LEFT JOIN (
@@ -100,6 +117,7 @@ class Classifications:
                    UNION ALL
                    SELECT transaction_id, category_id FROM transaction_splits
                ) classified ON classified.category_id = c.id
+               WHERE c.id NOT IN ({LEGACY_OWNER_DEFAULTS})
                GROUP BY c.id
                UNION ALL
                SELECT 'Label', l.name, COUNT(DISTINCT tl.transaction_id)
