@@ -64,7 +64,9 @@ On a headless Linux machine, install `xvfb` and `xauth` and prefix the GTK comma
 
 ## Property register
 
-Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It rebuilds the schema 3 preview register without replaying ledger postings. Opening an older book creates a pre-upgrade backup. Keep the SQL resources in the Python package and all three platform builds. Users link existing and imported transactions to assets through the desktop workflows.
+Schema 4 adds `tracked_assets` and `asset_events` to books on schema 1 or 2. It rebuilds the schema 3 preview register without replaying ledger postings. Schema 5 adds `prepaid_expense_allocations` to track scheduled expenses and link each posted allocation to its journal adjustment.
+
+Opening an older book creates a pre-upgrade backup. Keep the SQL resources in the Python package and all three platform builds. Users link existing and imported transactions to assets through the desktop workflows.
 
 Use `FinanceService.property` for individual tangible assets. The existing `FinanceService.assets` posts account-level entries, including intangible activity. Each register event allocates an amount to a posting or split, or describes an opening allocation or nonfinancial action. Use integer cents and run compound writes inside the connection's atomic context. Query snapshots by date for historical reports. The ledger holds net balances and the register supplies the cost, depreciation and impairment breakdown.
 
@@ -173,4 +175,5 @@ The release workflow also installs the package in Debian 12 and runs the GTK int
 2. Smoke-test the packages you plan to ship. In a disposable book, import and reconcile a synthetic statement, export a report, and restore a backup. Copy the backup to another platform, open it there, and compare balances and report totals.
 3. Confirm the destination is the GitHub repository for the release. Push the release commit and an annotated `v<version>` tag pointing to it. The **Prepare release draft** workflow builds and verifies all three platforms on a tag push. For an existing tag, run **Prepare release draft** from the default branch in Actions and enter the tag. The standalone Windows, Linux, and macOS workflows can still build test packages before tagging.
 4. After Windows x64, Linux, and both macOS architectures pass verification, the workflow attaches the packages, source archive, and checksums to one draft release. It uses `release-notes/<tag>.md` when creating the draft if that file exists.
-5. Check the draft downloads, keep the Windows and macOS signing and first-launch instructions in the notes, and select **This is a pre-release** before publishing. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+5. Check the draft downloads and compare the draft body with the tagged notes, including the Windows and macOS signing and first-launch instructions. Rerunning the workflow replaces draft assets but leaves existing notes unchanged. Select **This is a pre-release** only for preview builds.
+6. Refresh the website screenshots from each shipping desktop build using the same disposable ledger. Check the platform labels, image dimensions, alt text, and gallery controls on the home and Projects pages before publishing. [GitHub release instructions](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)

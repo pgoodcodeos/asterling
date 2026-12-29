@@ -104,6 +104,13 @@ class RegisterList(wx.ListCtrl):
 
         available = self.GetClientSize().width - self.FromDIP(2)
         extra = max(0, available - sum(widths))
+        if not self.equity:
+            # Leave room for a status and receipt count without widening narrow ledgers.
+            preferred = self.GetTextExtent("Reviewed · 1 attachment").width + self.FromDIP(20)
+            growth = min(extra, max(0, preferred - widths[6]))
+            widths[6] += growth
+            extra -= growth
+
         columns = (1, 4) if self.equity else (1, 2, 7)
         for column in columns:
             widths[column] += extra // len(columns)

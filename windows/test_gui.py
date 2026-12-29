@@ -104,6 +104,18 @@ class MainFrameTests(unittest.TestCase):
 
         self.assertEqual(transaction, ("2026-11-20", "GUI Test Customer", 2500))
 
+    def test_status_column_uses_spare_space_for_attachment_count(self):
+        self.open_book()
+        self.create_account_from_form()
+        register = self.frame.ledger.table
+        register.SetClientSize(register.FromDIP((1050, 300)))
+        register._resize_columns()
+        required = register.GetTextExtent("Reviewed · 1 attachment").width + register.FromDIP(20)
+        self.assertGreaterEqual(register.GetColumnWidth(6), required)
+        register.SetClientSize(register.FromDIP((650, 300)))
+        register._resize_columns()
+        self.assertEqual(register.GetColumnWidth(6), register.FromDIP(85))
+
     def test_credit_card_header_width_survives_account_switches(self):
         self.open_book()
         self.create_account_from_form()
