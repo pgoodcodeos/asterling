@@ -95,6 +95,7 @@ class GtkTests(unittest.TestCase):
         if any(popover.get_realized() for popover in popovers):
             # Let popover dismissal finish while its parent surface still exists.
             self.settle()
+
         self.app.workflow.destroy()
         self.app.window.destroy()
 
@@ -1049,6 +1050,7 @@ class GtkTests(unittest.TestCase):
                     with patch.object(self.app, "invoke") as invoke:
                         self.assertTrue(actions.activate_action(action, None))
                         invoke.assert_called_once_with(commands[title])
+
                 actions.popdown()
                 self.settle()
 
@@ -1594,6 +1596,7 @@ class GtkTests(unittest.TestCase):
                         submenus[title] = dict(menu_leaves(submenu))
                     else:
                         direct.append(title)
+
             return submenus, direct
 
         transactions, direct = sections(root.get_item_link(2, "submenu"))

@@ -95,6 +95,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.archive_icon_name = "document-archive-symbolic"
         if not icons.has_icon(self.archive_icon_name):
             self.archive_icon_name = "folder-documents-symbolic"
+
         self.account_headings = []
         self.equity_rows = {}
         self.equity_heading = None
@@ -160,6 +161,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.set_child(root)
         for scroll in (self.table.scroll, self.equity_register.scroll):
             scroll.get_hadjustment().connect("changed", self._adapt_layout)
+
         self.table.layout.on_resize = self._adapt_layout
         self.connect_after("realize", self._watch_surface_layout)
         self.transaction_form = Gio.SimpleAction.new("new-transaction-form", None)
@@ -192,8 +194,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.contribution.set_tooltip_text("Record a cash, asset, or expensed contribution")
         for control in (self.sidebar_toggle, self.import_button, self.transfer):
             header.pack_start(control)
+
         for control in (self.new_asset, self.asset_register, self.contribution):
             header.pack_end(control)
+
         return header
 
     def _key_pressed(self, _controller, key, _code, modifiers):
@@ -265,6 +269,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             window.destroy()
             if editor is not self.inline or self.app.busy:
                 return
+
             if response == Gtk.ResponseType.ACCEPT:
                 editor.submit()
             elif response == Gtk.ResponseType.REJECT:
@@ -297,6 +302,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             if visible != self.sidebar_pane.get_visible():
                 with self.sidebar_toggle.handler_block(self.sidebar_toggle_handler):
                     self.sidebar_toggle.set_active(visible)
+
                 self.sidebar_pane.set_visible(visible)
 
         return GLib.SOURCE_REMOVE
@@ -389,6 +395,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             indicator.set_from_icon_name("pan-down-symbolic" if toggle.get_active() else "pan-end-symbolic")
             with self._suspend_updates():
                 self.accounts.invalidate_filter()
+
             self.sync_sidebar_selection()
 
         toggle.connect("toggled", update)
@@ -397,8 +404,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
     def _sidebar_row_visible(self, row):
         if row.sidebar_section == "accounts":
             return self.accounts_toggle.get_active()
+
         if row.sidebar_section == "assets":
             return self.assets_toggle.get_active()
+
         return True
 
     def _welcome(self):
@@ -433,6 +442,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.reconcile = Gtk.Button(label="Reconcile…")
         for control in (self.account_name, self.balance, self.account_assets, self.reconcile):
             heading.append(control)
+
         panel.append(heading)
         self.filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row = Gtk.Box(spacing=8)
@@ -457,6 +467,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.empty_transaction_form = Gtk.Button(label="New Transaction…", action_name="win.new-transaction-form")
         for control in (self.empty_text, self.clear_button, self.empty_transaction_form):
             self.empty.append(control)
+
         panel.append(self.table)
         self.archived_note = label("Restore this account to add transactions.", secondary=True, wrap=True)
         panel.append(self.archived_note)
@@ -478,8 +489,10 @@ class LedgerWindow(Gtk.ApplicationWindow):
         self.delete = Gtk.Button(label="Delete…")
         for control in (self.edit, self.more, self.delete):
             self.row_actions.append(control)
+
         for control in (self.pagination, Gtk.Box(hexpand=True), self.save_status, self.spinner, self.row_actions):
             actions.append(control)
+
         panel.append(actions)
         return panel
 
@@ -519,6 +532,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         if row.equity:
             if self.equity_id != row.account_id:
                 self.app.request("equity.register", context={"equity": row.account_id})
+
             return
 
         was_equity = self.equity_id is not None
@@ -526,6 +540,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         same_account = self.app.account == row.account_id
         if same_account and not was_equity:
             return
+
         if same_account and self.displayed_filter == (self.app.query, self.app.status):
             self._update_account_view(update_table=False)
             self._update_ledger_visibility()
@@ -661,6 +676,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
     def clear_drafts(self):
         if any(draft is self.quick for draft in self.entry_drafts.values()):
             self.quick = None
+
         self.entry_drafts.clear()
 
     def _transactions_selected(self, ids):
@@ -746,6 +762,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         book_open = bool(self.active_path)
         for control in (self.sidebar_toggle, self.import_button, self.asset_register, self.new_asset):
             control.set_visible(book_open)
+
         for control in (self.welcome, self.accounts, self.clear_button, self.new_account, self.empty_new_account,
                 self.import_button, self.contribution, self.equity_register, self.newest, self.older_button):
             control.set_sensitive(available)
@@ -853,6 +870,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 action.connect("activate", lambda _, __, item=command: self.app.invoke(item))
                 actions.add_action(action)
                 entries.append({**command, "action_name": f"transaction.{key}"})
+
             groups.append(entries)
 
         self._populate_menu(menu, groups)
@@ -878,10 +896,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
         mode = context.get("mode")
         if action == "property.account":
             return self._tracks_property(target)
+
         if action == "ledger.archive" and not context.get("restore"):
             return target is not None and not target.info["type"].endswith(ARCHIVED_SUFFIX)
+
         if action == "files.export" and mode in {"current", "qfx"}:
             return target is not None or (mode == "current" and self.equity_id is not None and account is None)
+
         if (action in {"ledger.delete_account", "ledger.undo_reconciliation", "imports.undo"}
                 or (action == "ledger.account" and context.get("editing"))
                 or (action == "reports.run" and mode in {"balance", "breakdown"} and not context.get("all"))):
@@ -914,10 +935,13 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
         if action == "ledger.bulk":
             return bool(details)
+
         if action == "ledger.split":
             return len(details) == 1 and details[0].get("can_split", False)
+
         if action == "ledger.attachment":
             return len(details) == 1 and (context["mode"] == "add" or details[0]["attachments"] > 0)
+
         if action == "ledger.flags":
             if not details:
                 return False
@@ -925,6 +949,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             flags = context.get("flags", {})
             if "state" in flags:
                 return all(can_delete_transaction(item) and not item["transfer"] for item in details)
+
             if "clearance" in flags:
                 return all(item["clearance"] != "reconciled" for item in details)
 
@@ -977,6 +1002,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                     or row.sidebar_section != previous_section):
                 toggle = self.assets_toggle if row.sidebar_section == "assets" else self.accounts_toggle
                 toggle.set_active(True)
+
             self.sync_sidebar_selection()
             ledger = response["ledger"]
             self.categories = ledger["categories"]
@@ -1073,6 +1099,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 single_line_mode=True)
             for child in (caption, row.balance_label):
                 content.append(Gtk.FlowBoxChild(child=child, focusable=False))
+
             row.set_child(content)
             if not equity:
                 click = Gtk.GestureClick(button=3)
@@ -1228,6 +1255,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
                 if name == "Accounts" and command == "property.acquire" and not context.get("link"):
                     self.new_asset.set_action_name(action_name)
                     self.asset_creation_menu.prepend("New Asset…", action_name)
+
                 if name == "Accounts" and command == "ledger.account" and context.get("asset_account_only"):
                     self.asset_creation_menu.append(item["title"], action_name)
 
@@ -1271,6 +1299,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
 
             if submenu:
                 section.append_submenu(submenu, commands)
+
             menu.append_section(None, section)
 
     def _refresh_transaction_menus(self, details):
@@ -1287,6 +1316,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
         popover = self.more.get_popover()
         if popover.get_visible():
             self.more.popdown()
+
         # GTK keeps submenu pages when sections change in place. Reattach the model to rebuild them together.
         popover.set_menu_model(None)
         self._populate_menu(self.more_menu, [[item for item in group if item.get("more_actions")] for group in groups],
