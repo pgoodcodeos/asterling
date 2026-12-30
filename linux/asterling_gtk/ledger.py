@@ -1067,7 +1067,7 @@ class LedgerWindow(Gtk.ApplicationWindow):
             caption.append(row.archive_icon)
             # Reserve space for the name before the balance wraps onto its own line.
             row.name_label = label("", css_classes=["account-name"], ellipsize=Pango.EllipsizeMode.END,
-                max_width_chars=9, single_line_mode=True)
+                max_width_chars=9, hexpand=True, single_line_mode=True)
             caption.append(row.name_label)
             row.balance_label = label("", xalign=1, css_classes=["dim-label", "money", "sidebar-balance"],
                 single_line_mode=True)

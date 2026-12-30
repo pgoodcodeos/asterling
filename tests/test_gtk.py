@@ -410,6 +410,18 @@ class GtkTests(unittest.TestCase):
         for control in (window.asset_register, window.sidebar_asset_register, window.new_asset, window.account_assets):
             self.assertFalse(control.get_sensitive())
 
+    def test_wide_sidebar_shows_full_account_name(self):
+        self.open_workflow("ledger.account")
+        account = self.submit_workflow(name="Emergency Fund", type="Savings", balance="15000")["account"]
+        window = self.app.window
+        window.present()
+        window.book_panes.set_position(370)
+        self.settle()
+        row = window.account_rows[account]
+        self.assertTrue(row.name_label.get_mapped())
+        self.assertFalse(row.name_label.get_layout().is_ellipsized())
+        self.assertEqual(row.balance_label.get_text(), "$15,000.00")
+
     def test_sidebar_wraps_a_large_balance_below_the_account_name(self):
         self.open_workflow("ledger.account", asset_account_only=True)
         equipment = self.submit_workflow(name="Computer Equipment and Office Displays", type="Tangible Asset",
