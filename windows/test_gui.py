@@ -104,17 +104,105 @@ class MainFrameTests(unittest.TestCase):
 
         self.assertEqual(transaction, ("2026-11-20", "GUI Test Customer", 2500))
 
-    def test_status_column_uses_spare_space_for_attachment_count(self):
+    def test_saved_transaction_uses_two_lines_with_one_selection(self):
         self.open_book()
         self.create_account_from_form()
+        self.record_deposit()
         register = self.frame.ledger.table
-        register.SetClientSize(register.FromDIP((1050, 300)))
-        register._resize_columns()
-        required = register.GetTextExtent("Reviewed · 1 attachment").width + register.FromDIP(20)
-        self.assertGreaterEqual(register.GetColumnWidth(6), required)
-        register.SetClientSize(register.FromDIP((650, 300)))
-        register._resize_columns()
-        self.assertEqual(register.GetColumnWidth(6), register.FromDIP(85))
+        self.pump()
+        self.assertEqual(register.GetItemCount(), 1)
+        first, second = register.lines[0]
+        self.assertEqual(first, ("2026-11-20", "GUI Test Customer", "", "", "$25.00", ""))
+        self.assertEqual(second[1:3], ("Income", ""))
+        self.assertEqual(second[5], "$75.00")
+        self.assertEqual(register.GetItemRect(0).height, 2 * register._line_height())
+        register.Select(0)
+        self.assertEqual(self.frame.selected, register.ids)
+        self.assertTrue(self.menu_item("ledger.edit_transaction").IsEnabled())
+
+    @unittest.skipUnless(hasattr(wx, "Accessible"), "Microsoft Active Accessibility is not available")
+    def test_two_line_transaction_exposes_one_accessible_item(self):
+        self.open_book()
+        self.create_account_from_form()
+        self.record_deposit()
+        register = self.frame.ledger.table
+        accessible = register.GetAccessible()
+        self.assertIsNotNone(accessible)
+        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 1))
+        self.assertEqual(accessible.GetRole(0), (wx.ACC_OK, wx.ROLE_SYSTEM_LIST))
+        self.assertEqual(accessible.GetName(0), (wx.ACC_OK, register.GetName()))
+        self.assertEqual(accessible.GetChild(0), (wx.ACC_INVALID_ARG, None))
+        self.assertEqual(accessible.GetDefaultAction(0), (wx.ACC_OK, ""))
+        self.assertEqual(accessible.DoDefaultAction(0), wx.ACC_NOT_SUPPORTED)
+        if not register.HasFocus():
+            self.assertEqual(accessible.GetFocus(), (wx.ACC_FALSE, 0, None))
+
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_FIRSTCHILD, 0), (wx.ACC_OK, 1, None))
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_LASTCHILD, 0), (wx.ACC_OK, 1, None))
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_LEFT, 1)[0], wx.ACC_NOT_IMPLEMENTED)
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_NEXT, 1)[0], wx.ACC_FAIL)
+        for invalid_child in (-1, 2):
+            self.assertEqual(accessible.GetRole(invalid_child)[0], wx.ACC_INVALID_ARG)
+            self.assertEqual(accessible.GetName(invalid_child)[0], wx.ACC_INVALID_ARG)
+            self.assertEqual(accessible.GetState(invalid_child)[0], wx.ACC_INVALID_ARG)
+            self.assertEqual(accessible.Select(invalid_child, wx.ACC_SEL_TAKEFOCUS), wx.ACC_INVALID_ARG)
+
+        self.assertEqual(accessible.GetRole(1), (wx.ACC_OK, wx.ROLE_SYSTEM_LISTITEM))
+        status, name = accessible.GetName(1)
+        self.assertEqual(status, wx.ACC_OK)
+        self.assertIn("GUI Test Customer", name)
+        self.assertIn("Income", name)
+        self.assertIn("Money in: $25.00", name)
+        self.assertIn("Running balance: $75.00", name)
+        status, location = accessible.GetLocation(1)
+        self.assertEqual(status, wx.ACC_OK)
+        self.assertFalse(location.IsEmpty())
+        self.assertEqual(accessible.DoDefaultAction(1), wx.ACC_OK)
+        self.assertEqual(register.selected_ids(), register.ids)
+        self.assertEqual(accessible.GetSelections(), (wx.ACC_OK, 1))
+        self.assertTrue(accessible.GetState(1)[1] & wx.ACC_STATE_SYSTEM_SELECTED)
+        if hasattr(register, "SetCurrent"):
+            self.assertEqual(register.current_index(), 0)
+
+        if register.HasFocus():
+            self.assertEqual(accessible.GetFocus(), (wx.ACC_OK, 1, None))
+        else:
+            self.assertEqual(accessible.GetFocus(), (wx.ACC_FALSE, 0, None))
+
+        item_rect = register.GetItemRect(0)
+        point = register.ClientToScreen(wx.Point(item_rect.x + 3, item_rect.y + 3))
+        self.assertEqual(accessible.HitTest(point), (wx.ACC_OK, 1, None))
+        outside = register.ClientToScreen(wx.Point(-2, -2))
+        self.assertEqual(accessible.HitTest(outside)[0], wx.ACC_INVALID_ARG)
+
+        self.request("ledger.new_transaction", {"date": "2026-11-21", "payee": "Second", "credit": "1.00",
+            "category": "Income"}, {"quick": True})
+        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 2))
+        for child in (1, 2):
+            self.assertEqual(accessible.Select(child, wx.ACC_SEL_ADDSELECTION), wx.ACC_OK)
+            self.assertTrue(accessible.GetState(child)[1] & wx.ACC_STATE_SYSTEM_SELECTED)
+
+        register.clear_selection()
+        self.assertEqual(accessible.GetSelections(), (wx.ACC_OK, None))
+        if hasattr(register, "SetCurrent"):
+            register.SetCurrent(0)
+
+        self.assertEqual(accessible.Select(2, wx.ACC_SEL_EXTENDSELECTION), wx.ACC_OK)
+        self.assertTrue(register.IsSelected(0))
+        self.assertTrue(register.IsSelected(1))
+        self.assertEqual(accessible.Select(1, wx.ACC_SEL_TAKESELECTION | wx.ACC_SEL_ADDSELECTION),
+            wx.ACC_INVALID_ARG)
+        self.assertEqual(accessible.Select(1, 1 << 12), wx.ACC_INVALID_ARG)
+
+        row = ["2026-11-20", "GUI Test Customer", "", "", "$25.00", "$75.00", "", ""]
+        detail = self.frame.ledger.details[register.ids[0]]
+        with self.frame.ledger._suspend_updates():
+            register.load({"ids": list(range(40)), "rows": [row] * 40, "details": [detail] * 40}, [])
+
+        register.ScrollToRow(0)
+        self.pump()
+        offscreen_state = accessible.GetState(len(register.ids))[1]
+        self.assertTrue(offscreen_state & wx.ACC_STATE_SYSTEM_OFFSCREEN)
 
     def test_credit_card_header_width_survives_account_switches(self):
         self.open_book()
@@ -122,23 +210,70 @@ class MainFrameTests(unittest.TestCase):
         checking = self.frame.account
         register = self.frame.ledger.table
         self.pump()
-        regular_width = register.GetColumnWidth(3)
+        regular_width = register.widths[3]
         self.request("ledger.account", {"name": "Card", "type": "Credit Card", "balance": "0"})
         card = self.frame.account
         self.pump()
-        card_width = register.GetColumnWidth(3)
-        self.assertEqual(register.GetColumn(3).GetText(), "Increase owed")
-        self.assertGreaterEqual(card_width, register.GetTextExtent("Increase owed").width + register.FromDIP(20))
+        card_width = register.widths[3]
+        self.assertEqual(register.headings[3].GetLabel(), "Increase owed")
+        self.assertGreaterEqual(card_width, register.headings[3].GetTextExtent("Increase owed").width + register.FromDIP(12))
         for account, width in ((checking, regular_width), (card, card_width)):
             self.request("ledger", context={"account": account})
             self.pump()
-            self.assertEqual(register.GetColumnWidth(3), width)
+            self.assertEqual(register.widths[3], width)
+
+    def test_reload_restores_selection_without_individual_selection_events(self):
+        self.open_book()
+        self.create_account_from_form()
+        self.record_deposit()
+        ledger = self.frame.ledger
+        register = ledger.table
+        detail = ledger.details[register.ids[0]]
+        identities = list(range(1, 251))
+        rows = [["2026-11-20", f"Payee {index}", "", "", "$25.00", "$75.00", "", ""]
+            for index in identities]
+        payload = {"ids": identities, "rows": rows, "details": [detail] * len(identities)}
+        selected = identities[::4]
+        events = []
+
+        def selected_event(event):
+            events.append(event.GetInt())
+            event.Skip()
+
+        register.Bind(wx.EVT_LISTBOX, selected_event)
+        with ledger._suspend_updates():
+            register.load(payload, selected)
+            self.pump()
+            self.assertEqual(register.selected_ids(), selected)
+            register.focus_transaction(selected[2], focus=True)
+            register.load(payload, selected, preserve_current=True)
+            self.assertEqual(register.selected_ids(), selected)
+            self.assertEqual(register.ids[register.current_index()], selected[2])
+            self.assertEqual(events, [])
+
+            # The same identities can move to different virtual rows after a refresh.
+            reordered = {key: list(reversed(values)) for key, values in payload.items()}
+            register.load(reordered, selected, preserve_current=True)
+            self.assertEqual(register.selected_ids(), list(reversed(selected)))
+            self.assertEqual(register.ids[register.current_index()], selected[2])
+            self.assertEqual(events, [])
+
+            register.clear_selection()
+            self.assertEqual(register.selected_ids(), [])
+            self.assertEqual(len(events), 1)
+
+            # A page with new financial values must invalidate cached measurements.
+            old_width = register._base_widths[4]
+            rows[0][4] = "$999,999,999,999.99"
+            register.load(payload, [])
+            self.assertGreater(register._base_widths[4], old_width)
 
     def test_inline_edit_undo_and_filter(self):
         self.open_book()
         self.create_account_from_form()
         self.record_deposit()
         ledger = self.frame.ledger
+        original_status = ledger.table.lines[0][1][3]
         ledger.table.Select(0)
         self.pump(lambda: bool(self.frame.selected))
         edit = self.menu_item("ledger.edit_transaction")
@@ -151,9 +286,9 @@ class MainFrameTests(unittest.TestCase):
         self.pump(lambda: not self.frame.busy)
         self.assertIsNone(ledger.inline)
         self.assertTrue(self.menu_item("ledger.new_transaction").IsEnabled())
-        self.assertEqual(ledger.table.rows[0][-1], "November invoice")
+        self.assertEqual(ledger.table.lines[0][1][3], " · ".join(filter(None, (original_status, "November invoice"))))
         self.request("files.undo")
-        self.assertEqual(ledger.table.rows[0][-1], "")
+        self.assertEqual(ledger.table.lines[0][1][3], original_status)
         ledger.search.SetValue("memo:November")
         ledger.search.GetEventHandler().ProcessEvent(wx.CommandEvent(wx.wxEVT_TEXT_ENTER, ledger.search.GetId()))
         self.pump(lambda: not self.frame.busy)
@@ -179,8 +314,11 @@ class MainFrameTests(unittest.TestCase):
         self.pump(lambda: len(self.frame.selected) == 2)
         edit = self.menu_item("ledger.edit_transaction")
         self.assertFalse(edit.IsEnabled())
-        event = wx.ListEvent(wx.wxEVT_LIST_ITEM_RIGHT_CLICK, table.GetId())
-        event.SetIndex(2)
+        table.EnsureVisible(2)
+        self.pump()
+        rect = table.GetItemRect(2)
+        event = wx.MouseEvent(wx.wxEVT_RIGHT_DOWN)
+        event.SetPosition(wx.Point(rect.x + 5, rect.y + rect.height * 3 // 4))
         event.SetEventObject(table)
         with patch.object(self.frame, "popup") as popup:
             table.GetEventHandler().ProcessEvent(event)
@@ -189,6 +327,67 @@ class MainFrameTests(unittest.TestCase):
         self.assertEqual(table.selected_ids(), [table.ids[2]])
         self.assertEqual(self.frame.selected, table.selected_ids())
         self.assertTrue(edit.IsEnabled())
+
+    def test_clicking_either_line_selects_whole_transaction(self):
+        self.open_book()
+        self.create_account_from_form()
+        self.record_deposit()
+        ledger = self.frame.ledger
+        for payee in ("Second", "Third", "Fourth"):
+            self.request("ledger.new_transaction", {"date": "2026-11-21", "payee": payee, "credit": "1.00",
+                "category": "Income"}, {"quick": True})
+
+        register = ledger.table
+        register.ScrollToRow(0)
+        self.pump()
+
+        def click(index, *, lower=False, control=False, shift=False):
+            rect = register.GetItemRect(index)
+            event = wx.MouseEvent(wx.wxEVT_LEFT_DOWN)
+            event.SetPosition(wx.Point(rect.x + 5, rect.y + rect.height * (3 if lower else 1) // 4))
+            event.SetControlDown(control)
+            event.SetShiftDown(shift)
+            event.SetEventObject(register)
+            register.GetEventHandler().ProcessEvent(event)
+            self.pump()
+
+        def check(*indices):
+            identities = [register.ids[index] for index in indices]
+            self.assertEqual(register.selected_ids(), identities)
+            self.assertEqual(self.frame.selected, identities)
+
+        click(0)
+        check(0)
+        click(2, lower=True, control=True)
+        check(0, 2)
+        click(2, lower=True, control=True)
+        check(0)
+        click(1, lower=True)
+        check(1)
+        click(3, lower=True, shift=True)
+        check(1, 2, 3)
+
+        def key(code):
+            event = wx.KeyEvent(wx.wxEVT_KEY_DOWN)
+            event.SetKeyCode(code)
+            event.SetEventObject(register)
+            register.GetEventHandler().ProcessEvent(event)
+            self.pump(lambda: not self.frame.busy)
+
+        key(wx.WXK_UP)
+        check(2)
+        if hasattr(register, "GetCurrent"):
+            self.assertEqual(register.GetCurrent(), 2)
+
+        selected_id = register.ids[2]
+        self.request("ledger.new_transaction", {"date": "2026-11-19", "payee": "Earlier", "credit": "1.00",
+            "category": "Income"}, {"quick": True})
+        self.assertEqual(register.selected_ids(), [selected_id])
+        if hasattr(register, "GetCurrent"):
+            self.assertEqual(register.ids[register.GetCurrent()], selected_id)
+
+        key(wx.WXK_RETURN)
+        self.assertIsNotNone(ledger.inline)
 
     def test_account_form_keeps_invalid_inputs_and_can_be_dismissed(self):
         self.open_book()

@@ -6,14 +6,13 @@ import wx.dataview
 
 from asterling_finance.desktop.menu import menus
 from asterling_finance.models import ASSET_ACCOUNT_TYPES, TANGIBLE_ASSET
-from entry import EntryForm, amount_labels
+from entry import EntryForm
+from ledger_layout import single_line
+from transaction_list import TransactionList
 
 ACCOUNT_TYPE_ORDER = ("Checking", "Savings", "Cash", "Credit Card", "Loan", "Other")
 ARCHIVED_SUFFIX = " · Archived"
-POSTING_LABELS = {"document": "Document posting", "adjustment": "Journal adjustment"}
-LEDGER_COLUMNS = (82, 115, 124, 92, 82, 91, 85, 74)
 EQUITY_COLUMNS = (90, 205, 102, 102, 130)
-MONEY_COLUMNS = {False: (3, 4, 5), True: (2, 3)}
 TRANSACTION_COMMANDS = menus()["Transactions"]
 
 
@@ -37,52 +36,17 @@ def _can_delete(detail):
     return detail["clearance"] != "reconciled" and not (detail.get("split_allocation") or detail.get("posting_kind"))
 
 
-def _single_line(text):
-    return " ".join(text.splitlines())
-
-
-class RegisterList(wx.ListCtrl):
-    def __init__(self, parent, *, equity=False):
-        style = wx.LC_REPORT | wx.LC_VIRTUAL
-        if equity:
-            style |= wx.LC_SINGLE_SEL
-
-        super().__init__(parent, style=style, name="Equity register" if equity else "Transactions")
-        self.equity = equity
-        self._liability = False
-        self._liability_header_dpi = None
-        self._liability_header_width = 0
+class EquityRegisterList(wx.ListCtrl):
+    def __init__(self, parent):
+        super().__init__(parent, style=wx.LC_REPORT | wx.LC_VIRTUAL | wx.LC_SINGLE_SEL, name="Equity register")
         self.ids = []
         self.rows = []
-        self.struck = set()
-        self.saved = None
-        self._widths = EQUITY_COLUMNS if equity else LEDGER_COLUMNS
-        headers = ("Date", "Description", "Change", "Balance", "Memo") if equity else (
-            "Date", "Payee", "Category / Labels", *amount_labels(self._liability), "Balance", "Status", "Memo"
-        )
-        for index, title in enumerate(headers):
-            alignment = wx.LIST_FORMAT_RIGHT if index in MONEY_COLUMNS[equity] else wx.LIST_FORMAT_LEFT
-            self.InsertColumn(index, title, alignment, self.FromDIP(self._widths[index]))
+        for index, title in enumerate(("Date", "Description", "Change", "Balance", "Memo")):
+            alignment = wx.LIST_FORMAT_RIGHT if index in (2, 3) else wx.LIST_FORMAT_LEFT
+            self.InsertColumn(index, title, alignment, self.FromDIP(EQUITY_COLUMNS[index]))
 
-        self.saved_attr = wx.ItemAttr()
-        self.voided_attr = wx.ItemAttr()
-        self._set_colors()
         self.EnableAlternateRowColours()
         self.Bind(wx.EVT_SIZE, self._size)
-        self.Bind(wx.EVT_SYS_COLOUR_CHANGED, self._colors)
-
-    def _set_colors(self):
-        highlight = wx.SystemSettings.GetColour(wx.SYS_COLOUR_HIGHLIGHT)
-        background = wx.SystemSettings.GetColour(wx.SYS_COLOUR_WINDOW)
-        tint = wx.Colour(*(round(0.18 * active + 0.82 * base)
-            for active, base in zip(highlight.Get()[:3], background.Get()[:3])))
-        self.saved_attr.SetBackgroundColour(tint)
-        self.voided_attr.SetTextColour(wx.SystemSettings.GetColour(wx.SYS_COLOUR_GRAYTEXT))
-
-    def _colors(self, event):
-        self._set_colors()
-        self.Refresh()
-        event.Skip()
 
     def _size(self, event):
         event.Skip()
@@ -92,28 +56,11 @@ class RegisterList(wx.ListCtrl):
         if not self or self.IsBeingDeleted():
             return
 
-        widths = [self.FromDIP(value) for value in self._widths]
-        if self._liability:
-            dpi = self.GetDPI()
-            if dpi != self._liability_header_dpi:
-                self.SetColumnWidth(3, wx.LIST_AUTOSIZE_USEHEADER)
-                self._liability_header_width = self.GetColumnWidth(3)
-                self._liability_header_dpi = dpi
-
-            widths[3] = max(widths[3], self._liability_header_width)
-
+        widths = [self.FromDIP(value) for value in EQUITY_COLUMNS]
         available = self.GetClientSize().width - self.FromDIP(2)
         extra = max(0, available - sum(widths))
-        if not self.equity:
-            # Leave room for a status and receipt count without widening narrow ledgers.
-            preferred = self.GetTextExtent("Reviewed · 1 attachment").width + self.FromDIP(20)
-            growth = min(extra, max(0, preferred - widths[6]))
-            widths[6] += growth
-            extra -= growth
-
-        columns = (1, 4) if self.equity else (1, 2, 7)
-        for column in columns:
-            widths[column] += extra // len(columns)
+        for column in (1, 4):
+            widths[column] += extra // 2
 
         for column, width in enumerate(widths):
             if self.GetColumnWidth(column) != width:
@@ -121,15 +68,6 @@ class RegisterList(wx.ListCtrl):
 
     def OnGetItemText(self, item, column):
         return self.rows[item][column] if 0 <= item < len(self.rows) else ""
-
-    def OnGetItemAttr(self, item):
-        if item in self.struck:
-            return self.voided_attr
-
-        if self.saved is not None and 0 <= item < len(self.ids) and self.ids[item] == self.saved:
-            return self.saved_attr
-
-        return None
 
     def selected_ids(self):
         return [self.ids[index] for index in self.selected_indices() if index < len(self.ids)]
@@ -148,48 +86,13 @@ class RegisterList(wx.ListCtrl):
             if index != keep:
                 self.Select(index, False)
 
-    def load(self, payload, selected, *, liability=False):
-        if not self.equity and liability != self._liability:
-            for index, caption in enumerate(amount_labels(liability), start=3):
-                column = self.GetColumn(index)
-                column.SetText(caption)
-                self.SetColumn(index, column)
-
-            self._liability = liability
-            wx.CallAfter(self._resize_columns)
-
-        rows = []
-        struck = set()
-        for index, cells in enumerate(payload["rows"]):
-            row = [_single_line(value) for value in cells]
-            if not self.equity:
-                detail = payload["details"][index]
-                if detail.get("split_allocation"):
-                    row[2] = "Split allocation"
-                    if detail["labels"]:
-                        row[2] += " · " + detail["labels"]
-
-                flags = [detail["clearance"].title(), detail["state"].title() if detail["state"] != "posted" else "",
-                    "Reviewed" if detail["reviewed"] else "", "Tax-related" if detail["tax"] else "",
-                    POSTING_LABELS.get(detail.get("posting_kind"), "")]
-                if count := detail["attachments"]:
-                    flags.append(f"{count} attachment" + ("s" if count != 1 else ""))
-
-                row[6] = " · ".join(filter(None, flags))
-                if row[3]:
-                    row[3] = "-" + row[3]
-
-                if detail["state"] == "voided":
-                    struck.add(index)
-
-            rows.append(row)
-
+    def load(self, payload, selected):
+        rows = [[single_line(value) for value in cells] for cells in payload["rows"]]
         self.Freeze()
         try:
             self.clear_selection()
             self.rows = rows
             self.ids = list(payload["ids"])
-            self.struck = struck
             self.SetItemCount(len(rows))
             self.Refresh()
             selected = set(selected)
@@ -489,12 +392,12 @@ class Ledger(wx.Panel):
         layout.Add(self.filter_hint, 0, wx.BOTTOM, self.gap)
         self.filter_hint.Hide()
 
-        self.table = RegisterList(panel)
-        self.table.Bind(wx.EVT_LIST_ITEM_SELECTED, self._transactions_selected)
-        self.table.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._transactions_selected)
-        self.table.Bind(wx.EVT_LIST_ITEM_ACTIVATED, self._transaction_activated)
-        self.table.Bind(wx.EVT_LIST_ITEM_RIGHT_CLICK, self._transaction_context)
-        self.table.Bind(wx.EVT_LIST_KEY_DOWN, self._ledger_key)
+        self.table = TransactionList(panel)
+        self.table.Bind(wx.EVT_LISTBOX, self._transactions_selected)
+        self.table.Bind(wx.EVT_LISTBOX_DCLICK, self._transaction_activated)
+        self.table.Bind(wx.EVT_RIGHT_DOWN, self._transaction_context)
+        self.table.Bind(wx.EVT_KEY_DOWN, self._ledger_key)
+        layout.Add(self.table.header, 0, wx.EXPAND)
         layout.Add(self.table, 1, wx.EXPAND)
         self.empty = self._transaction_empty(panel)
         layout.Add(self.empty, 1, wx.EXPAND)
@@ -560,7 +463,7 @@ class Ledger(wx.Panel):
         heading.Add(self.equity_actions)
         layout.Add(heading, 0, wx.EXPAND | wx.BOTTOM, self.inset)
 
-        self.equity_table = RegisterList(panel, equity=True)
+        self.equity_table = EquityRegisterList(panel)
         self.equity_table.Bind(wx.EVT_LIST_ITEM_SELECTED, self._equity_selected)
         self.equity_table.Bind(wx.EVT_LIST_ITEM_DESELECTED, self._equity_selected)
         self.equity_table.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda _event: self._open_equity_entry())
@@ -911,37 +814,41 @@ class Ledger(wx.Panel):
     def _transactions_selected(self, _event=None):
         if not self.updating and self.has_account_ledger:
             self.frame.selected = self.table.selected_ids()
+            self.table.notify_accessibility_selection()
             self._update_edit_buttons()
             self.frame.update_menus()
 
     def _transaction_activated(self, event):
-        index = event.GetIndex()
+        index = event.GetInt()
         if 0 <= index < len(self.table.ids):
             self._edit_selected(self.table.ids[index])
 
     def _ledger_key(self, event):
         key = event.GetKeyCode()
-        modified = any(wx.GetKeyState(modifier) for modifier in (wx.WXK_CONTROL, wx.WXK_ALT, wx.WXK_SHIFT))
+        modified = event.ControlDown() or event.AltDown() or event.ShiftDown()
         if key in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE) and not modified and self.delete_button.IsEnabled():
             self.frame.request("ledger.delete_transactions")
-        elif key == wx.WXK_WINDOWS_MENU or (key == wx.WXK_F10 and wx.GetKeyState(wx.WXK_SHIFT)):
+        elif key in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER) and not modified:
+            self._edit_selected()
+        elif key == wx.WXK_WINDOWS_MENU or (key == wx.WXK_F10 and event.ShiftDown()):
             self._more_actions()
         else:
             event.Skip()
+            if hasattr(wx, "Accessible"):
+                wx.CallAfter(self.table.notify_accessibility_focus)
 
     def _select_transaction(self, index):
-        with self._suspend_updates():
-            self.table.clear_selection(keep=index)
-            self.table.Select(index)
-
+        self.table.replace_selection([index], notify=False)
         self.frame.selected = [self.table.ids[index]]
+        self.table.notify_accessibility_selection()
 
     def _transaction_context(self, event):
         if self.frame.busy or self.inline or not self.has_account_ledger:
             return
 
-        index = event.GetIndex()
+        index = self.table.VirtualHitTest(event.GetPosition().y)
         if 0 <= index < len(self.table.ids):
+            self.table.focus_transaction(self.table.ids[index], focus=True)
             if not self.table.IsSelected(index):
                 self._select_transaction(index)
                 self._update_edit_buttons()
@@ -1250,6 +1157,7 @@ class Ledger(wx.Panel):
         self.older_button.Show(bool(self.older))
         rows = bool(self.table.ids)
         self.table.Show(rows)
+        self.table.header.Show(rows)
         self.empty.Show(not rows)
         for control in (self.edit_button, self.more_button, self.delete_button):
             control.Show(rows)
@@ -1347,7 +1255,8 @@ class Ledger(wx.Panel):
                 else [item for item in self.frame.selected if item in self.details])
             self.frame.selected = selection
             old_top = self.table.GetTopItem() if self.table.ids else 0
-            self.table.load(table, selection, liability=self.is_liability)
+            self.table.load(table, selection, liability=self.is_liability,
+                preserve_current=not view_changed and old_path == self.active_path)
             self.frame.SetStatusText(self._status_text())
             self.sync_sidebar_selection()
             self._update_visibility()
