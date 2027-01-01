@@ -80,7 +80,8 @@ def _exercise(path, log):
         quick.submit()
         wait()
         ledger = frame.ledger.table
-        _require(ledger.GetItemCount() == 1, "The ledger did not display the smoke-test transaction.")
+        _require(len(ledger.ids) == 1 and ledger.GetItemCount() == 2,
+            "The ledger did not display the smoke-test transaction and its entry row.")
         first, second = ledger.lines[0]
         _require(first[1] == PAYEE and first[4] == "$25.00" and second[1] == "Income" and second[5] == "$75.00",
             "The ledger did not arrange the transaction across two lines.")

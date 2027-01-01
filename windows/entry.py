@@ -18,106 +18,139 @@ def label_names(text):
 
 class EntryForm(wx.Panel):
     def __init__(self, parent, ledger, edit=None):
-        super().__init__(parent)
+        super().__init__(parent, style=wx.TAB_TRAVERSAL | wx.CLIP_CHILDREN)
         self.ledger = ledger
         self.account = ledger.frame.account
         self.edit = edit
         self.fields = {}
-        self.captions = {}
         self.automatic = {}
         self.manual = set()
         self.previewed = None
         self.remembered = []
         self.categories = ()
         self.busy = False
-        gap = self.FromDIP(8)
+        self._geometry = None
+        self.SetName("Edit transaction" if edit else "New transaction")
 
-        content = wx.BoxSizer(wx.VERTICAL)
-        heading = wx.BoxSizer(wx.HORIZONTAL)
-        self.title = wx.StaticText(self, label="Edit Transaction" if edit else "New Transaction")
-        self.title.SetFont(self.title.GetFont().Bold())
-        heading.Add(self.title, 1, wx.ALIGN_CENTER_VERTICAL)
-        self.apply_labels = wx.Button(self, label="Apply Suggested Labels")
-        self.apply_labels.Bind(wx.EVT_BUTTON, self._apply_labels)
-        heading.Add(self.apply_labels)
-        self.apply_labels.Hide()
-        content.Add(heading, 0, wx.EXPAND | wx.BOTTOM, gap)
-
-        grid = wx.GridBagSizer(gap, gap)
-        date_panel = self._field("date", "Date")
-        date_row = date_panel.GetSizer()
-        calendar_row = wx.BoxSizer(wx.HORIZONTAL)
-        control = self.fields["date"]
-        date_row.Detach(control)
-        calendar_row.Add(control, 1, wx.ALIGN_CENTER_VERTICAL)
-        calendar = wx.Button(date_panel, label="…", style=wx.BU_EXACTFIT, name="Choose date")
-        calendar.SetToolTip("Choose a date from the calendar")
-        calendar.Bind(wx.EVT_BUTTON, self._choose_date)
-        calendar_row.Add(calendar, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, self.FromDIP(3))
-        date_row.Add(calendar_row, 0, wx.EXPAND)
-        grid.Add(date_panel, pos=(0, 0), flag=wx.EXPAND)
-
+        self._field("date", "Date", hint="YYYY-MM-DD")
+        self.calendar = wx.Button(self, label="…", style=wx.BU_EXACTFIT | wx.WANTS_CHARS, name="Choose date")
+        self.calendar.SetToolTip("Choose a date from the calendar")
+        self.calendar.Bind(wx.EVT_BUTTON, self._choose_date)
         debit, credit = amount_labels(ledger.is_liability)
-        for key, caption, row, column, width, span in (
-            ("payee", "Payee", 0, 1, 130, 2), ("debit", debit, 0, 3, 88, 1),
-            ("credit", credit, 0, 4, 88, 1), ("category", "Category", 1, 0, 125, 1),
-            ("labels", "Labels", 1, 1, 100, 1), ("memo", "Memo", 1, 2, 80, 1),
-        ):
-            panel = self._field(key, caption, width=width)
-            grid.Add(panel, pos=(row, column), span=(1, span), flag=wx.EXPAND)
+        for key, caption in (("payee", "Payee"), ("debit", debit), ("credit", credit)):
+            self._field(key, caption)
 
-        # Keep the keyboard order on the first line before moving to the second line.
-        actions = wx.BoxSizer(wx.HORIZONTAL)
-        if edit:
-            cancel = wx.Button(self, label="Cancel")
-            cancel.Bind(wx.EVT_BUTTON, lambda _event: ledger.cancel_edit())
-            actions.Add(cancel, 0, wx.RIGHT | wx.ALIGN_BOTTOM, gap)
-
-        self.submit_button = wx.Button(self, label="Save" if edit else "Add")
+        self.submit_button = wx.Button(self, label="Save" if edit else "Add", style=wx.BU_EXACTFIT | wx.WANTS_CHARS)
+        self.submit_button.SetToolTip("Save transaction (Enter)" if edit else "Add transaction (Enter)")
         self.submit_button.Bind(wx.EVT_BUTTON, lambda _event: self.submit())
-        actions.Add(self.submit_button, 0, wx.ALIGN_BOTTOM)
-        grid.Add(actions, pos=(1, 3), span=(1, 2), flag=wx.ALIGN_RIGHT | wx.ALIGN_BOTTOM)
-        for column in (1, 2):
-            grid.AddGrowableCol(column)
+        self.cancel = None
+        if edit:
+            self.cancel = wx.Button(self, label="Cancel", style=wx.BU_EXACTFIT | wx.WANTS_CHARS)
+            self.cancel.SetToolTip("Cancel edit (Escape)")
+            self.cancel.Bind(wx.EVT_BUTTON, lambda _event: ledger.cancel_edit())
 
-        content.Add(grid, 0, wx.EXPAND)
-        self.SetSizer(content)
+        self._field("category", "Category")
+        self._field("labels", "Labels")
+        self.apply_labels = wx.Button(self, label="+", style=wx.BU_EXACTFIT | wx.WANTS_CHARS, name="Apply Suggested Labels")
+        self.apply_labels.Bind(wx.EVT_BUTTON, self._apply_labels)
+        self.apply_labels.Hide()
+        self._field("memo", "Memo")
+        self.balance = wx.StaticText(self, label="", style=wx.ALIGN_RIGHT | wx.ST_ELLIPSIZE_END | wx.ST_NO_AUTORESIZE,
+            name="Running balance")
+        # Keep visual traversal, keyboard bindings and native size measurement
+        # in agreement, including the optional Cancel and suggested-label buttons.
+        self._tab_controls = tuple(control for control in (
+            self.fields["date"], self.calendar, self.fields["payee"], self.fields["debit"],
+            self.fields["credit"], self.submit_button, self.cancel, self.fields["category"],
+            self.fields["labels"], self.apply_labels, self.fields["memo"]) if control is not None)
         self.default_date = date.today().isoformat()
         self.original = ({"date": edit["date"], **edit["fields"]} if edit else {})
         self._set_fields(self.original if edit else {"date": self.default_date})
         self.original_display = self.values() if edit else {}
         self._update_submit()
         self.Bind(wx.EVT_CHAR_HOOK, self._key)
+        for control in self._tab_controls:
+            control.Bind(wx.EVT_CHAR_HOOK, self._key)
+            control.Bind(wx.EVT_KEY_DOWN, self._key)
 
-    def _field(self, key, caption, *, width=110):
-        panel = wx.Panel(self)
-        layout = wx.BoxSizer(wx.VERTICAL)
-        label = wx.StaticText(panel, label=caption)
-        layout.Add(label, 0, wx.BOTTOM, self.FromDIP(3))
-        style = wx.TE_PROCESS_ENTER | (wx.TE_RIGHT if key in AMOUNT_FIELDS else 0)
-        control = wx.TextCtrl(panel, style=style, name=caption, size=(self.FromDIP(width), -1))
+    def _field(self, key, caption, *, hint=None):
+        style = wx.TE_PROCESS_ENTER | wx.TE_PROCESS_TAB | wx.WANTS_CHARS | (wx.TE_RIGHT if key in AMOUNT_FIELDS else 0)
+        control = wx.TextCtrl(self, style=style, name=caption)
+        control.SetHint(hint or ("0.00" if key in AMOUNT_FIELDS else caption))
+        control.SetToolTip("Separate multiple labels with commas." if key == "labels" else caption)
         control.Bind(wx.EVT_TEXT_ENTER, lambda _event: self.submit())
         control.Bind(wx.EVT_TEXT, lambda event: self._changed(event, key))
         if key in CLASSIFICATION_FIELDS:
             control.Bind(wx.EVT_KILL_FOCUS, self._classification_focus_lost)
 
-        if key in AMOUNT_FIELDS:
-            control.SetHint("0.00")
-        elif key == "date":
-            control.SetHint("YYYY-MM-DD")
-        elif key == "labels":
-            control.SetToolTip("Separate multiple labels with commas.")
-
-        layout.Add(control, 0, wx.EXPAND)
-        panel.SetSizer(layout)
         self.fields[key] = control
-        self.captions[key] = label
-        return panel
+
+    def layout_columns(self, widths, line_height, *, force=False):
+        geometry = (tuple(widths), line_height)
+        if self._geometry == geometry and not force:
+            return
+
+        self._geometry = geometry
+        inset = self.FromDIP(3)
+        gap = self.FromDIP(2)
+
+        def place(control, x, y, width):
+            height = max(0, min(line_height - gap, control.GetBestSize().height))
+            rect = wx.Rect(x, y + (line_height - height) // 2, max(0, width), height)
+            if control.GetRect() != rect:
+                control.SetSize(rect)
+
+        def cell(column, line, span=1):
+            return sum(widths[:column]) + inset, line * line_height, max(0, sum(widths[column:column + span]) - 2 * inset)
+
+        x, y, width = cell(0, 0)
+        calendar_width = min(self.FromDIP(24), width // 3)
+        place(self.fields["date"], x, y, width - calendar_width - gap)
+        place(self.calendar, x + width - calendar_width, y, calendar_width)
+        for key, line, column, span in (("payee", 0, 1, 2), ("debit", 0, 3, 1), ("credit", 0, 4, 1),
+                ("category", 1, 1, 1), ("memo", 1, 3, 2)):
+            place(self.fields[key], *cell(column, line, span))
+
+        x, y, width = cell(0, 1)
+        if self.cancel:
+            save_width = min(self.submit_button.GetBestSize().width, max(0, (width - gap) // 2))
+            place(self.submit_button, x, y, save_width)
+            place(self.cancel, x + save_width + gap, y, width - save_width - gap)
+        else:
+            place(self.submit_button, x, y, min(width, self.submit_button.GetBestSize().width))
+
+        x, y, width = cell(2, 1)
+        if self.apply_labels.IsShown():
+            button_width = min(self.FromDIP(24), width // 3)
+            place(self.apply_labels, x + width - button_width, y, button_width)
+            width -= button_width + gap
+
+        place(self.fields["labels"], x, y, width)
+        place(self.balance, *cell(5, 1))
+
+    def minimum_line_height(self):
+        controls = (*self._tab_controls, self.balance)
+        return max(control.GetBestSize().height for control in controls) + self.FromDIP(2)
 
     def _key(self, event):
-        if event.GetKeyCode() == wx.WXK_ESCAPE and self.edit and not self.busy:
+        key = event.GetKeyCode()
+        if key == wx.WXK_ESCAPE and self.edit and not self.busy:
             self.ledger.cancel_edit()
             return
+
+        if key == wx.WXK_TAB and not (event.ControlDown() or event.AltDown() or self.busy):
+            # The virtual list is a native scrollable control, not a tab
+            # traversal container. Navigate the editor controls explicitly.
+            order = [control for control in self._tab_controls if control.IsEnabled() and control.IsShown()]
+            focused = wx.Window.FindFocus()
+            if focused in order:
+                target = order.index(focused) + (-1 if event.ShiftDown() else 1)
+                if self.edit or 0 <= target < len(order):
+                    order[target % len(order)].SetFocus()
+                else:
+                    self.GetParent().SetFocus()
+
+                return
 
         event.Skip()
 
@@ -144,9 +177,8 @@ class EntryForm(wx.Panel):
 
     def set_account(self, liability, categories):
         for key, caption in zip(AMOUNT_FIELDS, amount_labels(liability)):
-            if self.captions[key].GetLabel() != caption:
-                self.captions[key].SetLabel(caption)
-                self.fields[key].SetName(caption)
+            self.fields[key].SetName(caption)
+            self.fields[key].SetToolTip(caption)
 
         names = tuple(categories)
         if names != self.categories:
@@ -224,10 +256,11 @@ class EntryForm(wx.Panel):
 
     def _update_labels(self):
         labels = self._additional_labels() if self.remembered else []
-        self.apply_labels.SetToolTip(", ".join(labels))
+        self.apply_labels.SetToolTip("Apply Suggested Labels: " + ", ".join(labels))
         if self.apply_labels.IsShown() != bool(labels):
             self.apply_labels.Show(bool(labels))
-            self.Layout()
+            if self._geometry:
+                self.layout_columns(*self._geometry, force=True)
 
     def _apply_labels(self, _event):
         current = label_names(self.fields["labels"].GetValue())

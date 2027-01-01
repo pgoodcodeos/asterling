@@ -25,25 +25,39 @@ def transaction_lines(row, detail):
     )
 
 
-def column_widths(base, available):
+def column_widths(base, available, minimums=None):
     """Keep the balance column in view even when the ledger is unusually narrow."""
-    widths = list(base)
+    minimums = list(minimums or (0,) * len(base))
+    widths = [max(width, minimum) for width, minimum in zip(base, minimums)]
     available = max(0, available)
     widths[1] = widths[2] = 0
     fixed = sum(widths)
-    if available >= fixed:
+    text_minimum = minimums[1] + minimums[2]
+    if available >= fixed + text_minimum:
         spare = available - fixed
-        widths[1] = (spare + 1) // 2
-        widths[2] = spare // 2
+        extra = spare - text_minimum
+        widths[1] = minimums[1] + (extra + 1) // 2
+        widths[2] = minimums[2] + extra // 2
         return widths
 
-    # Fixed date and money columns take priority over the flexible text fields.
-    # Use cumulative rounding to fill the viewport exactly without hiding the final column.
+    # Preserve usable entry controls before allocating the remaining space to
+    # date and currency measurements. At smaller than the minimum, scale all
+    # columns together rather than making an entire field disappear.
+    if available < sum(minimums):
+        return _scale(minimums, available)
+
+    extra = available - sum(minimums)
+    deficits = [max(0, width - minimum) for width, minimum in zip(widths, minimums)]
+    return [minimum + addition for minimum, addition in zip(minimums, _scale(deficits, extra))]
+
+
+def _scale(widths, available):
     result = []
+    total = sum(widths)
     position = 0
     for width in widths:
         end = position + width
-        result.append(end * available // fixed - position * available // fixed)
+        result.append(end * available // total - position * available // total)
         position = end
 
     return result

@@ -271,7 +271,7 @@ class Ledger(wx.Panel):
         width = self.splitter.GetClientSize().width
         register_width = minimum
         if self.account_panel.IsShown():
-            content_width = max(self.editor_layout.CalcMin().width, self.account_footer.CalcMin().width)
+            content_width = max(self.FromDIP(510), self.account_footer.CalcMin().width)
             register_width = max(register_width, content_width + 2 * self.inset)
 
         return max(minimum, width - register_width - self.splitter.GetSashSize())
@@ -396,9 +396,10 @@ class Ledger(wx.Panel):
         self.table.Bind(wx.EVT_LISTBOX, self._transactions_selected)
         self.table.Bind(wx.EVT_LISTBOX_DCLICK, self._transaction_activated)
         self.table.Bind(wx.EVT_RIGHT_DOWN, self._transaction_context)
+        self.table.Bind(wx.EVT_LEFT_DOWN, self._ledger_click)
         self.table.Bind(wx.EVT_KEY_DOWN, self._ledger_key)
         layout.Add(self.table.header, 0, wx.EXPAND)
-        layout.Add(self.table, 1, wx.EXPAND)
+        self.table_item = layout.Add(self.table, 1, wx.EXPAND)
         self.empty = self._transaction_empty(panel)
         layout.Add(self.empty, 1, wx.EXPAND)
         self.empty.Hide()
@@ -420,17 +421,10 @@ class Ledger(wx.Panel):
         self.archived_note = wx.StaticText(panel, label="Restore this account to add transactions.")
         layout.Add(self.archived_note, 0, wx.BOTTOM, self.gap)
         self.archived_note.Hide()
-        self.editor_line = wx.StaticLine(panel)
-        layout.Add(self.editor_line, 0, wx.EXPAND | wx.BOTTOM, self.gap)
-        self.editor_host = wx.Panel(panel)
-        self.editor_layout = wx.BoxSizer(wx.VERTICAL)
-        self.editor_host.SetSizer(self.editor_layout)
-        layout.Add(self.editor_host, 0, wx.EXPAND)
-
         padded = wx.BoxSizer(wx.VERTICAL)
         padded.Add(layout, 1, wx.EXPAND | wx.ALL, self.inset)
         panel.SetSizer(padded)
-        self.account_buttons.extend((self.status, self.table, self.clear_button, self.empty_form, self.account_assets))
+        self.account_buttons.extend((self.status, self.clear_button, self.empty_form, self.account_assets))
         return panel
 
     def _transaction_empty(self, parent):
@@ -813,27 +807,55 @@ class Ledger(wx.Panel):
 
     def _transactions_selected(self, _event=None):
         if not self.updating and self.has_account_ledger:
+            if self.inline:
+                index = self.table.editor_index(self.inline)
+                if index != wx.NOT_FOUND:
+                    self.table.replace_selection([index], notify=False)
+                    if hasattr(self.table, "SetCurrent") and self.table.current_index() != index:
+                        self.table.SetCurrent(index)
+
+                return
+
+            focus_draft = self.table.normalize_draft_selection()
             self.frame.selected = self.table.selected_ids()
             self.table.notify_accessibility_selection()
             self._update_edit_buttons()
             self.frame.update_menus()
+            if focus_draft:
+                self.focus_quick()
 
     def _transaction_activated(self, event):
         index = event.GetInt()
         if 0 <= index < len(self.table.ids):
             self._edit_selected(self.table.ids[index])
 
+    def _ledger_click(self, event):
+        if not self.inline:
+            event.Skip()
+
     def _ledger_key(self, event):
         key = event.GetKeyCode()
+        if self.inline:
+            if key == wx.WXK_ESCAPE:
+                self.cancel_edit()
+            elif key in (wx.WXK_TAB, wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER):
+                self.table.focus_editor(self.inline)
+
+            return
+
         modified = event.ControlDown() or event.AltDown() or event.ShiftDown()
         if key in (wx.WXK_DELETE, wx.WXK_NUMPAD_DELETE) and not modified and self.delete_button.IsEnabled():
             self.frame.request("ledger.delete_transactions")
         elif key in (wx.WXK_RETURN, wx.WXK_NUMPAD_ENTER) and not modified:
-            self._edit_selected()
+            if self.quick and self.table.current_index() == self.table.editor_index(self.quick):
+                self.focus_quick()
+            else:
+                self._edit_selected()
         elif key == wx.WXK_WINDOWS_MENU or (key == wx.WXK_F10 and event.ShiftDown()):
             self._more_actions()
         else:
             event.Skip()
+            self.table.queue_layout()
             if hasattr(wx, "Accessible"):
                 wx.CallAfter(self.table.notify_accessibility_focus)
 
@@ -1002,39 +1024,31 @@ class Ledger(wx.Panel):
 
         self.register.Layout()
 
-    def _select_editor(self, editor):
-        children = self.editor_layout.GetChildren()
-        current = children[0].GetWindow() if children else None
-        if current is not editor:
-            if current:
-                self.editor_layout.Detach(current)
-                current.Hide()
-
-            if editor:
-                self.editor_layout.Add(editor, 0, wx.EXPAND)
-                editor.Show()
-
-        self.editor_line.Show(editor is not None)
-        self.editor_host.Show(editor is not None)
-        self.editor_host.Layout()
-        self.account_panel.Layout()
-        self._fit_sidebar()
-
     def _choose_editor(self):
         self.quick = None
         if self.frame.account in self.accounts and not self.is_archived:
             self.quick = self.drafts.get(self.frame.account)
             if self.quick is None:
-                self.quick = EntryForm(self.editor_host, self)
+                self.quick = EntryForm(self.table, self)
                 self.drafts[self.frame.account] = self.quick
                 self.quick.Hide()
 
-        editor = self.inline or self.quick
-        if editor is not None:
+        for editor in (self.quick, self.inline):
+            if editor is None:
+                continue
+
             editor.set_account(self.is_liability, self.categories)
             editor.refresh_date()
 
-        self._select_editor(editor)
+        if self.quick:
+            self.quick.balance.SetLabel(self.accounts[self.frame.account]["balance"])
+
+        if self.inline:
+            index = self.table.row_index(self.inline.edit["id"])
+            if index != wx.NOT_FOUND:
+                self.inline.balance.SetLabel(self.table.lines[index][1][5])
+
+        self.table.set_editors(self.quick, self.inline)
 
     def _drop_inline(self):
         if self.inline is not None:
@@ -1042,8 +1056,7 @@ class Ledger(wx.Panel):
             if self.classification_editor is editor:
                 self.classification_editor = None
 
-            self._select_editor(self.quick)
-            editor.Hide()
+            self.table.set_editors(self.quick, None)
             editor.Destroy()
 
     def start_edit(self, response):
@@ -1051,13 +1064,13 @@ class Ledger(wx.Panel):
             return
 
         self._drop_inline()
-        self.inline = EntryForm(self.editor_host, self, edit=response)
-        index = self.table.ids.index(response["id"])
+        self.inline = EntryForm(self.table, self, edit=response)
+        self.inline.Hide()
+        index = self.table.row_index(response["id"])
         self._select_transaction(index)
-        self.table.EnsureVisible(index)
         self._choose_editor()
         self.set_busy(self.frame.busy)
-        self.inline.focus_payee()
+        self.table.focus_editor(self.inline)
 
     def edit_transaction(self, transaction=None):
         if self.inline or self.frame.busy or not self.has_account_ledger:
@@ -1091,7 +1104,7 @@ class Ledger(wx.Panel):
     def focus_quick(self):
         if self.quick and self.has_account_ledger and not self.inline and not self.frame.busy:
             self.quick.refresh_date()
-            self.quick.focus_payee()
+            self.table.focus_editor(self.quick)
 
     def is_current_editor(self, editor):
         return (
@@ -1130,7 +1143,7 @@ class Ledger(wx.Panel):
 
         if self.quick is draft:
             self.quick = None
-            self._select_editor(self.inline)
+            self.table.set_editors(None, self.inline)
 
         draft.Destroy()
 
@@ -1156,8 +1169,11 @@ class Ledger(wx.Panel):
         self.newest_button.Show(any(value is not None for value in self.displayed_page))
         self.older_button.Show(bool(self.older))
         rows = bool(self.table.ids)
-        self.table.Show(rows)
-        self.table.header.Show(rows)
+        show_register = rows or self.quick is not None
+        self.table.Show(show_register)
+        self.table.header.Show(show_register)
+        self.table_item.SetProportion(1 if rows else 0)
+        self.table.update_min_height()
         self.empty.Show(not rows)
         for control in (self.edit_button, self.more_button, self.delete_button):
             control.Show(rows)
@@ -1165,7 +1181,7 @@ class Ledger(wx.Panel):
         if not rows:
             filtered = self.displayed_filter != ("", "All")
             self.empty_text.SetLabel("No Matching Transactions" if filtered else "No Transactions Yet")
-            self.empty_hint.SetLabel("Use the entry form below to add a transaction.")
+            self.empty_hint.SetLabel("Fill in the entry row and press Enter.")
             self.empty_hint.Show(not (filtered or self.is_archived))
             self.clear_button.Show(filtered)
             self.empty_form.Show(not self.is_archived and not filtered)
@@ -1173,6 +1189,7 @@ class Ledger(wx.Panel):
 
         self.account_panel.Layout()
         self._fit_sidebar()
+        self.table.position_editors()
 
     def dashboard(self, response, action, requested):
         old_path = self.active_path
@@ -1269,7 +1286,7 @@ class Ledger(wx.Panel):
                 if not view_changed and old_path == self.active_path:
                     target = min(old_top, len(table["ids"]) - 1)
                 elif displayed_filter == ("", "All") and displayed_page == (None, None):
-                    target = len(table["ids"]) - 1
+                    target = len(table["ids"]) if self.quick else len(table["ids"]) - 1
                 else:
                     target = 0
 
@@ -1343,6 +1360,7 @@ class Ledger(wx.Panel):
     def set_busy(self, busy, *, filtering=False):
         self.search.Enable((not busy or filtering) and self.inline is None)
         available = not busy and self.inline is None
+        self.table.Enable(not busy)
         for control in (self.welcome_panel, self.sidebar, self.no_accounts, self.sidebar_toggle, self.import_button,
                 self.register_button, self.new_asset_button, self.equity_panel, *self.account_buttons):
             control.Enable(available)
@@ -1352,5 +1370,8 @@ class Ledger(wx.Panel):
         self._update_pagination()
         self._update_edit_buttons()
         self._equity_selected()
-        if editor := self.inline or self.quick:
-            editor.set_busy(busy)
+        if self.quick:
+            self.quick.set_busy(busy or self.inline is not None)
+
+        if self.inline:
+            self.inline.set_busy(busy)

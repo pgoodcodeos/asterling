@@ -6,6 +6,7 @@ from entry import amount_labels
 from ledger_layout import column_widths, transaction_lines
 
 AMOUNT_CELLS = ((0, 3), (0, 4), (1, 5))
+EDITOR_MIN_WIDTHS = (120, 64, 64, 64, 64, 64)
 
 
 def _blend(base, accent, proportion):
@@ -26,16 +27,22 @@ def _contrast(foreground, background):
 
 class TransactionList(wx.VListBox):
     def __init__(self, parent):
-        super().__init__(parent, style=wx.LB_MULTIPLE | wx.BORDER_SIMPLE, name="Transactions")
+        super().__init__(parent, style=wx.LB_MULTIPLE | wx.BORDER_SIMPLE | wx.CLIP_CHILDREN, name="Transactions")
         self.ids = []
+        self._row_indices = {}
         self.lines = []
         self.voided = set()
         self.saved = None
+        self.quick = self.inline = None
+        self._editor_line_height = 0
         self.headers = ("Date", "Payee / Category", "Labels", *amount_labels(False), "Balance")
         self.widths = []
         self._measurement_key = None
         self._layout_key = None
         self._measurement_values = self._column_values()
+        self._draft_balance = ""
+        self._editor_viewport = None
+        self._layout_pending = self._resize_pending = False
         self.header = wx.Panel(parent)
         self.headings = []
         for index, title in enumerate(self.headers):
@@ -52,8 +59,9 @@ class TransactionList(wx.VListBox):
         self.Bind(wx.EVT_SYS_COLOUR_CHANGED, self._system_colors)
         self.Bind(wx.EVT_MOTION, self._hover)
         self.Bind(wx.EVT_LEAVE_WINDOW, self._leave)
-        self.Bind(wx.EVT_SCROLLWIN, self._leave)
-        self.Bind(wx.EVT_MOUSEWHEEL, self._leave)
+        self.Bind(wx.EVT_SCROLLWIN, self._scroll)
+        self.Bind(wx.EVT_MOUSEWHEEL, self._scroll)
+        self.Bind(wx.EVT_PAINT, self._paint)
         if hasattr(wx, "Accessible"):
             from transaction_accessibility import TransactionAccessibility
 
@@ -81,6 +89,10 @@ class TransactionList(wx.VListBox):
         for heading in self.headings:
             heading.SetForegroundColour(self.foreground)
 
+        for editor in (self.quick, self.inline):
+            if editor:
+                editor.SetBackgroundColour(self.saved_background)
+
     def _readable(self, color, *backgrounds):
         return color if all(_contrast(color, background) >= 4.5 for background in backgrounds) else self.foreground
 
@@ -91,11 +103,51 @@ class TransactionList(wx.VListBox):
         event.Skip()
 
     def _line_height(self):
-        return max(self.FromDIP(24), self.GetCharHeight() + self.FromDIP(8))
+        return max(self.FromDIP(26), self.GetCharHeight() + self.FromDIP(10), self._editor_line_height)
+
+    def _measure_editor_height(self):
+        self._editor_line_height = max((editor.minimum_line_height()
+            for editor in (self.quick, self.inline) if editor), default=0)
+
+    def update_min_height(self):
+        height = self._line_height() * 2 + self.FromDIP(2) if self.quick and not self.ids else -1
+        if self.GetMinSize().height != height:
+            self.SetMinSize((-1, height))
+            if self.GetParent().GetSizer():
+                self.GetParent().Layout()
 
     def _size(self, event):
         self._leave(event)
-        wx.CallAfter(self._resize_columns)
+        self.queue_layout(resize=True)
+
+    def _scroll(self, event):
+        self._leave(event)
+        self.queue_layout()
+
+    def _viewport_key(self):
+        return self.GetVisibleRowsBegin(), self.GetVisibleRowsEnd(), tuple(self.GetClientSize())
+
+    def _paint(self, event):
+        event.Skip()
+        if self._viewport_key() != self._editor_viewport:
+            self.queue_layout()
+
+    def queue_layout(self, *, resize=False):
+        self._resize_pending |= resize
+        if not self._layout_pending:
+            self._layout_pending = True
+            wx.CallAfter(self._flush_layout)
+
+    def _flush_layout(self):
+        if not self or self.IsBeingDeleted():
+            return
+
+        resize = self._resize_pending
+        self._layout_pending = self._resize_pending = False
+        if resize:
+            self._resize_columns()
+        else:
+            self.position_editors()
 
     def _dpi_changed(self, event):
         event.Skip()
@@ -103,6 +155,7 @@ class TransactionList(wx.VListBox):
 
     def _refresh_dpi(self):
         if self and not self.IsBeingDeleted():
+            self._measure_editor_height()
             self.RefreshAll()
             self._resize_columns()
 
@@ -117,15 +170,18 @@ class TransactionList(wx.VListBox):
             return
 
         font_key = (tuple(self.GetDPI()), self.GetFont().GetNativeFontInfoDesc(), self.headers)
-        key = (font_key, self._measurement_values)
+        key = (font_key, self._measurement_values, self._draft_balance)
         if key != self._measurement_key:
             padding = self.FromDIP(12)
             dates, amounts = self._measurement_values
             date_width = max(self.GetTextExtent(value).width for value in dates)
-            widths = [max(self.FromDIP(88), date_width + padding), 0, 0]
+            widths = [max(self.FromDIP(120), date_width + padding), 0, 0]
             example_width = self.GetTextExtent("-$0,000.00").width
             for column, values in enumerate(amounts, start=3):
                 text_width = max((self.GetTextExtent(value).width for value in values), default=0)
+                if column == 5 and self._draft_balance:
+                    text_width = max(text_width, self.GetTextExtent(self._draft_balance).width)
+
                 header_width = self.headings[column].GetTextExtent(self.headers[column]).width
                 widths.append(max(self.FromDIP(85), header_width + padding,
                     example_width + padding, text_width + padding))
@@ -133,18 +189,21 @@ class TransactionList(wx.VListBox):
             self._base_widths = widths
             self._measurement_key = key
 
-        widths = column_widths(self._base_widths, self.GetClientSize().width)
+        minimums = [self.FromDIP(value) for value in EDITOR_MIN_WIDTHS] if self.quick or self.inline else None
+        widths = column_widths(self._base_widths, self.GetClientSize().width, minimums)
         height = self._line_height()
+        self.update_min_height()
         layout_key = (font_key, tuple(widths), height)
         if layout_key == self._layout_key:
+            self.position_editors()
             return
 
         self._layout_key = layout_key
         self.widths = widths
         if self.header.GetMinSize().height != height:
             self.header.SetMinSize((-1, height))
-            if self.GetParent().GetSizer() is not None:
-                self.GetParent().Layout()
+            if self.header.GetParent().GetSizer() is not None:
+                self.header.GetParent().Layout()
 
         x = self.FromDIP(1)
         inset = self.FromDIP(6)
@@ -155,11 +214,109 @@ class TransactionList(wx.VListBox):
 
         self.header.Refresh()
         self.Refresh()
+        self.position_editors()
+
+    def editor_index(self, editor):
+        if editor is None:
+            return wx.NOT_FOUND
+
+        if editor is self.quick:
+            return len(self.ids)
+
+        if editor is self.inline:
+            return self.row_index(editor.edit["id"])
+
+        return wx.NOT_FOUND
+
+    def row_index(self, identity):
+        return self._row_indices.get(identity, wx.NOT_FOUND)
+
+    def _sync_item_count(self):
+        count = len(self.ids) + bool(self.quick)
+        if self.GetItemCount() != count:
+            self.SetItemCount(count)
+
+    def set_editors(self, quick, inline):
+        balance = quick.balance.GetLabel() if quick else ""
+        if (self.quick, self.inline) == (quick, inline):
+            if balance != self._draft_balance:
+                self._draft_balance = balance
+                self.queue_layout(resize=True)
+
+            return
+
+        for editor in (self.quick, self.inline):
+            if editor and editor not in (quick, inline):
+                editor.Hide()
+
+        self.quick, self.inline = quick, inline
+        self._draft_balance = balance
+        for editor in (quick, inline):
+            if editor:
+                editor.SetBackgroundColour(self.saved_background)
+
+        old_height = self._line_height()
+        self._measure_editor_height()
+        if old_height != self._line_height():
+            self.RefreshAll()
+
+        self._sync_item_count()
+        self.position_editors()
+        self.Refresh()
+        self.queue_layout(resize=True)
+
+    def position_editors(self):
+        if not self or self.IsBeingDeleted() or not self.widths:
+            return
+
+        # Place native controls inside the register's clipping viewport.
+        # The virtual list retains its normal scroll and selection behavior.
+        viewport = self.GetClientRect()
+        shown = self.IsShownOnScreen()
+        if self.inline and shown:
+            index = self.editor_index(self.inline)
+            if index != wx.NOT_FOUND and viewport.height >= self._line_height() * 2:
+                rect = self.GetItemRect(index)
+                if rect.IsEmpty() or not viewport.Contains(rect):
+                    super().ScrollToRow(index)
+
+        self._editor_viewport = self._viewport_key()
+        first, last, _size = self._editor_viewport
+        for editor in (self.quick, self.inline):
+            if not editor:
+                continue
+
+            index = self.editor_index(editor)
+            rect = self.GetItemRect(index) if shown and first <= index < last else wx.Rect()
+            visible = not rect.IsEmpty() and rect.Intersects(viewport)
+            if visible:
+                if editor.GetRect() != rect:
+                    editor.SetSize(rect)
+
+                editor.layout_columns(self.widths, rect.height // 2)
+                if not editor.IsShown():
+                    editor.Show()
+                    editor.Raise()
+            elif editor.IsShown():
+                editor.Hide()
+
+    def focus_editor(self, editor):
+        index = self.editor_index(editor)
+        if index != wx.NOT_FOUND:
+            self.EnsureVisible(index)
+            if editor.IsShownOnScreen() and editor.IsEnabled():
+                editor.focus_payee()
 
     def OnMeasureItem(self, _index):
         return self._line_height() * 2
 
     def OnDrawBackground(self, dc, rect, index):
+        if index == self.editor_index(self.quick) or index == self.editor_index(self.inline):
+            dc.SetPen(wx.TRANSPARENT_PEN)
+            dc.SetBrush(wx.Brush(self.saved_background))
+            dc.DrawRectangle(rect)
+            return
+
         if index >= len(self.ids):
             return
 
@@ -176,7 +333,7 @@ class TransactionList(wx.VListBox):
         super().OnDrawBackground(dc, rect, index)
 
     def OnDrawItem(self, dc, rect, index):
-        if not self.widths or index >= len(self.lines):
+        if not self.widths or index >= len(self.lines) or index == self.editor_index(self.inline):
             return
 
         selected = self.IsSelected(index)
@@ -258,7 +415,8 @@ class TransactionList(wx.VListBox):
         if not hasattr(wx, "Accessible") or not self or self.IsBeingDeleted() or not self.HasFocus():
             return
 
-        self._notify_accessibility(wx.ACC_EVENT_OBJECT_FOCUS, self.current_index() + 1)
+        current = self.current_index()
+        self._notify_accessibility(wx.ACC_EVENT_OBJECT_FOCUS, current + 1 if 0 <= current < len(self.ids) else 0)
 
     def _accessibility_focus_changed(self, event):
         event.Skip()
@@ -280,6 +438,20 @@ class TransactionList(wx.VListBox):
 
     def selected_ids(self):
         return [self.ids[index] for index in self.selected_indices() if index < len(self.ids)]
+
+    def normalize_draft_selection(self):
+        index = self.editor_index(self.quick)
+        if index == wx.NOT_FOUND or not self.IsSelected(index):
+            return False
+
+        super().Select(index, False)
+        current = self.current_index()
+        if current == index and hasattr(self, "SetCurrent"):
+            selected = self.selected_indices()
+            self.SetCurrent(selected[-1] if selected else wx.NOT_FOUND)
+            return not selected
+
+        return False
 
     def Select(self, index, select=True):
         was_selected = self.IsSelected(index)
@@ -321,6 +493,7 @@ class TransactionList(wx.VListBox):
         self.Freeze()
         try:
             self.ids = list(payload["ids"])
+            self._row_indices = {identity: index for index, identity in enumerate(self.ids)}
             self.lines = [transaction_lines(row, detail) for row, detail in zip(payload["rows"], payload["details"])]
             self._measurement_values = self._column_values()
             self.voided = {index for index, detail in enumerate(payload["details"]) if detail["state"] == "voided"}
@@ -330,8 +503,7 @@ class TransactionList(wx.VListBox):
                     heading.SetLabel(title)
 
             self.SetToolTip("")
-            if self.GetItemCount() != len(self.ids):
-                self.SetItemCount(len(self.ids))
+            self._sync_item_count()
 
             selected = set(selected)
             indices = [index for index, identity in enumerate(self.ids) if identity in selected]
@@ -339,7 +511,7 @@ class TransactionList(wx.VListBox):
             self.replace_selection(indices, notify=False)
 
             if hasattr(self, "SetCurrent"):
-                target = self.ids.index(current_id) if current_id in self.ids else next(iter(indices), wx.NOT_FOUND)
+                target = self._row_indices.get(current_id, next(iter(indices), wx.NOT_FOUND))
                 if self.GetCurrent() != target:
                     self.SetCurrent(target)
 
@@ -353,21 +525,28 @@ class TransactionList(wx.VListBox):
             self.notify_accessibility_selection()
 
         # The scrollbar can alter the available width after the count changes.
-        wx.CallAfter(self._resize_columns)
+        self.queue_layout(resize=True)
 
     def GetTopItem(self):
         return self.GetVisibleRowsBegin()
+
+    def ScrollToRow(self, index):
+        result = super().ScrollToRow(index)
+        self.position_editors()
+        return result
 
     def EnsureVisible(self, index):
         rect = self.GetItemRect(index)
         if rect.IsEmpty() or rect.bottom >= self.GetClientSize().height:
             self.ScrollToRow(index)
+        else:
+            self.position_editors()
 
     def focus_transaction(self, identity, *, focus=False):
-        if identity not in self.ids:
+        index = self.row_index(identity)
+        if index == wx.NOT_FOUND:
             return
 
-        index = self.ids.index(identity)
         self.EnsureVisible(index)
         if focus:
             if hasattr(self, "SetCurrent"):

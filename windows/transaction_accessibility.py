@@ -9,6 +9,14 @@ class TransactionAccessibility(wx.Accessible):
     def _valid(self, child_id):
         return 0 <= child_id <= self.GetWindow().GetItemCount()
 
+    def _draft(self, child_id):
+        register = self.GetWindow()
+        return register.quick is not None and child_id == len(register.ids) + 1
+
+    def _editing(self, child_id):
+        register = self.GetWindow()
+        return child_id > 0 and register.inline is not None and child_id == register.editor_index(register.inline) + 1
+
     def GetChildCount(self):
         return wx.ACC_OK, self.GetWindow().GetItemCount()
 
@@ -27,6 +35,9 @@ class TransactionAccessibility(wx.Accessible):
         register = self.GetWindow()
         if not child_id:
             return wx.ACC_OK, register.GetName()
+
+        if self._draft(child_id):
+            return wx.ACC_OK, "New transaction entry"
 
         first, second = register.lines[child_id - 1]
         parts = (first[0], first[1], second[1], f"Labels: {second[2]}" if second[2] else "",
@@ -50,9 +61,16 @@ class TransactionAccessibility(wx.Accessible):
                 state |= wx.ACC_STATE_SYSTEM_FOCUSED
         else:
             index = child_id - 1
-            state |= wx.ACC_STATE_SYSTEM_SELECTABLE
-            if register.IsSelected(index):
-                state |= wx.ACC_STATE_SYSTEM_SELECTED
+            if self._draft(child_id):
+                if not register.quick.IsEnabled():
+                    state |= wx.ACC_STATE_SYSTEM_UNAVAILABLE
+            else:
+                state |= wx.ACC_STATE_SYSTEM_SELECTABLE
+                if register.IsSelected(index):
+                    state |= wx.ACC_STATE_SYSTEM_SELECTED
+
+                if register.inline and index != register.editor_index(register.inline):
+                    state |= wx.ACC_STATE_SYSTEM_UNAVAILABLE
 
             if register.HasFocus() and register.IsCurrent(index):
                 state |= wx.ACC_STATE_SYSTEM_FOCUSED
@@ -78,7 +96,8 @@ class TransactionAccessibility(wx.Accessible):
         return wx.ACC_OK, rect
 
     def GetSelections(self):
-        selected = [index + 1 for index in self.GetWindow().selected_indices()]
+        register = self.GetWindow()
+        selected = [index + 1 for index in register.selected_indices() if index < len(register.ids)]
         # wxPython 4.4 maps a Python list to an unsupported variant in the
         # native MSAA selection getter. Multiple selections remain discoverable
         # through each item's selected state, and the single-item path works.
@@ -88,7 +107,16 @@ class TransactionAccessibility(wx.Accessible):
         return wx.ACC_OK, selected[0] if selected else None
 
     def GetDefaultAction(self, child_id):
-        return (wx.ACC_OK if self._valid(child_id) else wx.ACC_INVALID_ARG), "Select" if child_id else ""
+        if not self._valid(child_id):
+            return wx.ACC_INVALID_ARG, ""
+
+        if self._draft(child_id):
+            return wx.ACC_OK, "Enter transaction"
+
+        if self._editing(child_id):
+            return wx.ACC_OK, "Continue editing"
+
+        return wx.ACC_OK, "Select" if child_id else ""
 
     def DoDefaultAction(self, child_id):
         if not self._valid(child_id):
@@ -96,6 +124,9 @@ class TransactionAccessibility(wx.Accessible):
 
         if not child_id:
             return wx.ACC_NOT_SUPPORTED
+
+        if self._draft(child_id) or self._editing(child_id):
+            return self.Select(child_id, wx.ACC_SEL_TAKEFOCUS)
 
         return self.Select(child_id, wx.ACC_SEL_TAKESELECTION | wx.ACC_SEL_TAKEFOCUS)
 
@@ -117,7 +148,7 @@ class TransactionAccessibility(wx.Accessible):
             return wx.ACC_FALSE, 0, None
 
         index = register.current_index()
-        if 0 <= index < register.GetItemCount():
+        if 0 <= index < len(register.ids):
             return wx.ACC_OK, index + 1, None
 
         return wx.ACC_OK, 0, self
@@ -128,9 +159,9 @@ class TransactionAccessibility(wx.Accessible):
 
         count = self.GetWindow().GetItemCount()
         if direction == wx.NAVDIR_FIRSTCHILD:
-            target = 1 if count else None
+            target = 1 if count and not from_id else None
         elif direction == wx.NAVDIR_LASTCHILD:
-            target = count if count else None
+            target = count if count and not from_id else None
         elif direction in (wx.NAVDIR_NEXT, wx.NAVDIR_DOWN):
             target = from_id + 1 if 0 < from_id < count else None
         elif direction in (wx.NAVDIR_PREVIOUS, wx.NAVDIR_UP):
@@ -162,10 +193,28 @@ class TransactionAccessibility(wx.Accessible):
 
         if not child_id:
             if select_flags == wx.ACC_SEL_TAKEFOCUS:
-                register.SetFocus()
+                if register.inline:
+                    register.focus_editor(register.inline)
+                else:
+                    register.SetFocus()
+
                 return wx.ACC_OK
 
             return wx.ACC_NOT_SUPPORTED if select_flags else wx.ACC_OK
+
+        if self._draft(child_id):
+            if register.quick.IsEnabled() and select_flags == wx.ACC_SEL_TAKEFOCUS:
+                register.focus_editor(register.quick)
+                return wx.ACC_OK
+
+            return wx.ACC_NOT_SUPPORTED
+
+        if register.inline:
+            if self._editing(child_id) and select_flags == wx.ACC_SEL_TAKEFOCUS:
+                register.focus_editor(register.inline)
+                return wx.ACC_OK
+
+            return wx.ACC_NOT_SUPPORTED
 
         index = child_id - 1
         if select_flags & wx.ACC_SEL_TAKESELECTION:

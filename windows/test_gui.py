@@ -1,12 +1,14 @@
 """Native Windows GUI integration checks for the wxPython desktop app."""
 
+import ctypes
 import sqlite3
 import time
 import unittest
 from contextlib import closing
+from ctypes import wintypes
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import wx
 
@@ -110,7 +112,7 @@ class MainFrameTests(unittest.TestCase):
         self.record_deposit()
         register = self.frame.ledger.table
         self.pump()
-        self.assertEqual(register.GetItemCount(), 1)
+        self.assertEqual(register.GetItemCount(), 2)
         first, second = register.lines[0]
         self.assertEqual(first, ("2026-11-20", "GUI Test Customer", "", "", "$25.00", ""))
         self.assertEqual(second[1:3], ("Income", ""))
@@ -120,6 +122,154 @@ class MainFrameTests(unittest.TestCase):
         self.assertEqual(self.frame.selected, register.ids)
         self.assertTrue(self.menu_item("ledger.edit_transaction").IsEnabled())
 
+    def assert_editor_row(self, editor, index):
+        register = self.frame.ledger.table
+        self.pump(lambda: editor.IsShown())
+        row = register.GetItemRect(index)
+        origin = register.ClientToScreen(row.GetPosition())
+        self.assertEqual(editor.GetScreenRect(), wx.Rect(origin, row.GetSize()))
+        self.assertEqual(editor.GetParent(), register)
+        self.assertEqual(editor.GetSize().height, 2 * register._line_height())
+        self.assertEqual(editor.fields["payee"].GetPosition().x,
+            register.widths[0] + editor.FromDIP(3))
+        self.assertEqual(editor.fields["category"].GetPosition().x,
+            register.widths[0] + editor.FromDIP(3))
+
+    def test_editor_rows_share_the_ledger_and_edit_in_place(self):
+        self.open_book()
+        self.create_account_from_form()
+        ledger = self.frame.ledger
+        register = ledger.table
+        self.assertEqual(register.GetItemCount(), 1)
+        self.assert_editor_row(ledger.quick, 0)
+        self.assertEqual(ledger.quick.balance.GetLabel(), "$50.00")
+        # An unchanged editor sync should not rescan the ledger. A changed
+        # opening balance must still invalidate the amount measurement.
+        with patch.object(register, "_column_values", wraps=register._column_values) as measure:
+            register.set_editors(ledger.quick, None)
+            measure.assert_not_called()
+            previous_width = register._base_widths[5]
+            ledger.quick.balance.SetLabel("$99,999,999,999,999.99")
+            register.set_editors(ledger.quick, None)
+            self.pump(lambda: register._base_widths[5] > previous_width)
+            measure.assert_not_called()
+
+        ledger._choose_editor()
+        self.pump(lambda: register._base_widths[5] == previous_width)
+        self.record_deposit()
+        for payee in ("Second", "Third"):
+            self.request("ledger.new_transaction", {"date": "2026-11-21", "payee": payee, "credit": "1.00",
+                "category": "Income"}, {"quick": True})
+
+        ledger.focus_quick()
+        self.assert_editor_row(ledger.quick, 3)
+
+        self.assertEqual(ledger.quick.balance.GetLabel(), "$77.00")
+        identity = register.ids[1]
+        ledger.edit_transaction(identity)
+        self.pump(lambda: not self.frame.busy and ledger.inline is not None)
+        self.assert_editor_row(ledger.inline, 1)
+        self.assertEqual(ledger.inline.balance.GetLabel(), "$76.00")
+        self.assertFalse(ledger.quick.IsEnabled())
+        self.assertTrue(ledger.inline.IsEnabled())
+        self.assertEqual(register.GetItemCount(), 4)
+        if hasattr(wx, "Accessible"):
+            accessible = register.GetAccessible()
+            self.assertEqual(accessible.GetDefaultAction(2), (wx.ACC_OK, "Continue editing"))
+            self.assertEqual(accessible.DoDefaultAction(2), wx.ACC_OK)
+            self.assertEqual(accessible.DoDefaultAction(1), wx.ACC_NOT_SUPPORTED)
+            self.assertEqual(accessible.DoDefaultAction(4), wx.ACC_NOT_SUPPORTED)
+
+        # A programmatic selection or accessibility request must not move the
+        # active transaction while editing.
+        register.Select(0)
+        self.assertEqual(register.selected_ids(), [identity])
+        if hasattr(register, "SetCurrent"):
+            self.assertEqual(register.current_index(), 1)
+
+        self.frame.SetSize(self.frame.GetMinSize())
+        self.pump()
+        self.assert_editor_row(ledger.inline, 1)
+        for editor in (ledger.quick, ledger.inline):
+            for control in editor.fields.values():
+                self.assertGreaterEqual(control.GetSize().height, control.GetBestSize().height)
+
+        ledger.cancel_edit()
+        self.pump(lambda: ledger.inline is None)
+        self.assertTrue(ledger.quick.IsEnabled())
+        ledger.focus_quick()
+        self.assert_editor_row(ledger.quick, 3)
+
+    def test_inline_tab_navigation_skips_disabled_and_hidden_controls(self):
+        self.open_book()
+        self.create_account_from_form()
+        self.record_deposit()
+        ledger = self.frame.ledger
+        ledger.edit_transaction(ledger.table.ids[0])
+        self.pump(lambda: not self.frame.busy and ledger.inline is not None)
+        editor = ledger.inline
+
+        def next_control(current, expected, *, backward=False):
+            event = Mock(spec=["GetKeyCode", "ShiftDown", "ControlDown", "AltDown", "Skip"])
+            event.GetKeyCode.return_value = wx.WXK_TAB
+            event.ShiftDown.return_value = backward
+            event.ControlDown.return_value = event.AltDown.return_value = False
+            with patch.object(wx.Window, "FindFocus", return_value=current), patch.object(expected, "SetFocus") as focus:
+                editor._key(event)
+                focus.assert_called_once()
+                event.Skip.assert_not_called()
+
+        next_control(editor.fields["payee"], editor.fields["debit"])
+        next_control(editor.fields["debit"], editor.fields["payee"], backward=True)
+        next_control(editor.fields["labels"], editor.fields["memo"])
+        next_control(editor.fields["memo"], editor.fields["date"])
+
+        # Use the real Windows message loop as well. wx.Yield() alone does not
+        # dispatch native keyboard messages. Target only this test's controls.
+        post = ctypes.windll.user32.PostMessageW
+        post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        post.restype = wintypes.BOOL
+        steps = iter((
+            (wx.WXK_TAB, 15, lambda: wx.Window.FindFocus() == editor.fields["debit"]),
+            (wx.WXK_TAB, 15, lambda: wx.Window.FindFocus() == editor.fields["credit"]),
+            (wx.WXK_ESCAPE, 1, lambda: ledger.inline is None),
+        ))
+        errors = []
+
+        def send():
+            try:
+                key, scan, done = next(steps)
+                focused = wx.Window.FindFocus()
+                self.assertIn(focused, editor.fields.values())
+                handle = focused.GetHandle()
+                self.assertTrue(post(handle, 0x0100, key, (scan << 16) | 1))
+                self.assertTrue(post(handle, 0x0101, key, (scan << 16) | 0xc0000001))
+                wx.CallLater(20, verify, done, time.monotonic() + 2)
+            except StopIteration:
+                self.app.ExitMainLoop()
+            except Exception as exc:
+                errors.append(exc)
+                self.app.ExitMainLoop()
+
+        def verify(done, deadline):
+            try:
+                if done():
+                    send()
+                elif time.monotonic() < deadline:
+                    wx.CallLater(20, verify, done, deadline)
+                else:
+                    self.fail("Native keyboard input did not reach the inline editor.")
+            except Exception as exc:
+                errors.append(exc)
+                self.app.ExitMainLoop()
+
+        ledger.table.focus_editor(editor)
+        self.assertEqual(wx.Window.FindFocus(), editor.fields["payee"])
+        wx.CallAfter(send)
+        self.app.MainLoop()
+        if errors:
+            raise errors[0]
+
     @unittest.skipUnless(hasattr(wx, "Accessible"), "Microsoft Active Accessibility is not available")
     def test_two_line_transaction_exposes_one_accessible_item(self):
         self.open_book()
@@ -128,7 +278,10 @@ class MainFrameTests(unittest.TestCase):
         register = self.frame.ledger.table
         accessible = register.GetAccessible()
         self.assertIsNotNone(accessible)
-        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 1))
+        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 2))
+        self.assertEqual(accessible.GetName(2), (wx.ACC_OK, "New transaction entry"))
+        self.assertEqual(accessible.GetDefaultAction(2), (wx.ACC_OK, "Enter transaction"))
+        self.assertEqual(accessible.DoDefaultAction(2), wx.ACC_OK)
         self.assertEqual(accessible.GetRole(0), (wx.ACC_OK, wx.ROLE_SYSTEM_LIST))
         self.assertEqual(accessible.GetName(0), (wx.ACC_OK, register.GetName()))
         self.assertEqual(accessible.GetChild(0), (wx.ACC_INVALID_ARG, None))
@@ -138,10 +291,12 @@ class MainFrameTests(unittest.TestCase):
             self.assertEqual(accessible.GetFocus(), (wx.ACC_FALSE, 0, None))
 
         self.assertEqual(accessible.Navigate(wx.NAVDIR_FIRSTCHILD, 0), (wx.ACC_OK, 1, None))
-        self.assertEqual(accessible.Navigate(wx.NAVDIR_LASTCHILD, 0), (wx.ACC_OK, 1, None))
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_LASTCHILD, 0), (wx.ACC_OK, 2, None))
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_FIRSTCHILD, 2)[0], wx.ACC_FAIL)
         self.assertEqual(accessible.Navigate(wx.NAVDIR_LEFT, 1)[0], wx.ACC_NOT_IMPLEMENTED)
-        self.assertEqual(accessible.Navigate(wx.NAVDIR_NEXT, 1)[0], wx.ACC_FAIL)
-        for invalid_child in (-1, 2):
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_NEXT, 1), (wx.ACC_OK, 2, None))
+        self.assertEqual(accessible.Navigate(wx.NAVDIR_NEXT, 2)[0], wx.ACC_FAIL)
+        for invalid_child in (-1, 3):
             self.assertEqual(accessible.GetRole(invalid_child)[0], wx.ACC_INVALID_ARG)
             self.assertEqual(accessible.GetName(invalid_child)[0], wx.ACC_INVALID_ARG)
             self.assertEqual(accessible.GetState(invalid_child)[0], wx.ACC_INVALID_ARG)
@@ -177,7 +332,7 @@ class MainFrameTests(unittest.TestCase):
 
         self.request("ledger.new_transaction", {"date": "2026-11-21", "payee": "Second", "credit": "1.00",
             "category": "Income"}, {"quick": True})
-        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 2))
+        self.assertEqual(accessible.GetChildCount(), (wx.ACC_OK, 3))
         for child in (1, 2):
             self.assertEqual(accessible.Select(child, wx.ACC_SEL_ADDSELECTION), wx.ACC_OK)
             self.assertTrue(accessible.GetState(child)[1] & wx.ACC_STATE_SYSTEM_SELECTED)
@@ -245,6 +400,10 @@ class MainFrameTests(unittest.TestCase):
             register.load(payload, selected)
             self.pump()
             self.assertEqual(register.selected_ids(), selected)
+            ledger.focus_quick()
+            self.assert_editor_row(ledger.quick, len(identities))
+            register.ScrollToRow(0)
+            self.pump(lambda: not ledger.quick.IsShown())
             register.focus_transaction(selected[2], focus=True)
             register.load(payload, selected, preserve_current=True)
             self.assertEqual(register.selected_ids(), selected)
@@ -255,6 +414,9 @@ class MainFrameTests(unittest.TestCase):
             reordered = {key: list(reversed(values)) for key, values in payload.items()}
             register.load(reordered, selected, preserve_current=True)
             self.assertEqual(register.selected_ids(), list(reversed(selected)))
+            self.assertEqual(register.row_index(identities[0]), len(identities) - 1)
+            self.assertEqual(register.row_index(identities[-1]), 0)
+            self.assertEqual(register.row_index(0), wx.NOT_FOUND)
             self.assertEqual(register.ids[register.current_index()], selected[2])
             self.assertEqual(events, [])
 
@@ -267,6 +429,14 @@ class MainFrameTests(unittest.TestCase):
             rows[0][4] = "$999,999,999,999.99"
             register.load(payload, [])
             self.assertGreater(register._base_widths[4], old_width)
+            self.frame.SetSize(self.frame.GetMinSize())
+            rows[0][3] = "$99,999,999,999,999,999.99"
+            rows[0][5] = "$99,999,999,999,999,999.99"
+            register.load(payload, [])
+            ledger.focus_quick()
+            self.pump()
+            for key in ("payee", "category", "labels"):
+                self.assertGreaterEqual(ledger.quick.fields[key].GetSize().width, ledger.quick.FromDIP(40))
 
     def test_inline_edit_undo_and_filter(self):
         self.open_book()

@@ -68,3 +68,16 @@ class TransactionLinesTests(unittest.TestCase):
         self.assertEqual(sum(result), 350)
         self.assertEqual(result[1:3], [0, 0])
         self.assertTrue(all(width > 0 for width in result[:1] + result[3:]))
+
+    def test_entry_minimums_preserve_all_fields_with_large_amounts(self):
+        base = [120, 0, 0, 190, 200, 210]
+        minimums = [120, 64, 64, 64, 64, 64]
+        for available in (440, 510, 850, 1000):
+            with self.subTest(available=available):
+                result = column_widths(base, available, minimums)
+                self.assertEqual(sum(result), available)
+                self.assertTrue(all(width >= minimum for width, minimum in zip(result, minimums)))
+
+        compressed = column_widths(base, 350, minimums)
+        self.assertEqual(sum(compressed), 350)
+        self.assertTrue(all(width > 0 for width in compressed))
