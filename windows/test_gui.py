@@ -14,6 +14,7 @@ import wx
 
 from asterling_finance.desktop.views import choice, field, form, table
 from app import MainFrame
+from transaction_list import _contrast, _editor_bands
 
 
 class MainFrameTests(unittest.TestCase):
@@ -135,6 +136,79 @@ class MainFrameTests(unittest.TestCase):
         self.assertEqual(editor.fields["category"].GetPosition().x,
             register.widths[0] + editor.FromDIP(3))
 
+        # The editable transaction is two continuous bands, not a set of
+        # bordered white boxes. Keep native controls and their keyboard behavior.
+        for key, control in editor.fields.items():
+            self.assertEqual(control.GetWindowStyleFlag() & wx.BORDER_MASK, wx.BORDER_NONE)
+            line = 0 if key in ("date", "payee", "debit", "credit") else 1
+            self.assertEqual(control.GetBackgroundColour(), register.editor_backgrounds[line])
+
+        self.assertEqual(editor.balance.GetBackgroundColour(), register.editor_backgrounds[1])
+
+    def test_flat_editor_controls_have_focus_and_accessible_names(self):
+        self.open_book()
+        self.create_account_from_form()
+        self.record_deposit()
+        ledger = self.frame.ledger
+        ledger.edit_transaction(ledger.table.ids[0])
+        self.pump(lambda: not self.frame.busy and ledger.inline is not None)
+        editor = ledger.inline
+        controls = ((editor.calendar, "Choose date"), (editor.submit_button, "Save transaction"),
+            (editor.cancel, "Cancel edit"), (editor.fields["payee"], "Payee"),
+            (editor.fields["labels"], "Labels (comma separated)"))
+        for control, name in controls:
+            with self.subTest(name=name):
+                control.SetFocus()
+                self.pump(lambda: wx.Window.FindFocus() == control)
+                self.assertEqual(editor.focused_control_rect(), control.GetRect())
+                if hasattr(wx, "Accessible"):
+                    self.assertEqual(control.GetAccessible().GetName(0), (wx.ACC_OK, name))
+
+        editor.set_account(True, ledger.categories)
+        if hasattr(wx, "Accessible"):
+            self.assertEqual(editor.fields["debit"].GetAccessible().GetName(0), (wx.ACC_OK, "Increase owed"))
+
+        # Applying a remembered label hides its button. Focus must land on
+        # the label input rather than an invisible button or the register.
+        editor.remembered = ["Remembered"]
+        editor._update_labels()
+        self.assertTrue(editor.apply_labels.IsShown())
+        self.assertEqual(editor.apply_labels.GetToolTipText(), "Apply Suggested Labels: Remembered")
+        with patch.object(editor.apply_labels, "SetToolTip", wraps=editor.apply_labels.SetToolTip) as tooltip:
+            editor._update_labels()
+            tooltip.assert_not_called()
+
+        editor.apply_labels.SetFocus()
+        self.pump(lambda: wx.Window.FindFocus() == editor.apply_labels)
+        self.assertEqual(editor.focused_control_rect(), editor.apply_labels.GetRect())
+        editor._apply_labels(None)
+        self.pump(lambda: wx.Window.FindFocus() == editor.fields["labels"])
+        self.assertFalse(editor.apply_labels.IsShown())
+        self.assertEqual(editor.fields["labels"].GetValue(), "Remembered")
+        with patch.object(editor.apply_labels, "SetToolTip", wraps=editor.apply_labels.SetToolTip) as tooltip:
+            editor._update_labels()
+            tooltip.assert_not_called()
+
+        editor.remembered.append("New label")
+        editor._update_labels()
+        self.assertTrue(editor.apply_labels.IsShown())
+        self.assertEqual(editor.apply_labels.GetToolTipText(), "Apply Suggested Labels: New label")
+
+    def test_editor_palette_preserves_system_contrast(self):
+        for background, foreground, highlight in ((wx.WHITE, wx.BLACK, wx.Colour(0, 120, 215)),
+                (wx.BLACK, wx.WHITE, wx.Colour(255, 255, 0))):
+            with self.subTest(background=background):
+                bands = _editor_bands(background, foreground, highlight, False)
+                self.assertNotEqual(*bands)
+                for color in bands:
+                    self.assertGreaterEqual(_contrast(foreground, color), 4.5)
+
+                self.assertEqual(_editor_bands(background, foreground, highlight, True), (background, background))
+
+        # A borderline readable custom theme must not get a lower contrast tint.
+        background, foreground = wx.Colour(255, 255, 255), wx.Colour(118, 118, 118)
+        self.assertEqual(_editor_bands(background, foreground, wx.BLACK, False), (background, background))
+
     def test_editor_rows_share_the_ledger_and_edit_in_place(self):
         self.open_book()
         self.create_account_from_form()
@@ -166,8 +240,14 @@ class MainFrameTests(unittest.TestCase):
 
         self.assertEqual(ledger.quick.balance.GetLabel(), "$77.00")
         identity = register.ids[1]
-        ledger.edit_transaction(identity)
-        self.pump(lambda: not self.frame.busy and ledger.inline is not None)
+        with patch.object(ledger.quick, "set_row_colors", wraps=ledger.quick.set_row_colors) as style:
+            ledger.edit_transaction(identity)
+            self.pump(lambda: not self.frame.busy and ledger.inline is not None)
+            style.assert_not_called()
+            # A theme refresh must still restyle the retained draft.
+            register._colors()
+            style.assert_called_once()
+
         self.assert_editor_row(ledger.inline, 1)
         self.assertEqual(ledger.inline.balance.GetLabel(), "$76.00")
         self.assertFalse(ledger.quick.IsEnabled())
@@ -194,8 +274,11 @@ class MainFrameTests(unittest.TestCase):
             for control in editor.fields.values():
                 self.assertGreaterEqual(control.GetSize().height, control.GetBestSize().height)
 
-        ledger.cancel_edit()
-        self.pump(lambda: ledger.inline is None)
+        with patch.object(ledger.quick, "set_row_colors", wraps=ledger.quick.set_row_colors) as style:
+            ledger.cancel_edit()
+            self.pump(lambda: ledger.inline is None)
+            style.assert_not_called()
+
         self.assertTrue(ledger.quick.IsEnabled())
         ledger.focus_quick()
         self.assert_editor_row(ledger.quick, 3)

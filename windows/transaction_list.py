@@ -1,12 +1,21 @@
 """Virtual, two-line transaction register with one selection item per transaction."""
 
+import ctypes
+from ctypes import wintypes
+
 import wx
 
-from entry import amount_labels
+from entry import amount_labels, draw_row_bands
 from ledger_layout import column_widths, transaction_lines
 
 AMOUNT_CELLS = ((0, 3), (0, 4), (1, 5))
 EDITOR_MIN_WIDTHS = (120, 64, 64, 64, 64, 64)
+SPI_GETHIGHCONTRAST = 0x0042
+HCF_HIGHCONTRASTON = 0x00000001
+
+
+class _HighContrast(ctypes.Structure):
+    _fields_ = (("size", wintypes.UINT), ("flags", wintypes.DWORD), ("scheme", wintypes.LPWSTR))
 
 
 def _blend(base, accent, proportion):
@@ -23,6 +32,28 @@ def _contrast(foreground, background):
 
     low, high = sorted((luminance(foreground), luminance(background)))
     return (high + 0.05) / (low + 0.05)
+
+
+def _high_contrast():
+    if wx.Platform != "__WXMSW__":
+        return False
+
+    settings = _HighContrast()
+    settings.size = ctypes.sizeof(settings)
+    # SPI_GETHIGHCONTRAST reads, but does not change, the user's contrast theme.
+    return bool(ctypes.windll.user32.SystemParametersInfoW(SPI_GETHIGHCONTRAST, settings.size,
+        ctypes.byref(settings), 0) and settings.flags & HCF_HIGHCONTRASTON)
+
+
+def _editor_bands(background, foreground, highlight, high_contrast):
+    if high_contrast:
+        # Do not blend custom shades into the user's explicit system colors.
+        return background, background
+
+    # A custom theme can already be close to the minimum text contrast. Do
+    # not let tinting the row make foreground text less readable.
+    colors = tuple(_blend(background, highlight, opacity) for opacity in (0.08, 0.13))
+    return colors if all(_contrast(foreground, tint) >= 4.5 for tint in colors) else (background, background)
 
 
 class TransactionList(wx.VListBox):
@@ -77,6 +108,10 @@ class TransactionList(wx.VListBox):
         self.divider = _blend(self.background, self.foreground, 0.14)
         self.secondary_background = _blend(self.background, self.foreground, 0.035)
         self.saved_background = _blend(self.background, self.highlight, 0.18)
+        self.editor_backgrounds = _editor_bands(self.background, self.foreground, self.highlight, _high_contrast())
+        self.editor_accent = self._readable(wx.SystemSettings.GetColour(wx.SYS_COLOUR_HOTLIGHT), *self.editor_backgrounds)
+        self.editor_rule = (self.editor_accent if self.editor_backgrounds[0] == self.editor_backgrounds[1]
+            else _blend(self.background, self.highlight, 0.45))
         self.debit_color = wx.Colour(175, 32, 32) if sum(self.background.Get()[:3]) > 382 else wx.Colour(255, 130, 130)
         self.secondary = self._readable(self.secondary, self.background, self.secondary_background)
         self.debit_color = self._readable(self.debit_color, self.background)
@@ -91,7 +126,10 @@ class TransactionList(wx.VListBox):
 
         for editor in (self.quick, self.inline):
             if editor:
-                editor.SetBackgroundColour(self.saved_background)
+                self._style_editor(editor)
+
+    def _style_editor(self, editor):
+        editor.set_row_colors(self.editor_backgrounds, self.foreground, self.editor_accent, self.editor_rule)
 
     def _readable(self, color, *backgrounds):
         return color if all(_contrast(color, background) >= 4.5 for background in backgrounds) else self.foreground
@@ -237,23 +275,26 @@ class TransactionList(wx.VListBox):
             self.SetItemCount(count)
 
     def set_editors(self, quick, inline):
+        previous = (self.quick, self.inline)
         balance = quick.balance.GetLabel() if quick else ""
-        if (self.quick, self.inline) == (quick, inline):
+        if previous == (quick, inline):
             if balance != self._draft_balance:
                 self._draft_balance = balance
                 self.queue_layout(resize=True)
 
             return
 
-        for editor in (self.quick, self.inline):
+        for editor in previous:
             if editor and editor not in (quick, inline):
                 editor.Hide()
 
         self.quick, self.inline = quick, inline
         self._draft_balance = balance
         for editor in (quick, inline):
-            if editor:
-                editor.SetBackgroundColour(self.saved_background)
+            # Retained controls already have the current palette. System color
+            # changes restyle both active editors through _colors().
+            if editor and editor not in previous:
+                self._style_editor(editor)
 
         old_height = self._line_height()
         self._measure_editor_height()
@@ -312,9 +353,7 @@ class TransactionList(wx.VListBox):
 
     def OnDrawBackground(self, dc, rect, index):
         if index == self.editor_index(self.quick) or index == self.editor_index(self.inline):
-            dc.SetPen(wx.TRANSPARENT_PEN)
-            dc.SetBrush(wx.Brush(self.saved_background))
-            dc.DrawRectangle(rect)
+            draw_row_bands(dc, rect, self.editor_backgrounds, self.editor_rule)
             return
 
         if index >= len(self.ids):

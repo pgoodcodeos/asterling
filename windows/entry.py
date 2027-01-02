@@ -6,6 +6,7 @@ import wx.adv
 AMOUNT_FIELDS = ("debit", "credit")
 CLASSIFICATION_FIELDS = ("payee", *AMOUNT_FIELDS)
 SUGGESTED_FIELDS = ("category", "labels")
+BUTTON_STYLE = wx.BU_EXACTFIT | wx.WANTS_CHARS | wx.BORDER_NONE
 
 
 def amount_labels(liability):
@@ -14,6 +15,18 @@ def amount_labels(liability):
 
 def label_names(text):
     return [name for part in text.split(",") if (name := part.strip())]
+
+
+def draw_row_bands(dc, rect, backgrounds, rule):
+    line_height = rect.height // 2
+    dc.SetPen(wx.TRANSPARENT_PEN)
+    for line, color in enumerate(backgrounds):
+        dc.SetBrush(wx.Brush(color))
+        dc.DrawRectangle(rect.x, rect.y + line * line_height, rect.width,
+            line_height if line == 0 else rect.height - line_height)
+
+    dc.SetPen(wx.Pen(rule))
+    dc.DrawLine(rect.x, rect.bottom, rect.right + 1, rect.bottom)
 
 
 class EntryForm(wx.Panel):
@@ -30,28 +43,30 @@ class EntryForm(wx.Panel):
         self.categories = ()
         self.busy = False
         self._geometry = None
+        self._backgrounds = None
         self.SetName("Edit transaction" if edit else "New transaction")
 
         self._field("date", "Date", hint="YYYY-MM-DD")
-        self.calendar = wx.Button(self, label="…", style=wx.BU_EXACTFIT | wx.WANTS_CHARS, name="Choose date")
+        self.calendar = wx.Button(self, label="▾", style=BUTTON_STYLE, name="Choose date")
         self.calendar.SetToolTip("Choose a date from the calendar")
         self.calendar.Bind(wx.EVT_BUTTON, self._choose_date)
         debit, credit = amount_labels(ledger.is_liability)
         for key, caption in (("payee", "Payee"), ("debit", debit), ("credit", credit)):
             self._field(key, caption)
 
-        self.submit_button = wx.Button(self, label="Save" if edit else "Add", style=wx.BU_EXACTFIT | wx.WANTS_CHARS)
+        self.submit_button = wx.Button(self, label="Save" if edit else "Add", style=BUTTON_STYLE,
+            name="Save transaction" if edit else "Add transaction")
         self.submit_button.SetToolTip("Save transaction (Enter)" if edit else "Add transaction (Enter)")
         self.submit_button.Bind(wx.EVT_BUTTON, lambda _event: self.submit())
         self.cancel = None
         if edit:
-            self.cancel = wx.Button(self, label="Cancel", style=wx.BU_EXACTFIT | wx.WANTS_CHARS)
+            self.cancel = wx.Button(self, label="Cancel", style=BUTTON_STYLE, name="Cancel edit")
             self.cancel.SetToolTip("Cancel edit (Escape)")
             self.cancel.Bind(wx.EVT_BUTTON, lambda _event: ledger.cancel_edit())
 
         self._field("category", "Category")
         self._field("labels", "Labels")
-        self.apply_labels = wx.Button(self, label="+", style=wx.BU_EXACTFIT | wx.WANTS_CHARS, name="Apply Suggested Labels")
+        self.apply_labels = wx.Button(self, label="+", style=BUTTON_STYLE, name="Apply Suggested Labels")
         self.apply_labels.Bind(wx.EVT_BUTTON, self._apply_labels)
         self.apply_labels.Hide()
         self._field("memo", "Memo")
@@ -59,23 +74,38 @@ class EntryForm(wx.Panel):
             name="Running balance")
         # Keep visual traversal, keyboard bindings and native size measurement
         # in agreement, including the optional Cancel and suggested-label buttons.
-        self._tab_controls = tuple(control for control in (
-            self.fields["date"], self.calendar, self.fields["payee"], self.fields["debit"],
-            self.fields["credit"], self.submit_button, self.cancel, self.fields["category"],
-            self.fields["labels"], self.apply_labels, self.fields["memo"]) if control is not None)
+        first_line = (self.fields["date"], self.calendar, self.fields["payee"],
+            self.fields["debit"], self.fields["credit"])
+        second_line = tuple(control for control in (self.submit_button, self.cancel,
+            self.fields["category"], self.fields["labels"], self.apply_labels, self.fields["memo"])
+            if control is not None)
+        self._tab_controls = first_line + second_line
+        self._bands = (first_line, (*second_line, self.balance))
+        self.SetBackgroundStyle(wx.BG_STYLE_PAINT)
+        self.Bind(wx.EVT_PAINT, self._paint)
+        self.Bind(wx.EVT_SIZE, self._refresh_event)
         self.default_date = date.today().isoformat()
         self.original = ({"date": edit["date"], **edit["fields"]} if edit else {})
         self._set_fields(self.original if edit else {"date": self.default_date})
         self.original_display = self.values() if edit else {}
         self._update_submit()
         self.Bind(wx.EVT_CHAR_HOOK, self._key)
+        if hasattr(wx, "Accessible"):
+            from transaction_accessibility import EditorControlAccessibility
+
+            for control in self._tab_controls:
+                control.SetAccessible(EditorControlAccessibility(control))
+
         for control in self._tab_controls:
             control.Bind(wx.EVT_CHAR_HOOK, self._key)
             control.Bind(wx.EVT_KEY_DOWN, self._key)
+            control.Bind(wx.EVT_SET_FOCUS, self._refresh_event)
+            control.Bind(wx.EVT_KILL_FOCUS, self._refresh_event)
 
     def _field(self, key, caption, *, hint=None):
-        style = wx.TE_PROCESS_ENTER | wx.TE_PROCESS_TAB | wx.WANTS_CHARS | (wx.TE_RIGHT if key in AMOUNT_FIELDS else 0)
-        control = wx.TextCtrl(self, style=style, name=caption)
+        style = (wx.TE_PROCESS_ENTER | wx.TE_PROCESS_TAB | wx.WANTS_CHARS | wx.BORDER_NONE
+            | (wx.TE_RIGHT if key in AMOUNT_FIELDS else 0))
+        control = wx.TextCtrl(self, style=style, name="Labels (comma separated)" if key == "labels" else caption)
         control.SetHint(hint or ("0.00" if key in AMOUNT_FIELDS else caption))
         control.SetToolTip("Separate multiple labels with commas." if key == "labels" else caption)
         control.Bind(wx.EVT_TEXT_ENTER, lambda _event: self.submit())
@@ -85,23 +115,67 @@ class EntryForm(wx.Panel):
 
         self.fields[key] = control
 
+    def set_row_colors(self, backgrounds, foreground, accent, rule):
+        self._backgrounds = backgrounds
+        self._focus_color = accent
+        self._rule_color = rule
+        self.SetBackgroundColour(backgrounds[0])
+        for controls, color in zip(self._bands, backgrounds):
+            for control in controls:
+                control.SetBackgroundColour(color)
+                control.SetForegroundColour(accent if control is self.submit_button and not self.edit else foreground)
+                control.Refresh()
+
+        self.Refresh(False)
+
+    def _refresh_event(self, event):
+        self.Refresh(False)
+        event.Skip()
+
+    def _paint(self, _event):
+        dc = wx.AutoBufferedPaintDC(self)
+        if self._backgrounds is None:
+            dc.SetBackground(wx.Brush(self.GetBackgroundColour()))
+            dc.Clear()
+            return
+
+        draw_row_bands(dc, self.GetClientRect(), self._backgrounds, self._rule_color)
+
+        # Borderless buttons have no visible native focus indicator either.
+        # Mark all keyboard stops without permanently outlining the controls.
+        rect = self.focused_control_rect()
+        if not rect.IsEmpty():
+            dc.SetPen(wx.Pen(self._focus_color, max(1, self.FromDIP(1))))
+            dc.DrawLine(rect.x, rect.bottom + 1, rect.right + 1, rect.bottom + 1)
+
+    def focused_control_rect(self):
+        focused = wx.Window.FindFocus()
+        if focused in self._tab_controls and focused.IsEnabled() and focused.IsShownOnScreen():
+            return focused.GetRect()
+
+        return wx.Rect()
+
     def layout_columns(self, widths, line_height, *, force=False):
         geometry = (tuple(widths), line_height)
         if self._geometry == geometry and not force:
             return
 
         self._geometry = geometry
+        # Native edit controls supply their own small text margin. Use the
+        # ledger's full text inset only for the static running balance.
         inset = self.FromDIP(3)
-        gap = self.FromDIP(2)
+        gap = self.FromDIP(4)
+        vertical_gap = self.FromDIP(3)
 
         def place(control, x, y, width):
-            height = max(0, min(line_height - gap, control.GetBestSize().height))
+            height = max(0, min(line_height - vertical_gap, control.GetBestSize().height))
             rect = wx.Rect(x, y + (line_height - height) // 2, max(0, width), height)
             if control.GetRect() != rect:
                 control.SetSize(rect)
 
-        def cell(column, line, span=1):
-            return sum(widths[:column]) + inset, line * line_height, max(0, sum(widths[column:column + span]) - 2 * inset)
+        def cell(column, line, span=1, padding=inset):
+            return (sum(widths[:column]) + padding, line * line_height,
+                max(0, sum(widths[column:column + span]) - 2 * padding))
 
         x, y, width = cell(0, 0)
         calendar_width = min(self.FromDIP(24), width // 3)
@@ -126,11 +200,12 @@ class EntryForm(wx.Panel):
             width -= button_width + gap
 
         place(self.fields["labels"], x, y, width)
-        place(self.balance, *cell(5, 1))
+        place(self.balance, *cell(5, 1, padding=self.FromDIP(6)))
+        self.Refresh(False)
 
     def minimum_line_height(self):
         controls = (*self._tab_controls, self.balance)
-        return max(control.GetBestSize().height for control in controls) + self.FromDIP(2)
+        return max(control.GetBestSize().height for control in controls) + self.FromDIP(3)
 
     def _key(self, event):
         key = event.GetKeyCode()
@@ -256,8 +331,15 @@ class EntryForm(wx.Panel):
 
     def _update_labels(self):
         labels = self._additional_labels() if self.remembered else []
-        self.apply_labels.SetToolTip("Apply Suggested Labels: " + ", ".join(labels))
+        if labels:
+            tooltip = "Apply Suggested Labels: " + ", ".join(labels)
+            if tooltip != self.apply_labels.GetToolTipText():
+                self.apply_labels.SetToolTip(tooltip)
+
         if self.apply_labels.IsShown() != bool(labels):
+            if not labels and self.apply_labels.HasFocus():
+                self.fields["labels"].SetFocus()
+
             self.apply_labels.Show(bool(labels))
             if self._geometry:
                 self.layout_columns(*self._geometry, force=True)

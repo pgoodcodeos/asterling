@@ -3,6 +3,16 @@
 import wx
 
 
+class EditorControlAccessibility(wx.Accessible):
+    """Supply the missing name while leaving value, role and actions native."""
+
+    def GetName(self, child_id):
+        if child_id:
+            return wx.ACC_NOT_IMPLEMENTED, ""
+
+        return wx.ACC_OK, self.GetWindow().GetName()
+
+
 class TransactionAccessibility(wx.Accessible):
     """Expose one accessible list item per two-line saved transaction."""
 
