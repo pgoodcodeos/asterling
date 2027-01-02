@@ -297,12 +297,14 @@ import Testing
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(2))
 
-        // AppKit can finish laying out the scroll view after SwiftUI creates the table.
+        // Inserting a transfer can move another transaction into a different row.
+        // Wait for SwiftUI to deliver the new ledger order before targeting a visible row.
+        let expectedIDs = try #require(model.ledger["ids"] as? [Int]).map { Optional($0) }
         repeat {
             content.layoutSubtreeIfNeeded()
             scroll.tile()
             scroll.layoutSubtreeIfNeeded()
-            if index < table.numberOfRows, !table.visibleRect.isEmpty {
+            if coordinator.ids == expectedIDs, index < table.numberOfRows, !table.visibleRect.isEmpty {
                 table.scrollRowToVisible(index)
                 var target = table.rect(ofRow: index)
                 if let column {
@@ -323,7 +325,8 @@ import Testing
 
         let target = column.map { "row \(index), column \($0)" } ?? "row \(index)"
         throw CoreError(errorDescription:
-            "Timed out waiting for \(target). Table has \(table.numberOfRows) rows, viewport \(table.visibleRect)")
+            "Timed out waiting for \(target). Expected IDs \(expectedIDs), displayed \(coordinator.ids), "
+                + "viewport \(table.visibleRect)")
     }
 
     func rowPoint(_ index: Int, column: String? = nil) async throws -> NSPoint {
